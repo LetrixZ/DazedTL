@@ -372,11 +372,15 @@ class GuidedContext:
             return {**setup, "layoutMessage": failure["message"]}
         draft_path = self.guided.path(project_id, "draft")
         draft = read_json(draft_path) if draft_path.exists() else None
+        from .operations import scoped_running
+
         if (
             update
             and not draft
-            and not self.guided.backend.running(project_id, native["id"])
-            and not self.guided.translation.jobs.running(project_id)
+            and not scoped_running(
+                self.guided.backend.running, project_id, native["id"]
+            )
+            and not scoped_running(self.guided.translation.jobs.running, project_id)
         ):
             try:
                 before = native["widths"]

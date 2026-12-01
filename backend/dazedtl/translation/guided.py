@@ -207,7 +207,7 @@ class Guided:
                 if isolated_workers
                 else scoped_running(self.backend.running, project_id, native_id)
             )
-            jobs_busy = self.translation.jobs.running(project_id)
+            jobs_busy = scoped_running(self.translation.jobs.running, project_id)
         else:
             busy = (
                 self.backend.operations.running()

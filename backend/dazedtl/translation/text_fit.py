@@ -75,10 +75,12 @@ class TextFit:
         if not applied:
             system.unlink(path, missing_ok=True)
             return None
+        from .operations import scoped_running
+
         backend = self.guided.backend
-        if backend.running(
-            project_id, native["id"]
-        ) or self.guided.translation.jobs.running(project_id):
+        if scoped_running(backend.running, project_id, native["id"]) or scoped_running(
+            self.guided.translation.jobs.running, project_id
+        ):
             return None
         areas = read_json(path).get("areas", [])
         folder = backend.workflows.folder(native["id"])

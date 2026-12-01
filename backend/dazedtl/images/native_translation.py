@@ -199,9 +199,11 @@ class ImageNativeTranslation:
                 Basis(None, {}, current["fingerprint"]),
             )
         )
+        from dazedtl.translation.operations import scoped_running
+
         active = (
             self.backend.manual.active_id(project_id)
-            if self.backend.manual.running(project_id)
+            if scoped_running(self.backend.manual.running, project_id)
             else None
         )
         return {
@@ -279,9 +281,11 @@ class ImageNativeTranslation:
         estimate = (self.state(project_id)["quote"] or {}).get("estimate")
         with self.backend.context():
             inventory = native.stage(self.backend, project_id, raw)
-            job = native.create(
-                self.backend, inventory, root, preview["mode"], project_id=project_id
-            )
+            job = native.create(self.backend, inventory, root, preview["mode"])
+            if job["id"] in self.backend.manual.jobs:
+                self.backend.manual.jobs[job["id"]]["dazedtl_project_id"] = project_id
+                if hasattr(self.backend.manual, "save"):
+                    self.backend.manual.save(self.backend.manual.jobs[job["id"]])
             records = self._records(project_id)
             records[job["id"]] = {
                 "fingerprint": fingerprint,

@@ -345,6 +345,8 @@ class GuidedRuns:
         from dazedtl.compatibility.process_view import evidence_root, saved
         from dazedtl.compatibility.speaker_results import merge_missing
 
+        from .operations import scoped_running
+
         jobs = getattr(getattr(self.guided.backend, "manual", None), "jobs", {})
         latest = jobs.get(native.get("manual_job") or "")
         if (
@@ -352,8 +354,8 @@ class GuidedRuns:
             or latest.get("mode") != "batch"
             or latest.get(APPROVAL)
             or latest.get("status") in {"ready", "running", "waiting"}
-            or self.guided.backend.running(project_id, native["id"])
-            or self.guided.translation.jobs.running(project_id)
+            or scoped_running(self.guided.backend.running, project_id, native["id"])
+            or scoped_running(self.guided.translation.jobs.running, project_id)
         ):
             return
         path = self.guided.path(project_id, "published-names")
