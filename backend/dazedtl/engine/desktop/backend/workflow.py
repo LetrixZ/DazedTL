@@ -159,7 +159,7 @@ class Workflows:
             from util.reference_games import load_registry
             return json.loads(json.dumps({"draft": json.loads(draft_path.read_text(encoding="utf-8")) if draft_path and draft_path.is_file() else {},
                                          "projects": [{"id": p["id"], "source": p["source"], "engine": p["engine"]} for p in self.projects.values()],
-                                         "project": project, "jobs": jobs[:30], "active": self.operations.active or self.manual.active or None,
+                                         "project": project, "jobs": jobs[:30], "active": (self.operations.active_id(project["id"]) or self.manual.active_id(project["id"]) or None) if project else None,
                                          "manual_job": self.manual.jobs.get(project["manual_job"]) if project else None,
                                          "references": load_registry(project["source"])["references"] if project else [],
                                          "engine_schema": engine_options()["rpgmakermvmz"]["fields"], "allow_providers": self.manual.allow_providers}))
@@ -473,7 +473,7 @@ class Workflows:
     def _collect(self, project):
         identity = project.get("manual_job")
         job = self.manual.jobs.get(identity)
-        if not job or job["status"] != "complete" or self.manual.running() or identity in project["collected"]:
+        if not job or job["status"] != "complete" or self.manual.running(project["id"]) or identity in project["collected"]:
             return
         try:
             folder, source = self.folder(project["id"]), self.manual.folder(identity)

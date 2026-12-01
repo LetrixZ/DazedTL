@@ -305,11 +305,9 @@ DazedTL saves the repository in the game's `gameupdate/patch-config.txt`:
 
 ## API keys and models
 
-In **Settings**, choose a provider, paste its API key and save.
-Saving checks the connection for free, and **Model** picks the model.
-**Translation defaults** holds the languages new games start with and the **Advanced model options**, such as the model's thinking effort.
-Models DazedTL doesn't know need your own prices there; 0 is fine for free models.
-For OpenAI, raise **Batch token allowance** to your account's limit from [OpenAI Limits](https://platform.openai.com/settings/organization/limits).
+In **Settings**, choose a provider, paste its key and save to check it and pick **Model**; also switch connections or edit model settings from a project's model menu.
+**Translation defaults** holds starting languages and **Advanced model options** (thinking effort, custom prices; 0 for free models).
+For OpenAI, raise **Batch token allowance** to your [OpenAI Limits](https://platform.openai.com/settings/organization/limits).
 
 - **OpenRouter:** enter the full model ID, such as `anthropic/claude-sonnet-4.5`; **Host** pins one hosting provider.
   Its Batches can take up to 24 hours and can't be cancelled once sent.
@@ -329,6 +327,7 @@ Choose a sound, a desktop notification, your phone, or any of them.
 For your phone, install the free [ntfy](https://ntfy.sh) app, tap **+** and type the **Phone topic** DazedTL shows.
 Keep the topic to yourself, since it's the only password.
 Phone notifications come only while DazedTL is open on your computer.
+- **Remote access:** open separate tabs per game (`?project=`); alerts cover active projects without duplicates.
 
 ## Updates
 

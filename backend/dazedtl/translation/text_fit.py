@@ -76,7 +76,9 @@ class TextFit:
             system.unlink(path, missing_ok=True)
             return None
         backend = self.guided.backend
-        if backend.running() or self.guided.translation.jobs.running():
+        if backend.running(
+            project_id, native["id"]
+        ) or self.guided.translation.jobs.running(project_id):
             return None
         areas = read_json(path).get("areas", [])
         folder = backend.workflows.folder(native["id"])

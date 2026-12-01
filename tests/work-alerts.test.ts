@@ -7,6 +7,7 @@ import type {
   WorkspaceSnapshot,
 } from "../app/src/api/contracts.ts";
 import { WorkAlerts } from "../app/src/app/workAlerts.ts";
+import { claimAlert } from "../app/src/app/notifications.ts";
 
 const project = (method: "guided" | "len") => ({
   id: "game",
@@ -187,4 +188,80 @@ test("Assistant-led alerts come from the assistant, never its helper steps", () 
     alerts.observe(len([quote], "", [record(null, true)]), 65_000),
     null,
   );
+});
+
+test("WorkAlerts observes background activity and claimAlert deduplicates keys", () => {
+  const alerts = new WorkAlerts();
+  const base = {
+    application: {
+      project: project("guided"),
+      activity: [
+        {
+          projectId: "bg",
+          name: "Background Game",
+          method: "len",
+          jobs: [],
+          progress: { phase: "qa", blocker: "", done: false },
+          assistantTasks: [],
+        },
+      ],
+    },
+    assistantTasks: [],
+    translation: { projectId: "game", jobs: [], lifecycle: {} },
+    guided: {
+      projectId: "game",
+      runs: [],
+      operations: [],
+      estimates: {},
+      phaseRuns: {},
+      readiness: { qa: { current: false, applied: false, questions: [] } },
+    },
+  } as unknown as WorkspaceSnapshot;
+
+  // Initial observation records baseline without alerting.
+  assert.deepEqual(alerts.observeAll(base, 0), []);
+
+  const blocked = {
+    ...base,
+    application: {
+      ...base.application,
+      activity: [
+        {
+          projectId: "bg",
+          name: "Background Game",
+          method: "len",
+          jobs: [],
+          progress: { phase: "qa", blocker: "Check honorifics", done: false },
+          assistantTasks: [],
+        },
+      ],
+    },
+  } as unknown as WorkspaceSnapshot;
+  const found = alerts.observeAll(blocked, 1000);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].title, "Background Game");
+  assert.deepEqual(found[0].lines, [
+    "Your assistant needs you: Check honorifics",
+  ]);
+  assert.ok(found[0].key?.startsWith("bg:"));
+
+  const storage = new Map<string, string>();
+  const previous = globalThis.localStorage;
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+    },
+  });
+  try {
+    assert.equal(claimAlert(found[0].key, 1000), true);
+    assert.equal(claimAlert(found[0].key, 2000), false);
+    assert.equal(claimAlert(found[0].key, 70_000), true);
+  } finally {
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: previous,
+    });
+  }
 });

@@ -1,14 +1,29 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { api } from "../../api/client";
 import { messageOf } from "../../api/errors";
-import type { Settings } from "../../api/contracts";
+import type { ModelOptions, Settings } from "../../api/contracts";
 import { useApplication } from "../../app/ApplicationProvider";
 import { useAction } from "../../state/useAction";
+import { Button } from "../../ui/Button";
+import { DialogBody, DialogHeader } from "../../ui/Dialog";
 import { Feedback } from "../../ui/Feedback";
 import { Menu, MenuItem, MenuSearch, MenuSeparator } from "../../ui/Menu";
+import { Modal } from "../../ui/Modal";
+import ModelOptionsEditor from "./ModelOptionsEditor";
 import { noModelList, searchModels, typedChoice } from "./modelSearch";
 import { settingsSaved } from "./settingsChanges";
+
+/** Switches the active connection in place. */
+export async function saveConnection(connectionId: string) {
+  const current = await api.settings();
+  if (current.draft)
+    throw new Error(
+      "Save or discard your Settings changes before switching connections.",
+    );
+  await api.selectConnection(current.revision, connectionId);
+  settingsSaved();
+}
 
 /** Saves another model as the active connection's. */
 export async function saveModel(next: string) {
@@ -29,6 +44,168 @@ export async function saveModel(next: string) {
     values: { ...current.values, model: next },
   });
   settingsSaved();
+}
+
+function ModelSettingsDialog({ onClose }: { onClose: () => void }) {
+  const application = useApplication();
+  const action = useAction({ observer: application });
+  const [config, setConfig] = useState<Settings | null>(null);
+  const [loadError, setLoadError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api.settings().then(
+      (next) => {
+        if (active) setConfig(next);
+      },
+      (error: unknown) => {
+        if (active) setLoadError(messageOf(error));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+  const active = config?.connections.find(
+    (item) => item.id === config.activeConnectionId,
+  );
+  const save = () =>
+    action.run(async () => {
+      if (!config) return;
+      if (config.draft)
+        throw new Error(
+          "Save or discard your Settings changes before saving model settings.",
+        );
+      await api.saveSettings(config);
+      settingsSaved();
+      onClose();
+    });
+  return (
+    <Modal label="Model settings" onDismiss={onClose}>
+      <DialogHeader title="Model settings" onClose={onClose} />
+      <DialogBody>
+        {!config ? (
+          <p className="muted" role="status">
+            {loadError || "Loading model settings…"}
+          </p>
+        ) : config.draft ? (
+          <p className="muted">
+            Settings has unsaved changes. Save or discard them in Settings
+            first.
+          </p>
+        ) : (
+          <ModelOptionsEditor
+            config={config}
+            connection={active}
+            edit={(model: string, options: ModelOptions) =>
+              setConfig((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      modelOptions: { ...prev.modelOptions, [model]: options },
+                    }
+                  : prev,
+              )
+            }
+          />
+        )}
+        <Feedback error={action.error} />
+      </DialogBody>
+      <div className="dialog-actions">
+        <Button variant="quiet" disabled={action.busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          variant="primary"
+          disabled={!config || !!config.draft || action.busy}
+          onClick={() => void save()}
+        >
+          {action.busy ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Switches the active connection in place, without leaving the project.
+ */
+export function ConnectionMenu({
+  connection,
+  disabled = false,
+  manage,
+}: {
+  connection: string;
+  disabled?: boolean;
+  manage?: () => void;
+}) {
+  const application = useApplication();
+  const action = useAction({ observer: application });
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const load = () => {
+    setLoadError("");
+    api
+      .settings()
+      .then(setSettings, (error: unknown) => setLoadError(messageOf(error)));
+  };
+  const pending = !!settings?.draft;
+  const choose = (id: string) =>
+    void action.run(() => saveConnection(id), "", "connection");
+  return (
+    <>
+      <Menu
+        variant="link"
+        label="API connection"
+        align="start"
+        title="Choose an API connection"
+        disabled={disabled || action.busy}
+        onOpen={load}
+        trigger={
+          <>
+            {connection || "Choose a connection"}
+            <ChevronDown size={14} aria-hidden="true" />
+          </>
+        }
+      >
+        {!settings ? (
+          <p className="menu-note" role="status">
+            {loadError || "Loading connections…"}
+          </p>
+        ) : pending ? (
+          <p className="menu-note">
+            Settings has unsaved changes. Save or discard them to switch
+            connections here.
+          </p>
+        ) : (
+          settings.connections.map((item) => (
+            <MenuItem
+              key={item.id}
+              current={item.id === settings.activeConnectionId}
+              disabled={item.needsSetup}
+              onSelect={() => choose(item.id)}
+            >
+              {item.name}
+              {item.needsSetup ? " (needs setup)" : ""}
+            </MenuItem>
+          ))
+        )}
+        {manage && (
+          <>
+            <MenuSeparator />
+            <MenuItem onSelect={manage}>Manage connections…</MenuItem>
+          </>
+        )}
+      </Menu>
+      {action.key === "connection" && (
+        <Feedback
+          loading={action.busy}
+          loadingText="Switching connection…"
+          notice="Connection selected"
+          error={action.error}
+        />
+      )}
+    </>
+  );
 }
 
 /**
@@ -56,6 +233,7 @@ export function ModelMenu({
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState("");
   const [query, setQuery] = useState("");
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const load = () => {
     setLoadError("");
     setQuery("");
@@ -138,11 +316,41 @@ export function ModelMenu({
         )}
         {manage && (
           <>
+            {settings &&
+              !pending &&
+              !switchTo &&
+              settings.connections.length > 1 && (
+                <>
+                  <MenuSeparator />
+                  {settings.connections.map((item) => (
+                    <MenuItem
+                      key={item.id}
+                      current={item.id === settings.activeConnectionId}
+                      disabled={item.needsSetup}
+                      onSelect={() =>
+                        void action.run(
+                          () => saveConnection(item.id),
+                          "",
+                          "model",
+                        )
+                      }
+                    >
+                      Connection: {item.name}
+                    </MenuItem>
+                  ))}
+                </>
+              )}
             <MenuSeparator />
+            <MenuItem onSelect={() => setOptionsOpen(true)}>
+              Model settings…
+            </MenuItem>
             <MenuItem onSelect={manage}>Manage connections…</MenuItem>
           </>
         )}
       </Menu>
+      {manage && optionsOpen && (
+        <ModelSettingsDialog onClose={() => setOptionsOpen(false)} />
+      )}
       {action.key === "model" && (
         <Feedback
           loading={action.busy}

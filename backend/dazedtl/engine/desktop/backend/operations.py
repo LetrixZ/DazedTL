@@ -27,10 +27,7 @@ class Operations:
         self.root = Path(workspace) / "operations"
         self.lock = lock
         self.jobs = {}
-        self.worker = None
-        self.process = None
-        self.active = ""
-        self.stopping = threading.Event()
+        self._active = {}
         for path in self.root.glob("*/job.json"):
             job = json.loads(system.read_text(path))
             if job["status"] == "running":
@@ -38,8 +35,22 @@ class Operations:
                 atomic_json(path, job)
             self.jobs[job["id"]] = job
 
-    def running(self):
-        return bool(self.worker and self.worker.is_alive())
+    @property
+    def active(self):
+        return self.active_id() or ""
+
+    def active_id(self, project_id=None):
+        ids = {project_id} if isinstance(project_id, str) else set(project_id or ())
+        with self.lock:
+            for identity, entry in self._active.items():
+                if not entry["worker"].is_alive():
+                    continue
+                if project_id is None or entry["project_id"] in ids:
+                    return identity
+        return None
+
+    def running(self, project_id=None):
+        return self.active_id(project_id) is not None
 
     def save(self, job):
         job["updated"] = timestamp()
@@ -47,8 +58,8 @@ class Operations:
 
     def start(self, plan):
         with self.lock:
-            if self.running():
-                raise ValueError("Wait for the current tool action to finish.")
+            if self.running(plan["project_id"]):
+                raise ValueError("Wait for this project's current tool action to finish.")
             identity = uuid.uuid4().hex
             directory = self.root / identity
             directory.mkdir(parents=True)
@@ -58,14 +69,19 @@ class Operations:
                    "plan_hash": digest(system.read_bytes(directory / "plan.json"))}
             self.jobs[identity] = job
             self.save(job)
-            self.active = identity
-            self.stopping.clear()
-            self.worker = threading.Thread(target=self._run, args=(identity,), daemon=False)
-            self.worker.start()
+            worker = threading.Thread(target=self._run, args=(identity,), daemon=False)
+            self._active[identity] = {
+                "project_id": plan["project_id"],
+                "worker": worker,
+                "process": None,
+                "stopping": threading.Event(),
+            }
+            worker.start()
             return json.loads(json.dumps(job))
 
     def _run(self, identity):
         job = self.jobs[identity]
+        entry = self._active[identity]
         directory = self.root / identity
         try:
             plan = directory / "plan.json"
@@ -88,9 +104,9 @@ class Operations:
                                         cwd=directory, env=environment, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=errors,
                                         encoding="utf-8", text=True, bufsize=1, group=True)
                 with self.lock:
-                    self.process = process
-                    if self.stopping.is_set():
-                        self._request_stop()
+                    entry["process"] = process
+                    if entry["stopping"].is_set():
+                        self._request_stop(process)
                 for line in process.stdout:
                     try:
                         event = json.loads(line)
@@ -115,36 +131,42 @@ class Operations:
                 self.save(job)
         finally:
             with self.lock:
-                self.active = ""
-                self.process = None
+                self._active.pop(identity, None)
 
-    def _request_stop(self):
-        if self.process and self.process.poll() is None:
+    def _request_stop(self, process):
+        if process and process.poll() is None:
             try:
-                self.process.stdin.write("stop\n")
-                self.process.stdin.flush()
+                process.stdin.write("stop\n")
+                process.stdin.flush()
             except (BrokenPipeError, OSError):
                 pass
 
     def stop(self, identity):
         with self.lock:
-            if identity != self.active or not self.running():
+            entry = self._active.get(identity)
+            if not entry or not entry["worker"].is_alive():
                 raise ValueError("This tool action is no longer running.")
-            self.stopping.set()
-            self._request_stop()
+            entry["stopping"].set()
+            self._request_stop(entry["process"])
             self.jobs[identity]["message"] = "Stopping at the next safe boundary."
             self.jobs[identity]["stopping"] = True
             self.save(self.jobs[identity])
             return self.jobs[identity]
 
     def close(self):
-        if self.active:
-            self.stop(self.active)
-        if self.worker:
-            self.worker.join(timeout=5)
         with self.lock:
-            process = self.process
-            if process and process.poll() is None:
+            entries = list(self._active.items())
+        for identity, _entry in entries:
+            try:
+                self.stop(identity)
+            except ValueError:
+                pass
+        for _identity, entry in entries:
+            entry["worker"].join(timeout=5)
+        with self.lock:
+            processes = [entry["process"] for entry in self._active.values() if entry["process"]]
+        for process in processes:
+            if process.poll() is None:
                 system.stop_tree(process)
-        if self.worker:
-            self.worker.join(timeout=3)
+        for _identity, entry in entries:
+            entry["worker"].join(timeout=3)

@@ -72,9 +72,11 @@ class GameUpdate:
 
     def busy(self, project_id):
         """Whether an operation is changing the game or its Git history."""
-        return (
-            self.translation.jobs.running(project_id, "operation")
-            or self.translation.settings.adapter.running()
+        from .operations import scoped_running
+
+        native_id = self.translation.projects.get(project_id).get("backend_id")
+        return self.translation.jobs.running(project_id, "operation") or scoped_running(
+            self.translation.settings.adapter.running, project_id, native_id
         )
 
     def _root(self, project_id):
@@ -117,6 +119,7 @@ class GameUpdate:
                 running(
                     self.translation.settings.adapter.operations,
                     self.translation.projects,
+                    project_id=project_id,
                 )
                 or "Wait for the current operation to finish before changing GameUpdate."
             )

@@ -65,15 +65,6 @@ class Project(TypedDict):
     languages: NotRequired[GameLanguages]
 
 
-class AppState(TypedDict):
-    project: Project | None
-    recent: list[Project]
-    screen: Screen
-    running: bool
-    provider_ready: bool
-    observing: bool
-
-
 type AssistantTaskKind = Literal[
     "names",
     "line_widths",
@@ -110,6 +101,43 @@ class AssistantTaskRecord(TypedDict):
     # For a task whose assistant validates its results after saving them;
     # null while no readable report is saved.
     validation: NotRequired[AssistantTaskValidation | None]
+
+
+class ActivityJob(TypedDict):
+    id: str
+    label: str
+    status: str
+    kind: str
+    mode: str
+    action: str
+    created: str
+    awaitingQuote: bool
+
+
+class ActivityProgress(TypedDict):
+    phase: str
+    blocker: str
+    done: bool
+
+
+class ProjectActivity(TypedDict):
+    projectId: str
+    name: str
+    method: TranslationMethod | None
+    jobs: list[ActivityJob]
+    progress: ActivityProgress | None
+    assistantTasks: list[AssistantTaskRecord]
+
+
+class AppState(TypedDict):
+    project: Project | None
+    recent: list[Project]
+    screen: Screen
+    running: bool
+    anyRunning: NotRequired[bool]
+    provider_ready: bool
+    observing: bool
+    activity: NotRequired[list[ProjectActivity]]
 
 
 class WorkspaceSnapshot(TypedDict):

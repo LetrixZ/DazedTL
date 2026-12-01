@@ -48,6 +48,25 @@ app.setPath(
 const protocol = require("../../backend/dazedtl/api/protocol.json");
 const methods = new Set(Object.keys(protocol.methods));
 const outputs = new Set();
+const projectSources = new Map();
+const recentPhoneAlerts = new Map();
+const PHONE_ALERT_TTL_MS = 60_000;
+
+function sendPhoneAlert(message) {
+  const item = message && typeof message === "object" ? message : {};
+  const topic = typeof item.topic === "string" ? item.topic : "";
+  const key = typeof item.key === "string" ? item.key : "";
+  if (key && !item.test && topic) {
+    const now = Date.now();
+    for (const [seenKey, expires] of recentPhoneAlerts) {
+      if (expires <= now) recentPhoneAlerts.delete(seenKey);
+    }
+    const dedupKey = `${topic}:${key}`;
+    if (recentPhoneAlerts.has(dedupKey)) return Promise.resolve();
+    recentPhoneAlerts.set(dedupKey, now + PHONE_ALERT_TTL_MS);
+  }
+  return sendToPhone(item, (url, init) => net.fetch(url, init));
+}
 // Shown notifications stay until the user returns, so they can leave the
 // notification center then instead of lingering there.
 const notices = new Set();
@@ -110,9 +129,19 @@ async function applicationCall(version, method, params) {
       method === "workspace_snapshot"
         ? result?.application?.project
         : result?.project;
+    if (selected?.id && selected?.source)
+      projectSources.set(selected.id, selected.source);
     if (selected?.source) currentSource = selected.source;
+    for (const item of [
+      ...(result?.application?.recent || []),
+      ...(result?.recent || []),
+    ]) {
+      if (item?.id && item?.source) projectSources.set(item.id, item.source);
+    }
     if (method === "workspace_snapshot")
-      running = !!result?.application?.running;
+      running = !!(
+        result?.application?.anyRunning ?? result?.application?.running
+      );
     if (method === "guided_export" || method === "guided_output_folder")
       outputs.add(result.path);
     // The backup store from before checkpoints, which Checkpoints opens.
@@ -633,11 +662,12 @@ app
     });
     /** The folder a reveal opens, checked the same for the window and a browser. */
     const folderFor = (kind, target) => {
+      const source = target ? projectSources.get(target) || "" : currentSource;
       const folder =
         kind === "project"
-          ? currentSource
-          : kind === "projectWorkspace" && currentSource
-            ? path.join(currentSource, ".dazedtl", "len-method")
+          ? source
+          : kind === "projectWorkspace" && source
+            ? path.join(source, ".dazedtl", "len-method")
             : kind === "workspace"
               ? backend.workspace
               : outputs.has(target)
@@ -647,9 +677,7 @@ app
         throw new Error("Choose an available folder.");
       if (
         kind === "projectWorkspace" &&
-        !fs
-          .realpathSync(folder)
-          .startsWith(fs.realpathSync(currentSource) + path.sep)
+        !fs.realpathSync(folder).startsWith(fs.realpathSync(source) + path.sep)
       )
         throw new Error(
           "The project workspace must stay inside the selected game.",
@@ -720,7 +748,7 @@ app
     // the window is in front, since the user may have walked away from it.
     ipcMain.handle("dazedtl:phone", (event, message) => {
       trusted(event);
-      return sendToPhone(message || {}, (url, init) => net.fetch(url, init));
+      return sendPhoneAlert(message);
     });
     const sound = new NotificationSound(
       path.join(app.getPath("userData"), "notification-sound"),
@@ -754,11 +782,7 @@ app
         "tool-feedback",
         (context, feedback) => copyable.toolFeedback(context, feedback),
       ],
-      [
-        "phone",
-        (message) =>
-          sendToPhone(message || {}, (url, init) => net.fetch(url, init)),
-      ],
+      ["phone", (message) => sendPhoneAlert(message)],
       // A browser holds no file of its own, so the bytes travel as base64.
       [
         "sound-read",

@@ -51,16 +51,25 @@ GLOSSARY = "game/.dazedtl/glossary.txt"
 END = {"code": 0, "indent": 0, "parameters": []}
 
 
-def running(operations, projects):
+def running(operations, projects, project_id=None):
     """Why other work waits, when it waits for a comparison, in words that
-    fit any page: the app runs one operation at a time, so it names the
-    comparison's game, which may not be the open one. The running game's own
-    Compare page holds its actions back first (compareView)."""
+    fit any page: each project runs one operation at a time, so it names
+    the comparison's game."""
+    target_ids = None
+    if project_id is not None:
+        target_ids = {project_id}
+        for project in projects.data["projects"]:
+            if project_id in {project["id"], project.get("backend_id")}:
+                target_ids.add(project["id"])
+                if project.get("backend_id"):
+                    target_ids.add(project["backend_id"])
     job = next(
         (
             job
             for job in operations.jobs.values()
-            if job["status"] == "running" and job["action"] in ACTIONS
+            if job["status"] == "running"
+            and job["action"] in ACTIONS
+            and (target_ids is None or job["project_id"] in target_ids)
         ),
         None,
     )

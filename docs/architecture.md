@@ -321,8 +321,8 @@ Drafts and actions:
 
 ### Notifications
 
-[WorkAlerts](../app/src/app/workAlerts.ts) reads every observation outside rendering, so a background window still notices; its docstring says which work calls the user back.
-The main process shows desktop notifications only while the window is unfocused, and [posts each alert to ntfy](../app/electron/phone.cjs) whatever the focus; the window's renderer reaches no network, and the main process sends only to ntfy.
+[WorkAlerts](../app/src/app/workAlerts.ts) reads every observation outside rendering, across both the open project and background `activity` summaries, so a background window still notices; its docstring says which work calls the user back.
+The main process shows desktop notifications only while the window is unfocused, and [posts each alert to ntfy](../app/electron/phone.cjs) whatever the focus, deduplicating browser alerts in `localStorage` and phone pushes by alert key in [main.cjs](../app/electron/main.cjs); the window's renderer reaches no network, and the main process sends only to ntfy.
 On Windows a notification needs the app's ID on its Start menu shortcut, so the main process gives the launcher's shortcut that ID and removes the `Electron.lnk` Electron writes.
 
 ## Remote access
@@ -338,6 +338,7 @@ Encryption is the proxy's or the tunnel's job, which is why the default bind is 
 - Every address the browser asks for is resolved against the page, so a proxy may mount the install under a path.
 - Updates replace the desktop install, so a browser neither sees nor starts one.
 - The page is served without the build's own CSP meta tag, whose `connect-src 'none'` would otherwise win over the server's header.
+- Each browser tab pins its own `project_id` in `?project=` and requests `workspace_snapshot({ project_id })`, while backend workers (`Jobs`, `Operations`, `ManualJobs`) run concurrently per project and [main.cjs](../app/electron/main.cjs) resolves project folders by ID.
 
 ## API changes
 

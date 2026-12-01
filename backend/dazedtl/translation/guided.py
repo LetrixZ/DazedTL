@@ -27,7 +27,7 @@ from .guided_inputs import GuidedInputs
 from .guided_inspection import RunInspection
 from .guided_release import GuidedRelease
 from .guided_runs import GuidedRuns
-from .operations import checkout_issue, lifecycle
+from .operations import checkout_issue, lifecycle, scoped_running
 from .text_fit import TextFit
 
 STEPS = {"setup", "context", "translate", "check", "release"}
@@ -185,19 +185,32 @@ class Guided:
             return files.project_path(root, relative)
         return project_path(root, relative)
 
-    def idle(self, *, isolated_workers=False):
+    def idle(self, project_id=None, *, isolated_workers=False):
         # Apply and reload can coexist with frozen translation workers. Tool
         # operations still serialize writes to the game and working copies.
-        busy = (
-            self.backend.operations.running()
-            if isolated_workers
-            else self.backend.running()
+        native_id = (
+            self.projects.get(project_id).get("backend_id") if project_id else None
         )
-        if busy or self.translation.jobs.running():
+        ids = {value for value in (project_id, native_id) if value}
+        if project_id is not None:
+            busy = (
+                scoped_running(self.backend.operations.running, ids)
+                if isolated_workers
+                else scoped_running(self.backend.running, project_id, native_id)
+            )
+            jobs_busy = self.translation.jobs.running(project_id)
+        else:
+            busy = (
+                self.backend.operations.running()
+                if isolated_workers
+                else self.backend.running()
+            )
+            jobs_busy = self.translation.jobs.running()
+        if busy or jobs_busy:
             from dazedtl.compatibility.compare import running
 
             raise ValueError(
-                running(self.backend.operations, self.projects)
+                running(self.backend.operations, self.projects, project_id=project_id)
                 or "Finish or stop the current run before starting another action."
             )
 
@@ -240,7 +253,7 @@ class Guided:
                 self.backend.workflows.save(updated)
                 self.backend.workflows.projects[native["id"]] = updated
             return
-        self.idle()
+        self.idle(project_id)
         layout = self.backend.describe(project["source"])
         if layout["engine"] not in {"MVMZ", "ACE"}:
             raise ValueError(
@@ -1090,13 +1103,14 @@ class Guided:
                         self.path(project_id, "runs"), {"version": 1, "runs": records}
                     )
             return result
-        operation = self.backend.operations.jobs.get(self.backend.operations.active)
+        active_op = self.backend.operations.active_id(native["id"])
+        operation = self.backend.operations.jobs.get(active_op) if active_op else None
         if operation and operation["project_id"] == native["id"]:
             return self.backend.operations.stop(operation["id"])
         return self.backend.manual.stop(self.job(project_id)["id"])
 
     def resume(self, project_id, run_id=None):
-        self.idle()
+        self.idle(project_id)
         _, native = self.record(project_id)
         identity = run_id if run_id is not None else self.job(project_id)["id"]
         if not isinstance(identity, str) or identity not in self.owned_runs(native):
@@ -1143,7 +1157,7 @@ class Guided:
 
     def export(self, project_id, run_id=None):
         """Retained for the legacy-run recovery helper, not the Guided UI."""
-        self.idle()
+        self.idle(project_id)
         _, native = self.record(project_id)
         identity = run_id if run_id is not None else self.job(project_id)["id"]
         if not isinstance(identity, str) or identity not in self.owned_runs(native):

@@ -360,7 +360,7 @@ class Playtest:
         job = operations.jobs.get(identity) or {}
         state = job.get("status", "interrupted")
         # A job reports its end before its worker exits.
-        if operations.active == identity:
+        if operations.active_id(job.get("project_id")) == identity:
             state = "running"
         return {
             "id": identity,

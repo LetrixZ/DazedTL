@@ -64,7 +64,12 @@ class ExistingBackend:
                 )
         return describe_game(root)
 
-    def running(self):
+    def running(self, project_id=None, native_id=None):
+        if project_id is not None or native_id is not None:
+            ids = {value for value in (project_id, native_id) if value}
+            if not ids:
+                return False
+            return self.manual.running(ids) or self.operations.running(ids)
         return self.manual.running() or self.operations.running()
 
     def settings_metadata(self):

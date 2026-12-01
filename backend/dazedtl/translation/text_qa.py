@@ -664,9 +664,12 @@ class TextQA:
             folder = self.folder(native)
             operations = self.guided.backend.operations
             # No QA step or play starts while the task goes.
+            from .operations import scoped_running
+
             with operations.lock:
-                if operations.running():
-                    job = operations.jobs.get(operations.active) or {}
+                if scoped_running(operations.running, native["id"]):
+                    active_id = operations.active_id(native["id"])
+                    job = operations.jobs.get(active_id) or {}
                     raise ValueError(
                         f"Wait for {job.get('label') or 'the running step'} to "
                         "finish, then start QA over."
@@ -715,7 +718,7 @@ class TextQA:
             state, message = job.get("status", "interrupted"), job.get("message", "")
             # A job reports its end before its worker exits, and the next
             # step waits for the worker.
-            if operations.active == saved["id"]:
+            if operations.active_id(job.get("project_id")) == saved["id"]:
                 state = "running"
         elif saved["runner"] == "inline":
             state, message = "complete", ""

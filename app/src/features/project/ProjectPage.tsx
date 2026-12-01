@@ -164,7 +164,7 @@ export default function ProjectPage({
                 variant="link"
                 aria-label={revealLabel()}
                 onClick={() =>
-                  window.dazedtl.openFolder("project").catch(report)
+                  window.dazedtl.openFolder("project", project.id).catch(report)
                 }
               >
                 <FolderOpen size={14} aria-hidden="true" />

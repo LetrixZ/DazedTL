@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -176,6 +177,7 @@ class RunStore:
         self.owner_alive = owner_alive
         self.warnings = []
         self.kept = {}
+        self._records = {}
 
     def folder(self, identity):
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity):
@@ -187,7 +189,22 @@ class RunStore:
 
     def record(self, identity, project_id=None):
         folder = self.folder(identity)
-        job = read_json(folder / "job.json")
+        job_path = folder / "job.json"
+        stat_key = None
+        if not job_path.is_symlink():
+            try:
+                info = job_path.stat()
+                stat_key = (info.st_ino, info.st_mtime_ns, info.st_size)
+            except OSError:
+                stat_key = None
+        if stat_key is not None:
+            cached = self._records.get(identity)
+            if cached and cached[0] == stat_key:
+                record = cached[1]
+                if project_id is not None and record.get("project_id") != project_id:
+                    raise ValueError("This run belongs to another project.")
+                return deepcopy(record)
+        job = read_json(job_path)
         if not isinstance(job, dict) or job.get("version") != 1:
             raise ValueError("Unsupported saved run record.")
         if (
@@ -224,7 +241,14 @@ class RunStore:
                 raise ValueError("The saved operation plan changed.") from None
             job["action"] = plan.get("action")
             # Enrich older indexes once, retaining their original timestamps and plan.
-            write_json(folder / "job.json", job)
+            write_json(job_path, job)
+            try:
+                info = job_path.stat()
+                stat_key = (info.st_ino, info.st_mtime_ns, info.st_size)
+            except OSError:
+                stat_key = None
+        if stat_key is not None:
+            self._records[identity] = (stat_key, deepcopy(job))
         return job
 
     def plan(self, folder, job):
@@ -262,6 +286,7 @@ class RunStore:
         return location.registered(self.workspace, project_id)
 
     def save(self, job):
+        self._records.pop(job["id"], None)
         job["updated"] = now()
         # Records before then named the game's folder.
         job.pop("source", None)

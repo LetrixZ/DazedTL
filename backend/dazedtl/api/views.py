@@ -46,14 +46,19 @@ def project(value):
 
 
 def application(value):
-    return {
+    result = {
         "project": project(value["project"]),
         "recent": [project(item) for item in value["recent"]],
         "screen": value["screen"],
         "running": value["running"],
-        "observing": value["observing"],
         "provider_ready": value["provider_ready"],
+        "observing": value["observing"],
     }
+    if "anyRunning" in value:
+        result["anyRunning"] = value["anyRunning"]
+    if "activity" in value:
+        result["activity"] = value["activity"]
+    return result
 
 
 DOCUMENT_FIELDS = (

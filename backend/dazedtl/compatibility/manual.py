@@ -269,13 +269,39 @@ def manual_jobs(source, workspace, lock, allow_providers):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.controllers = {}
+            self._owners = {}
 
-        def running(self):
-            return (
-                any(item.running() for item in self.controllers.values())
-                if self.controllers is not None
-                else super().running()
-            )
+        def _owner(self, identity):
+            if identity in self._owners:
+                return self._owners[identity]
+            job = self.jobs.get(identity) or {}
+            owner = job.get("dazedtl_project_id")
+            if not owner:
+                try:
+                    plan = json.loads(
+                        system.read_bytes(self.folder(identity) / "plan.json")
+                    )
+                    owner = (plan.get("workflow") or {}).get("id")
+                except OSError, ValueError:
+                    owner = None
+            self._owners[identity] = owner
+            return owner
+
+        def active_id(self, project_id=None):
+            if self.controllers is None:
+                return self.active if super().running() else None
+            ids = {project_id} if isinstance(project_id, str) else set(project_id or ())
+            for identity, item in list(self.controllers.items()):
+                if identity == "preparing" or not item.running():
+                    continue
+                if project_id is None or self._owner(identity) in ids:
+                    return identity
+            return None
+
+        def running(self, project_id=None):
+            if self.controllers is None:
+                return super().running()
+            return self.active_id(project_id) is not None
 
         def controller(self, identity):
             assert self.controllers is not None  # Only the owner hands out controllers.
@@ -628,6 +654,9 @@ def manual_jobs(source, workspace, lock, allow_providers):
                     item.scanned_speakers = self.scanned_speakers
                     item.adopt_from = self.adopt_from
                     result = item.start(source, engine, files, *args, **kwargs)
+                    workflow_id = (kwargs.get("workflow") or {}).get("id")
+                    if workflow_id:
+                        self._owners[result["id"]] = workflow_id
                     self.controllers[result["id"]] = self.controllers.pop("preparing")
                     self.active = result["id"]
                     return result

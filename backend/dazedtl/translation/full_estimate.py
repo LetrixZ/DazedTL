@@ -218,7 +218,7 @@ class FullEstimate:
         }
 
     def start(self, project_id):
-        self.guided.idle(isolated_workers=True)
+        self.guided.idle(project_id, isolated_workers=True)
         self.guided.clean_options(project_id)
         _, native = self.guided.record(project_id)
         self.guided.require_preparation(project_id, native)

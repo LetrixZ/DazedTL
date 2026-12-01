@@ -1,10 +1,13 @@
 import type {
+  ActivityJob,
   AssistantTaskKind,
   Job,
+  ProjectActivity,
   TranslationJob,
   WorkspaceSnapshot,
 } from "../api/contracts.ts";
 import {
+  type AssistantSources,
   assistantSources,
   assistantTaskTitles,
   copiedTaskStandings,
@@ -29,8 +32,10 @@ export const WATCHED_MS = 10_000;
 /** A step that starts this soon after another, such as Set up's next, continues its work. */
 export const FOLLOW_MS = 4_000;
 
-/** Something to come back to the window for, in one open game. */
+/** Something to come back to the window for, in one open or background game. */
 export interface WorkAlert {
+  /** Deterministic key for cross-tab/phone deduplication. */
+  key?: string;
   /** The game's name. */
   title: string;
   /** What happened, what needs the user first. */
@@ -176,6 +181,55 @@ function needs(snapshot: WorkspaceSnapshot, projectId: string) {
   return found;
 }
 
+function activityOperation(job: ActivityJob): Work {
+  return {
+    id: job.id,
+    phase: ["running", "waiting"].includes(job.status)
+      ? "working"
+      : job.status === "ready"
+        ? "waiting"
+        : "ended",
+    created: job.created,
+    text: `${job.label || "Work"} · ${
+      job.status === "complete" ? "Finished" : sentence(job.status)
+    }`,
+    failed: job.status !== "complete",
+    silentWait: job.kind !== "guided",
+  };
+}
+
+function activityWork(entry: ProjectActivity): Work[] {
+  if (entry.method === "len")
+    return entry.jobs
+      .filter((job) =>
+        job.kind === "translation"
+          ? job.mode !== "agent"
+          : job.action === "start_over",
+      )
+      .map(activityOperation);
+  if (entry.method === "manual" || entry.method === "guided")
+    return entry.jobs.map(activityOperation);
+  return [];
+}
+
+function activityNeeds(entry: ProjectActivity) {
+  const found = new Map<string, string>();
+  if (entry.method === "len" && entry.progress) {
+    if (entry.progress.blocker)
+      found.set(
+        `blocked:${entry.progress.blocker}`,
+        `Your assistant needs you: ${entry.progress.blocker}`,
+      );
+    else if (entry.progress.done)
+      found.set("done", "Your assistant finished the translation");
+  }
+  for (const job of entry.jobs) {
+    if (job.awaitingQuote)
+      found.set(`quote:${job.id}`, "An API estimate waits for your approval");
+  }
+  return found;
+}
+
 /** How a stretch of work ended: its problems, then the step it ended with. */
 function outcome(ended: Work[]) {
   const lines = ended.filter((item) => item.failed).map((item) => item.text);
@@ -184,46 +238,25 @@ function outcome(ended: Work[]) {
   return lines;
 }
 
-/**
- * Watches one window's observations for moments the user would come back
- * for: work they started that took at least WATCHED_MS and then ended or
- * waited for approval (steps within FOLLOW_MS of each other count as one
- * piece of work, and an approval given in the window starts new work), a
- * copied task leaving "waiting" with the same copy, which a dismissal never
- * does because dismissed tasks leave the list, text QA's new questions, and
- * an Assistant-led run that is blocked, finished or waiting for an
- * estimate's approval. Which work counts is `userWork`'s.
- * It reads every observation outside rendering, so a background window
- * still notices. The first observation of a game only sets where things
- * stand.
- */
-export class WorkAlerts {
-  private project: string | null = null;
-  private phases = new Map<string, Phase>();
-  /**
-   * User work from its first step to its last, so Set up's several steps,
-   * or Apply and the work after it, call the user back once.
-   */
-  private stretch: { since: number; last: number; ended: Work[] } | null = null;
-  private needs = new Set<string>();
-  private copied = new Map<AssistantTaskKind, string>();
+class ProjectAlertTracker {
+  phases = new Map<string, Phase>();
+  stretch: { since: number; last: number; ended: Work[] } | null = null;
+  needs = new Set<string>();
+  copied = new Map<AssistantTaskKind, string>();
 
-  observe(snapshot: WorkspaceSnapshot, now: number): WorkAlert | null {
-    const project = snapshot.application.project;
-    const id = project?.available ? project.id : null;
-    const fresh = id !== this.project;
-    this.project = id;
-    if (fresh) {
-      this.phases.clear();
-      this.stretch = null;
-      this.needs.clear();
-      this.copied.clear();
-    }
-    if (!id || !project) return null;
+  observe(
+    fresh: boolean,
+    projectId: string,
+    title: string,
+    items: Work[],
+    found: Map<string, string>,
+    sources: AssistantSources,
+    now: number,
+  ): WorkAlert | null {
     const first: string[] = [];
     const last: string[] = [];
+    const triggerKeys: string[] = [];
 
-    const items = userWork(snapshot, id);
     const working = items.filter((item) => item.phase === "working");
     let turn = false;
     for (const item of items) {
@@ -238,6 +271,7 @@ export class WorkAlerts {
         now - this.stretch.since >= WATCHED_MS
       ) {
         first.push(item.text);
+        triggerKeys.push(`wait:${item.id}`);
         turn = true;
       }
     }
@@ -254,29 +288,36 @@ export class WorkAlerts {
       this.stretch ??= { since: Math.min(now, ...made), last: now, ended: [] };
       this.stretch.last = now;
     } else if (this.stretch && now - this.stretch.last >= FOLLOW_MS) {
-      if (this.stretch.last - this.stretch.since >= WATCHED_MS)
+      if (this.stretch.last - this.stretch.since >= WATCHED_MS) {
         last.push(...outcome(this.stretch.ended));
+        for (const item of this.stretch.ended)
+          triggerKeys.push(`end:${item.id}`);
+      }
       this.stretch = null;
     }
 
-    const found = needs(snapshot, id);
     const questions = [...found.keys()].filter(
       (key) => key.startsWith("qa:") && !this.needs.has(key),
     ).length;
     if (!fresh) {
       for (const [key, text] of found)
-        if (text && !this.needs.has(key)) first.push(text);
-      if (questions)
+        if (text && !this.needs.has(key)) {
+          first.push(text);
+          triggerKeys.push(`need:${key}`);
+        }
+      if (questions) {
         first.push(
           `Text QA has ${questions.toLocaleString()} new ${
             questions === 1 ? "question" : "questions"
           } for you`,
         );
+        triggerKeys.push(`qa:${questions}`);
+      }
     }
     this.needs = new Set(found.keys());
 
     const copied = new Map<AssistantTaskKind, string>();
-    for (const task of copiedTaskStandings(assistantSources(snapshot)!)) {
+    for (const task of copiedTaskStandings(sources)) {
       if (task.state === "waiting") {
         copied.set(task.kind, task.copiedAt);
         continue;
@@ -288,14 +329,83 @@ export class WorkAlerts {
         (task.kind === "qa" && task.state === "needs_review")
       )
         continue;
-      const title = assistantTaskTitles[task.kind];
+      const label = assistantTaskTitles[task.kind];
       if (task.state === "finished")
-        last.push(`Your assistant finished ${title}`);
-      else first.push(`${title} · ${task.detail || displayLabels[task.state]}`);
+        last.push(`Your assistant finished ${label}`);
+      else first.push(`${label} · ${task.detail || displayLabels[task.state]}`);
+      triggerKeys.push(`task:${task.kind}:${task.state}:${task.copiedAt}`);
     }
     this.copied = copied;
 
     const lines = [...first, ...last];
-    return lines.length ? { title: project.name, lines } : null;
+    return lines.length
+      ? { key: `${projectId}:${triggerKeys.join(",")}`, title, lines }
+      : null;
+  }
+}
+
+/**
+ * Watches observations for moments the user would come back for across the
+ * open project and any active background projects.
+ */
+export class WorkAlerts {
+  private trackers = new Map<string, ProjectAlertTracker>();
+
+  observe(snapshot: WorkspaceSnapshot, now: number): WorkAlert | null {
+    const all = this.observeAll(snapshot, now);
+    if (!all.length) return null;
+    return { title: all[0].title, lines: all[0].lines };
+  }
+
+  observeAll(snapshot: WorkspaceSnapshot, now: number): WorkAlert[] {
+    const seen = new Set<string>();
+    const alerts: WorkAlert[] = [];
+
+    const project = snapshot.application.project;
+    if (project?.available) {
+      seen.add(project.id);
+      let tracker = this.trackers.get(project.id);
+      const fresh = !tracker;
+      if (!tracker) {
+        tracker = new ProjectAlertTracker();
+        this.trackers.set(project.id, tracker);
+      }
+      const alert = tracker.observe(
+        fresh,
+        project.id,
+        project.name,
+        userWork(snapshot, project.id),
+        needs(snapshot, project.id),
+        assistantSources(snapshot)!,
+        now,
+      );
+      if (alert) alerts.push(alert);
+    }
+
+    for (const entry of snapshot.application.activity ?? []) {
+      if (seen.has(entry.projectId)) continue;
+      seen.add(entry.projectId);
+      let tracker = this.trackers.get(entry.projectId);
+      const fresh = !tracker;
+      if (!tracker) {
+        tracker = new ProjectAlertTracker();
+        this.trackers.set(entry.projectId, tracker);
+      }
+      const alert = tracker.observe(
+        fresh,
+        entry.projectId,
+        entry.name,
+        activityWork(entry),
+        activityNeeds(entry),
+        { records: entry.assistantTasks },
+        now,
+      );
+      if (alert) alerts.push(alert);
+    }
+
+    for (const id of this.trackers.keys()) {
+      if (!seen.has(id)) this.trackers.delete(id);
+    }
+    return alerts;
   }
 }

@@ -205,7 +205,7 @@ class GuidedActions:
         if row.family not in GUIDED:
             raise ValueError("Choose a supported guided action.")
         if action != "start":
-            self.guided.idle(isolated_workers=row.isolated)
+            self.guided.idle(project_id, isolated_workers=row.isolated)
         project, native = self.guided.record(project_id)
         self.guided.clean(project_id)
         options = {} if options is None else deepcopy(options)
@@ -662,7 +662,7 @@ class GuidedActions:
         action = confirmed["action"]
         row = ACTIONS[action]
         if action != "start":
-            self.guided.idle(isolated_workers=row.isolated)
+            self.guided.idle(project_id, isolated_workers=row.isolated)
         self.require_ready(
             project_id,
             native,

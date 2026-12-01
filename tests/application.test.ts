@@ -436,3 +436,69 @@ test("held views refresh progress, adopt snapshots after release, and keep newer
   const newer = replied<State, State>({ revision: 3, progress: 5 }, progress);
   assert.equal(reconcile(newer, progress, false, merge), newer);
 });
+
+test("pinned ApplicationStore tabs keep independent projects across polls", async (t) => {
+  const requested: Array<string | null | undefined> = [];
+  const snapFor = (id: string, name: string) =>
+    ({
+      ...snapshot(),
+      application: {
+        ...snapshot().application,
+        project: {
+          id,
+          name,
+          source: `/games/${id}`,
+          engine: "MVMZ",
+          method: "guided",
+          phase: "dialogue",
+          available: true,
+        },
+        recent: [],
+        screen: "project",
+        running: false,
+        anyRunning: false,
+        observing: true,
+        provider_ready: true,
+      },
+      guided: {
+        ...snapshot().guided!,
+        projectId: id,
+      },
+    }) as WorkspaceSnapshot;
+
+  const pinned: Array<string | null> = [];
+  const storeA = new ApplicationStore({
+    snapshot: async (projectId) => {
+      requested.push(projectId);
+      return snapFor(projectId || "a", "Game A");
+    },
+    onMutation: () => () => {},
+    onStopped: () => () => {},
+    initialProjectId: "a",
+    onProjectPin: (id) => pinned.push(id),
+  });
+  const storeB = new ApplicationStore({
+    snapshot: async (projectId) => {
+      requested.push(projectId);
+      return snapFor(projectId || "b", "Game B");
+    },
+    onMutation: () => () => {},
+    onStopped: () => () => {},
+    initialProjectId: "b",
+  });
+  t.after(() => {
+    storeA.stop();
+    storeB.stop();
+  });
+  storeA.start();
+  storeB.start();
+  await Promise.all([storeA.refresh(), storeB.refresh()]);
+  assert.equal(storeA.getSnapshot().snapshot?.application.project?.id, "a");
+  assert.equal(storeB.getSnapshot().snapshot?.application.project?.id, "b");
+  assert.deepEqual(requested, ["a", "b"]);
+  storeA.pinProject("c");
+  await storeA.refresh();
+  assert.equal(storeA.getSnapshot().snapshot?.application.project?.id, "c");
+  assert.equal(storeB.getSnapshot().snapshot?.application.project?.id, "b");
+  assert.deepEqual(pinned, ["c"]);
+});

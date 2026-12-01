@@ -7,6 +7,8 @@ import platform
 import subprocess
 import sys
 import threading
+import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -74,6 +76,8 @@ class Application:
         # The games this backend took TL Inspector out of plugins.js in.
         self.unlisted_games = set()
         self.recent_folders = RecentFolders()
+        self._activity_jobs_cache = (0.0, {})
+        self._progress_cache = {}
         # Records errors the app handles itself, such as one unreadable project.
         self.failure = failure or (lambda *_args, **_kwargs: None)
         self.workspace = Path(workspace).resolve()
@@ -137,8 +141,14 @@ class Application:
             self.projects,
             detect=self.translation.engine.detect,
             has_work=self.has_work,
-            busy=lambda: self.backend.running() or self.translation.jobs.running(),
-            waits=lambda: compare_running(self.backend.operations, self.projects),
+            busy=lambda project_id=None: (
+                self.project_running(self.projects.get(project_id))
+                if project_id
+                else (self.backend.running() or self.translation.jobs.running())
+            ),
+            waits=lambda project_id=None: compare_running(
+                self.backend.operations, self.projects, project_id=project_id
+            ),
             relocate=self.relocate,
         )
         self.languages = ProjectLanguages(
@@ -153,6 +163,13 @@ class Application:
             self.locations.keep(current)
             self.languages.keep(current)
         self.guided.batch_monitor.start()
+
+    def project_running(self, project):
+        if not project:
+            return False
+        return self.backend.running(
+            project["id"], project.get("backend_id")
+        ) or self.translation.jobs.running(project["id"])
 
     def has_work(self, project):
         """Whether a project holds work of its own, which a move never
@@ -213,11 +230,7 @@ class Application:
         from dazedtl.compatibility.guided import inspector_listed, unlist_inspector
 
         root = Path(project["source"])
-        if (
-            str(root) in self.unlisted_games
-            or self.backend.running()
-            or self.translation.jobs.running()
-        ):
+        if str(root) in self.unlisted_games or self.project_running(project):
             return
         self.unlisted_games.add(str(root))
         if inspector_listed(root):
@@ -232,8 +245,14 @@ class Application:
         original_record.stop(self.projects.get(project_id)["source"])
         return self.state()
 
-    def state(self):
+    def state(self, project_id=None):
         value = self.projects.state()
+        if project_id is not None:
+            try:
+                chosen = self.projects.get(project_id)
+            except ValueError:
+                chosen = None
+            value["project"] = None if not chosen or chosen.get("hidden") else chosen
         project = value["project"]
         available = bool(project) and self.locations.holds(project)
         if available:
@@ -245,8 +264,14 @@ class Application:
                 self.guided.start_queued(project["id"])
             except ValueError, OSError, RuntimeError, subprocess.SubprocessError:
                 pass  # The snapshot reports an unreadable project.
+        any_running = self.backend.running() or self.translation.jobs.running()
         value.update(
-            running=self.backend.running() or self.translation.jobs.running(),
+            running=(
+                (self.project_running(project) if any_running else False)
+                if project
+                else any_running
+            ),
+            anyRunning=any_running,
             provider_ready=self.settings.ready(),
             observing=bool(project),
             recent=self.recent_folders.mark(value["recent"], project, available),
@@ -332,9 +357,182 @@ class Application:
             value["project"] = project
         return value
 
-    def snapshot(self):
-        state = self.state()
+    def project_activity(self, exclude_id=None):
+        """Lightweight, zero-subprocess activity summaries for background projects."""
+        candidates = {
+            proj["id"]: proj
+            for proj in self.projects.state()["recent"]
+            if not proj.get("hidden") and proj["id"] != exclude_id
+        }
+        active_ids = set()
+        for identity in list(self.translation.jobs.processes):
+            try:
+                active_ids.add(
+                    self.translation.jobs.store.record(identity)["project_id"]
+                )
+            except OSError, ValueError, KeyError, TypeError:
+                pass
+        with self.backend.operations.lock:
+            active_native_ids = {
+                entry["project_id"]
+                for entry in self.backend.operations._active.values()
+                if entry["worker"].is_alive()
+            }
+        for identity in list(self.backend.manual.controllers or {}):
+            if identity != "preparing":
+                owner = self.backend.manual._owner(identity)
+                if owner:
+                    active_native_ids.add(owner)
+        if active_ids or active_native_ids:
+            for proj in self.projects.data["projects"]:
+                if proj.get("hidden") or proj["id"] == exclude_id:
+                    continue
+                if (
+                    proj["id"] in active_ids
+                    or proj.get("backend_id") in active_native_ids
+                ):
+                    candidates[proj["id"]] = proj
+        if not candidates:
+            return []
+
+        now = time.monotonic()
+        cached_at, runs_by_project = self._activity_jobs_cache
+        if now - cached_at >= 2.0:
+            grouped = defaultdict(list)
+            try:
+                for run in self.translation.jobs.store.list(None):
+                    pid = run.get("project_id")
+                    if pid and len(grouped[pid]) < 10:
+                        grouped[pid].append(run)
+            except OSError, ValueError, KeyError, TypeError:
+                pass
+            runs_by_project = dict(grouped)
+            self._activity_jobs_cache = (now, runs_by_project)
+
+        ops_by_native = defaultdict(list)
+        for op in self.backend.operations.jobs.values():
+            native_pid = op.get("project_id")
+            if native_pid:
+                ops_by_native[native_pid].append(op)
+
+        manual_by_native = defaultdict(list)
+        for mjob in self.backend.manual.jobs.values():
+            owner = self.backend.manual._owner(mjob["id"])
+            if owner:
+                manual_by_native[owner].append(mjob)
+
+        items = []
+        for pid, proj in candidates.items():
+            native_id = proj.get("backend_id") or ""
+            jobs = [
+                {
+                    "id": run["id"],
+                    "label": run.get("label") or "Work",
+                    "status": run["status"],
+                    "kind": run["kind"],
+                    "mode": run.get("mode") or "",
+                    "action": run.get("action") or "",
+                    "created": run.get("created") or "",
+                    "awaitingQuote": bool(
+                        run["kind"] == "translation"
+                        and run.get("quote")
+                        and run["status"] == "ready"
+                        and not run.get("approved")
+                    ),
+                }
+                for run in runs_by_project.get(pid, ())
+            ]
+            if native_id:
+                for op in ops_by_native.get(native_id, ()):
+                    jobs.append(
+                        {
+                            "id": op["id"],
+                            "label": op.get("label") or "Work",
+                            "status": op["status"],
+                            "kind": "operation",
+                            "mode": "",
+                            "action": op.get("action") or "",
+                            "created": op.get("created") or "",
+                            "awaitingQuote": False,
+                        }
+                    )
+                for mjob in manual_by_native.get(native_id, ()):
+                    jobs.append(
+                        {
+                            "id": mjob["id"],
+                            "label": mjob.get("phase") or "Translation run",
+                            "status": mjob["status"],
+                            "kind": "guided",
+                            "mode": mjob.get("mode") or "",
+                            "action": "",
+                            "created": mjob.get("created") or "",
+                            "awaitingQuote": bool(
+                                mjob.get("approval") and mjob["status"] == "waiting"
+                            ),
+                        }
+                    )
+            progress = None
+            if proj.get("method") == "len":
+                prog_path = Path(proj["source"]) / ".dazedtl/len-method/progress.json"
+                if not prog_path.is_symlink():
+                    try:
+                        info = prog_path.stat()
+                        key = (info.st_mtime_ns, info.st_size)
+                        cached = self._progress_cache.get(pid)
+                        if cached and cached[0] == key:
+                            progress = cached[1]
+                        else:
+                            prog = read_json(prog_path, limit=256_000)
+                            if isinstance(prog, dict) and prog.get("updated_at"):
+                                phases = prog.get("phases")
+                                blocker = str(prog.get("blocker") or "")
+                                done = bool(
+                                    not blocker
+                                    and isinstance(phases, dict)
+                                    and phases
+                                    and all(
+                                        v in {"complete", "out_of_scope"}
+                                        for v in phases.values()
+                                    )
+                                )
+                                progress = {
+                                    "phase": str(prog.get("phase") or ""),
+                                    "blocker": blocker,
+                                    "done": done,
+                                }
+                            self._progress_cache[pid] = (key, progress)
+                    except OSError, ValueError, UnicodeError:
+                        pass
+            tasks = []
+            if (self.assistant_tasks.root / f"{pid}.json").exists():
+                try:
+                    tasks = self.assistant_tasks.view(pid)
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    subprocess.SubprocessError,
+                ):
+                    tasks = []
+            if not jobs and not progress and not tasks:
+                continue
+            method = proj.get("method")
+            items.append(
+                {
+                    "projectId": pid,
+                    "name": proj["name"],
+                    "method": method if method in {"guided", "len", "manual"} else None,
+                    "jobs": jobs[:20],
+                    "progress": progress,
+                    "assistantTasks": tasks,
+                }
+            )
+        return items
+
+    def snapshot(self, project_id=None):
+        state = self.state(project_id)
         project = state["project"]
+        state["activity"] = self.project_activity(project["id"] if project else None)
         current = legacy = None
         error = ""
         foreign = {}
@@ -567,7 +765,7 @@ class Application:
 
     def recheck(self, project_id):
         """Rechecks files the user may have edited outside the app."""
-        project = self.state()["project"]
+        project = self.state(project_id)["project"]
         if not project or project["id"] != project_id or not project["available"]:
             return {"checked": 0}
         # Remotes added outside the app, such as by publishing, fill in the
@@ -722,25 +920,25 @@ class Application:
         self.projects.choose_method(project_id, method)
         return self.state()
 
-    def navigate(self, screen):
+    def navigate(self, screen, project_id=None):
         # "manual" is the former manual screen, kept as a compatibility route
         # into Translation so a saved project that names it keeps its
         # identity: it links the game's Guided workspace and lands on the
         # Translate task.
+        target = self.projects.get(project_id) if project_id else self.projects.current
         if screen in {"guided", "manual"}:
-            if not self.projects.current:
+            if not target:
                 raise ValueError("Open a game project first.")
-            self.guided.open(self.projects.current["id"])
+            self.guided.open(target["id"])
             if screen == "manual":
-                self.guided.position(self.projects.current["id"], "translate")
+                self.guided.position(target["id"], "translate")
         self.projects.navigate(screen)
-        return self.state()
+        return self.state(project_id)
 
     def settings_get(self):
         return self.settings.describe()
 
     def settings_save(self, revision, connection_id, values, model_options):
-        self.guided.idle()
         chosen, source = preferences.chosen(values, draft=True)
         refused = language_pair.problem(source, chosen["language"])
         if refused:
@@ -755,10 +953,12 @@ class Application:
 
     def project_languages(self, project_id, source, target):
         """Set up's choice of the game's languages."""
-        self.guided.idle()
-        if self.backend.running() or self.translation.jobs.running():
+        self.guided.idle(project_id)
+        if self.project_running(self.projects.get(project_id)):
             raise ValueError(
-                compare_running(self.backend.operations, self.projects)
+                compare_running(
+                    self.backend.operations, self.projects, project_id=project_id
+                )
                 or "Wait for the current operation to finish before changing the languages."
             )
         self.languages.change(project_id, source, target)
@@ -787,12 +987,12 @@ class Application:
         self.sync_game_update()
         return settings
 
-    def settings_window_title(self, translator):
+    def settings_window_title(self, translator, project_id=None):
         """The window title `translator` gives the open game, for Settings'
         preview."""
         from util import window_title
 
-        project = self.projects.current
+        project = self.projects.get(project_id) if project_id else self.projects.current
         root = project["source"] if project and self.locations.holds(project) else None
         return {"title": window_title.preview(root, translator)}
 
@@ -931,15 +1131,12 @@ class Application:
         return self.settings.revert(revision, connection_id)
 
     def connection_save(self, **params):
-        self.guided.idle()
         return self.settings.save_connection(**params)
 
     def connection_select(self, revision, connection_id):
-        self.guided.idle()
         return self.settings.select(revision, connection_id)
 
     def connection_check(self, revision, connection_id):
-        self.guided.idle()
         return self.settings.check_connection(revision, connection_id)
 
     def connection_effort_check(self, connection_id, model, level):

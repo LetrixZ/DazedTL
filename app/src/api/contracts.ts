@@ -3209,15 +3209,6 @@ export type Project = {
   languages?: GameLanguages;
 };
 
-export type AppState = {
-  project: Project | null;
-  recent: Project[];
-  screen: Screen;
-  running: boolean;
-  provider_ready: boolean;
-  observing: boolean;
-};
-
 export type AssistantTaskKind =
   | "names"
   | "line_widths"
@@ -3244,6 +3235,43 @@ export type AssistantTaskRecord = {
   dismissed: boolean;
   finishedAt?: string | null;
   validation?: AssistantTaskValidation | null;
+};
+
+export type ActivityJob = {
+  id: string;
+  label: string;
+  status: string;
+  kind: string;
+  mode: string;
+  action: string;
+  created: string;
+  awaitingQuote: boolean;
+};
+
+export type ActivityProgress = {
+  phase: string;
+  blocker: string;
+  done: boolean;
+};
+
+export type ProjectActivity = {
+  projectId: string;
+  name: string;
+  method: TranslationMethod | null;
+  jobs: ActivityJob[];
+  progress: ActivityProgress | null;
+  assistantTasks: AssistantTaskRecord[];
+};
+
+export type AppState = {
+  project: Project | null;
+  recent: Project[];
+  screen: Screen;
+  running: boolean;
+  anyRunning?: boolean;
+  provider_ready: boolean;
+  observing: boolean;
+  activity?: ProjectActivity[];
 };
 
 export type WorkspaceSnapshot = {
@@ -3638,8 +3666,13 @@ export type OpenProjectRequest = {
   source: string;
 };
 
+export type SnapshotRequest = {
+  project_id?: string | null;
+};
+
 export type NavigateRequest = {
   screen: Screen;
+  project_id?: string;
 };
 
 export type ProjectMethodRequest = {
@@ -3660,6 +3693,7 @@ export type LanguagesLock = {
 
 export type WindowTitleRequest = {
   translator: string;
+  project_id?: string;
 };
 
 export type WindowTitleProjectRequest = {
@@ -3942,7 +3976,7 @@ export type ProjectGameUpdateRequest = {
 };
 
 export type RpcContract = {
-  workspace_snapshot: { request: NoParams; response: WorkspaceSnapshot };
+  workspace_snapshot: { request: SnapshotRequest; response: WorkspaceSnapshot };
   workspace_recheck: { request: ProjectRequest; response: Rechecked };
   assistant_task_dismiss: {
     request: AssistantTaskRequest;

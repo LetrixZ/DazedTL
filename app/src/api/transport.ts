@@ -125,6 +125,8 @@ declare global {
         topic: string;
         title: string;
         body: string;
+        key?: string;
+        test?: boolean;
       }): Promise<void>;
       /** The user guide in docs/user-guide.md, with the images it shows. */
       guide: {

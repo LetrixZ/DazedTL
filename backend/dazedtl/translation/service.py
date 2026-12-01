@@ -364,11 +364,18 @@ class Translation:
             raise ValueError(
                 "Pause this project's active operation before changing its inputs."
             )
-        if self.settings.adapter.running():
+        from .operations import scoped_running
+
+        native_id = self.projects.get(identity).get("backend_id")
+        if scoped_running(self.settings.adapter.running, identity, native_id):
             from dazedtl.compatibility.compare import running
 
             raise ValueError(
-                running(self.settings.adapter.operations, self.projects)
+                running(
+                    self.settings.adapter.operations,
+                    self.projects,
+                    project_id=identity,
+                )
                 or "Finish or pause the existing phased run before changing project inputs."
             )
 

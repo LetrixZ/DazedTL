@@ -23,7 +23,7 @@ def stage(backend, project_id, raw):
     return backend.manual.inspect(str(path), "Image Text", managed=True)
 
 
-def create(backend, inventory, root, mode):
+def create(backend, inventory, root, mode, project_id=None):
     job = backend.manual.start(
         inventory["source"],
         "Image Text",
@@ -34,6 +34,8 @@ def create(backend, inventory, root, mode):
         managed=True,
         launch=False,
     )
+    if project_id:
+        backend.manual.jobs[job["id"]]["dazedtl_project_id"] = project_id
     # Ownership is recorded by the caller before any worker can execute.
     backend.manual.save(backend.manual.jobs[job["id"]])
     return job

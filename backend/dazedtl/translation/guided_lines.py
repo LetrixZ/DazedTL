@@ -104,6 +104,7 @@ class GuidedLines:
 
     def __init__(self, guided, project_id, pair, quotes):
         self.guided = guided
+        self.project_id = project_id
         _project, self.native = guided.record(project_id)
         self.pair, self.quotes = pair, quotes
         self.inputs = guided.inputs(self.native)
@@ -301,7 +302,7 @@ class GuidedLines:
 
     def idle(self):
         """Refuses while a run or tool operation is working on the game."""
-        self.guided.idle()
+        self.guided.idle(self.project_id)
 
     def save(self, translations, _name):
         """Writes *translations* into their files' working copies, each file

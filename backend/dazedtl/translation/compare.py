@@ -442,7 +442,7 @@ class Compare:
 
     def estimate(self, project_id, kind, file, lines, candidates):
         """Starts pricing each model's requests for the lines, offline."""
-        self.guided.idle(isolated_workers=True)
+        self.guided.idle(project_id, isolated_workers=True)
         game = self.game(project_id)
         self._prepare(game)
         return self._start(self._plan(game, kind, file, lines, candidates), ESTIMATE)
@@ -451,7 +451,7 @@ class Compare:
         """Sends the requests an estimate priced, once: the click on its
         price approves it."""
         guided = self.guided
-        guided.idle(isolated_workers=True)
+        guided.idle(project_id, isolated_workers=True)
         game = self.game(project_id)
         job = guided.backend.operations.jobs.get(estimate_id)
         options = self._options(game, estimate_id, ESTIMATE)
@@ -652,7 +652,7 @@ class Compare:
             raise ValueError("Choose the game's glossary or this column's.")
         guided = self.guided
         # As Settings' own saves, never under a running translation.
-        guided.idle()
+        guided.idle(project_id)
         game = self.game(project_id)
         row = self._candidate(game, comparison_id, model)
         jobs = guided.backend.operations.jobs

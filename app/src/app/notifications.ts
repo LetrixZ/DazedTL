@@ -171,6 +171,33 @@ export async function resetSound() {
   await play();
 }
 
+const SEEN_KEY = "dazedtl:alerts-seen:v1";
+const SEEN_TTL_MS = 60_000;
+
+/**
+ * Claims an alert key in localStorage so multiple Remote UI tabs on the same
+ * origin do not play duplicate sounds or show duplicate browser notifications.
+ */
+export function claimAlert(key: string | undefined, now = Date.now()): boolean {
+  if (!key) return true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}");
+    const seen: Record<string, number> = {};
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [entryKey, expires] of Object.entries(raw)) {
+        if (typeof expires === "number" && expires > now)
+          seen[entryKey] = expires;
+      }
+    }
+    if (Object.hasOwn(seen, key)) return false;
+    seen[key] = now + SEEN_TTL_MS;
+    localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Plays the sound and sends the desktop and phone notifications, as chosen
  * in Settings. Electron shows the desktop notification only while the window
@@ -179,16 +206,24 @@ export async function resetSound() {
  */
 export async function notify(alert: WorkAlert, test = false) {
   const settings = read();
-  if (settings.sound) play().catch(() => undefined);
+  const localAllowed = test || claimAlert(alert.key);
+  if (settings.sound && localAllowed) play().catch(() => undefined);
   const lines = alert.lines
     .slice(0, 3)
     .map((line) => (line.length > 160 ? line.slice(0, 159) + "…" : line));
   if (alert.lines.length > 3) lines.push(`and ${alert.lines.length - 3} more`);
   const message = { title: alert.title, body: lines.join("\n") };
   const sent = await Promise.allSettled([
-    settings.desktop && window.dazedtl.notify({ ...message, test }),
+    settings.desktop &&
+      localAllowed &&
+      window.dazedtl.notify({ ...message, test }),
     settings.phone &&
-      window.dazedtl.phone({ ...message, topic: settings.topic }),
+      window.dazedtl.phone({
+        ...message,
+        topic: settings.topic,
+        key: alert.key,
+        test,
+      }),
   ]);
   for (const result of sent)
     if (result.status === "rejected") throw result.reason;

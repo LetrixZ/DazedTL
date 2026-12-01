@@ -7,7 +7,7 @@ import {
 } from "./navigation.ts";
 
 export interface ApplicationSource {
-  snapshot: () => Promise<WorkspaceSnapshot>;
+  snapshot: (projectId?: string | null) => Promise<WorkspaceSnapshot>;
   onMutation: (handler: (phase: "begin" | "end") => void) => () => void;
   onStopped: (handler: (message: string) => void) => () => void;
   /** Calls the handler when the window regains focus. */
@@ -15,6 +15,8 @@ export interface ApplicationSource {
   /** Rechecks files the user may have edited outside the app. */
   recheck?: (projectId: string) => Promise<unknown>;
   navigationStorage?: NavigationStorage;
+  initialProjectId?: string;
+  onProjectPin?: (projectId: string | null) => void;
 }
 
 interface State {
@@ -26,9 +28,11 @@ interface State {
 export class ApplicationStore {
   private source: ApplicationSource;
   private navigation: Navigation;
+  private pinnedProjectId: string | null | undefined;
   constructor(source: ApplicationSource) {
     this.source = source;
     this.navigation = new Navigation(source.navigationStorage);
+    this.pinnedProjectId = source.initialProjectId || undefined;
   }
   private value: State = { snapshot: null, error: "", stopped: false };
   private observed: WorkspaceSnapshot | null = null;
@@ -62,6 +66,11 @@ export class ApplicationStore {
     for (const listener of this.listeners) listener();
   }
   clearError = () => this.publish({ ...this.value, error: "" });
+  pinProject = (projectId: string | null) => {
+    this.pinnedProjectId = projectId;
+    this.epoch++;
+    this.source.onProjectPin?.(projectId);
+  };
   navigate = (screen: Screen) => {
     if (!this.observed) throw new Error("Wait for the workspace to open.");
     this.navigation.navigate(this.observed, screen);
@@ -173,7 +182,9 @@ export class ApplicationStore {
       if (
         this.started &&
         !this.value.stopped &&
-        (application?.running || application?.observing)
+        (application?.running ||
+          application?.observing ||
+          application?.anyRunning)
       )
         this.timer = setTimeout(
           () => void this.refresh(),
@@ -202,8 +213,12 @@ export class ApplicationStore {
       const ticket = this.epoch;
       this.readingEpoch = ticket;
       try {
-        const snapshot = await this.source.snapshot();
+        const snapshot = await this.source.snapshot(this.pinnedProjectId);
         if (ticket === this.epoch && !this.mutations && this.started) {
+          if (this.pinnedProjectId === undefined) {
+            this.pinnedProjectId = snapshot.application.project?.id ?? null;
+            this.source.onProjectPin?.(this.pinnedProjectId);
+          }
           this.observed = snapshot;
           this.publishedEpoch = ticket;
           this.failures = 0;

@@ -21,6 +21,15 @@ from . import backups, originals, progress_report
 from .files import digest, project_path, read_json, verify_evidence
 
 
+def scoped_running(check, *args):
+    """Calls a backend/operations `running` predicate with project scope,
+    falling back to a zero-argument call for test doubles."""
+    try:
+        return check(*args)
+    except TypeError:
+        return check()
+
+
 def lifecycle_path(workspace, project_id):
     return Path(workspace) / "translation/projects" / project_id / "lifecycle.json"
 

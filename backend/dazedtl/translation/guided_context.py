@@ -294,7 +294,7 @@ class GuidedContext:
         return self.guided.event_text.picker(project_id, value)
 
     def comparisons_review(self, project_id, fingerprint, accepted):
-        self.guided.idle()
+        self.guided.idle(project_id)
         _, native = self.guided.record(project_id)
         current = self.guided.runs.comparisons(native)
         if (
@@ -375,8 +375,8 @@ class GuidedContext:
         if (
             update
             and not draft
-            and not self.guided.backend.running()
-            and not self.guided.translation.jobs.running()
+            and not self.guided.backend.running(project_id, native["id"])
+            and not self.guided.translation.jobs.running(project_id)
         ):
             try:
                 before = native["widths"]
@@ -399,7 +399,7 @@ class GuidedContext:
         return setup
 
     def context_review(self, project_id, name, revision, choice):
-        self.guided.idle()
+        self.guided.idle(project_id)
         _, native = self.guided.record(project_id)
         documents = self.guided.backend.workflows.documents(native["id"])
         return context_setup.review(
@@ -422,7 +422,7 @@ class GuidedContext:
         )
 
     def apply_speakers(self, project_id, revision, report_id, reset=False):
-        self.guided.idle()
+        self.guided.idle(project_id)
         self.guided.clean_options(project_id)
         _, native = self.guided.record(project_id)
         if (
@@ -512,7 +512,7 @@ class GuidedContext:
         if fix_headers:
             if scan:
                 raise ValueError("Fix headers first, then scan again.")
-            self.guided.idle()
+            self.guided.idle(project_id)
             self.guided.clean_options(project_id)
             if not self.speakers(project_id)["current"]:
                 raise ValueError(
@@ -541,7 +541,7 @@ class GuidedContext:
                 and existing["job"]["status"] == "running"
             ):
                 return existing
-            self.guided.idle()
+            self.guided.idle(project_id)
             self.guided.open(project_id)
             _, native = self.guided.record(project_id)
             if findings["status"] not in {"ready", "applied"}:

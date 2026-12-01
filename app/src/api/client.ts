@@ -245,7 +245,11 @@ export const api = {
       }),
   },
 
-  snapshot: () => request("workspace_snapshot", {}),
+  snapshot: (project_id?: string | null) =>
+    request(
+      "workspace_snapshot",
+      project_id === undefined ? {} : { project_id },
+    ),
   recheck: (project_id: string) => request("workspace_recheck", { project_id }),
   dismissAssistantTask: (project_id: string, kind: AssistantTaskKind) =>
     request("assistant_task_dismiss", { project_id, kind }),
@@ -258,7 +262,11 @@ export const api = {
     request("project_rename", { project_id, name }),
   stopOriginals: (project_id: string) =>
     request("originals_stop", { project_id }),
-  navigate: (screen: Screen) => request("navigate", { screen }),
+  navigate: (screen: Screen, project_id?: string) =>
+    request(
+      "navigate",
+      project_id === undefined ? { screen } : { screen, project_id },
+    ),
   method: (project_id: string, method: TranslationMethod) =>
     request("project_method", { project_id, method }),
   languages: (project_id: string, source: SourceLanguage, target: string) =>
@@ -521,8 +529,11 @@ export const api = {
     }),
   savePublishing: (revision: number, values: PublishingSettings) =>
     request("settings_publishing", { revision, ...values }),
-  windowTitle: (translator: string) =>
-    request("settings_window_title", { translator }),
+  windowTitle: (translator: string, project_id?: string) =>
+    request(
+      "settings_window_title",
+      project_id === undefined ? { translator } : { translator, project_id },
+    ),
   saveConnection: (revision: number, input: ConnectionInput) =>
     request("connection_save", { revision, ...input }),
   selectConnection: (revision: number, connection_id: string) =>

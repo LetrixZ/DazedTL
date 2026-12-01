@@ -352,8 +352,8 @@ class GuidedRuns:
             or latest.get("mode") != "batch"
             or latest.get(APPROVAL)
             or latest.get("status") in {"ready", "running", "waiting"}
-            or self.guided.backend.running()
-            or self.guided.translation.jobs.running()
+            or self.guided.backend.running(project_id, native["id"])
+            or self.guided.translation.jobs.running(project_id)
         ):
             return
         path = self.guided.path(project_id, "published-names")

@@ -82,6 +82,10 @@ export default function App() {
   const [askMethod, setAskMethod] = useState(false);
   const [intent, setIntent] = useState<GuidedIntent | null>(null);
   const project = state?.project;
+  const projectName = project?.name ?? "";
+  useEffect(() => {
+    document.title = projectName ? `${projectName} — DazedTL` : "DazedTL";
+  }, [projectName]);
   // Compare stays mounted after its first visit too, keeping each tab's
   // choices and results while another page shows; each game starts fresh.
   const [compareOpened, setCompareOpened] = useState(false);
@@ -114,7 +118,8 @@ export default function App() {
       const source = await choose.folder("Open a game");
       if (!source) return;
       await flushDrafts();
-      await api.open(source);
+      const opened = await api.open(source);
+      application.pinProject(opened.project?.id ?? null);
       await application.settle();
       application.navigate("project");
       setAskMethod(true);
@@ -123,6 +128,7 @@ export default function App() {
     action.run(async () => {
       await flushDrafts();
       await api.select(id);
+      application.pinProject(id);
       await application.settle();
       application.navigate("project");
     });
@@ -135,6 +141,7 @@ export default function App() {
       void action.run(async () => {
         await flushDrafts();
         await api.remove(id);
+        application.pinProject(null);
         await application.settle();
         application.navigate("project");
       });
@@ -165,7 +172,7 @@ export default function App() {
         ["guided", "manual"].includes(screen) &&
         !application.snapshot?.guided
       ) {
-        await api.navigate(screen);
+        await api.navigate(screen, project?.id);
       }
     });
   const openSettings = (section?: SettingsSection) => {

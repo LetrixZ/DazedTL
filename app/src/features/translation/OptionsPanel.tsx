@@ -9,7 +9,7 @@ import { Notice } from "../../ui/Notice";
 import { OptionCards, type OptionCard } from "../../ui/OptionCards";
 import { GameLanguagesRow } from "../project/GameLanguages";
 import { GameUpdatePanel } from "../project/GameUpdatePanel";
-import { ModelMenu } from "../settings/ModelMenu";
+import { ConnectionMenu, ModelMenu } from "../settings/ModelMenu";
 import { qaChecksOnly, qaFocusesFor, useQaUsageNote } from "../guided/qaUsage";
 import type { SettingsSection } from "../settings/Settings";
 
@@ -194,7 +194,13 @@ export function TranslationModeField({
             <dl className="translation-facts" aria-label="API connection">
               <div>
                 <dt>Connection</dt>
-                <dd>{state.connection.name}</dd>
+                <dd>
+                  <ConnectionMenu
+                    connection={state.connection.name}
+                    disabled={disabled}
+                    manage={() => settings("api")}
+                  />
+                </dd>
               </div>
               <div>
                 <dt>Model</dt>

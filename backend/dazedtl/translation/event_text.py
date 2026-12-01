@@ -733,7 +733,7 @@ After saving, run `{command} --apply`. It validates the report and saves its rec
 
     def apply(self, project_id, revision, report_id):
         """Save current findings' recommendations as the source choices."""
-        self.guided.idle()
+        self.guided.idle(project_id)
         self.guided.clean_options(project_id)
         _, native = self.guided.record(project_id)
         if type(revision) is not int or native["revision"] != revision:
@@ -847,7 +847,7 @@ After saving, run `{command} --apply`. It validates the report and saves its rec
         return {"saved": True}
 
     def picker(self, project_id, value):
-        self.guided.idle()
+        self.guided.idle(project_id)
         self.guided.record(project_id)
         if value is not None:
             if (

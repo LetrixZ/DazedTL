@@ -269,7 +269,7 @@ class Locations:
         self.detect = detect
         self.has_work = has_work
         self.busy = busy
-        self.waits = waits or (lambda: "")
+        self.waits = waits or (lambda _project_id=None: "")
         self.relocate = relocate
 
     @property
@@ -309,7 +309,12 @@ class Locations:
         )
         if owner is not None and owner["source"] == detected["source"]:
             project = self.projects.open(detected, identity=owner["id"])
-        elif moved and chosen is not None and self.busy():
+        elif (
+            moved
+            and owner is not None
+            and chosen is not None
+            and self.busy(owner["id"])
+        ):
             # The game stays its owner's to move once nothing runs.
             return self.projects.open(detected, identity=chosen["id"])
         elif moved:
@@ -348,8 +353,8 @@ class Locations:
     def _move(self, project, detected, here):
         if project["source"] == detected["source"]:
             return self.projects.open(detected, identity=project["id"])
-        if self.busy():
-            raise ValueError(self.waits() or BUSY)
+        if self.busy(project["id"]):
+            raise ValueError(self.waits(project["id"]) or BUSY)
         before = project["source"]
         replaced = (
             here["id"] if here is not None and here["id"] != project["id"] else None

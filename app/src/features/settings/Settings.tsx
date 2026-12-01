@@ -77,7 +77,11 @@ export default function Settings({
   });
   const attention = updateAttention(useUpdates());
   const busy = action.busy || draft.committing;
-  const running = !!application.snapshot?.application.running;
+  const anyRunning = !!(
+    application.snapshot?.application.anyRunning ??
+    application.snapshot?.application.running
+  );
+  const running = false;
   const current = config?.connections.find(
     (item) => item.id === config.activeConnectionId,
   );
@@ -248,7 +252,7 @@ export default function Settings({
                       <div className="actions">
                         <Button
                           variant="quiet"
-                          disabled={busy || running}
+                          disabled={busy || anyRunning}
                           onClick={() => {
                             action.clear();
                             setRemoving(current.id);
@@ -432,7 +436,7 @@ export default function Settings({
           ),
           notifications: <Notifications />,
           remote: <Remote />,
-          updates: <Updates running={running} />,
+          updates: <Updates running={anyRunning} />,
           credits: <Credits />,
         }}
       />

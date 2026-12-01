@@ -542,8 +542,13 @@ class OpenProjectRequest(TypedDict):
     source: str
 
 
+class SnapshotRequest(TypedDict):
+    project_id: NotRequired[str | None]
+
+
 class NavigateRequest(TypedDict):
     screen: Screen
+    project_id: NotRequired[str]
 
 
 class ProjectMethodRequest(TypedDict):
@@ -565,6 +570,7 @@ class LanguagesLock(TypedDict):
 
 class WindowTitleRequest(TypedDict):
     translator: str
+    project_id: NotRequired[str]
 
 
 class WindowTitleProjectRequest(TypedDict):
@@ -864,7 +870,7 @@ class ProjectGameUpdateRequest(TypedDict):
 METHODS: dict[str, Method] = {
     # Workspace
     "workspace_snapshot": Method(
-        NoParams, WorkspaceSnapshot, refresh=False, during_close=True
+        SnapshotRequest, WorkspaceSnapshot, refresh=False, during_close=True
     ),
     # Rechecks outside edits when the window regains focus.
     "workspace_recheck": Method(ProjectRequest, Rechecked),

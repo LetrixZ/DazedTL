@@ -315,7 +315,8 @@ function Workspace({
                 disabled={action.busy}
                 onClick={() =>
                   action.run(
-                    () => window.dazedtl.openFolder("projectWorkspace"),
+                    () =>
+                      window.dazedtl.openFolder("projectWorkspace", project.id),
                     revealNotice("workspace"),
                     "workspace-folder",
                   )

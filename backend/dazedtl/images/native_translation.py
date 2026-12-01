@@ -199,7 +199,11 @@ class ImageNativeTranslation:
                 Basis(None, {}, current["fingerprint"]),
             )
         )
-        active = self.backend.manual.active if self.backend.manual.running() else None
+        active = (
+            self.backend.manual.active_id(project_id)
+            if self.backend.manual.running(project_id)
+            else None
+        )
         return {
             "jobs": jobs,
             "job": next(
@@ -275,7 +279,9 @@ class ImageNativeTranslation:
         estimate = (self.state(project_id)["quote"] or {}).get("estimate")
         with self.backend.context():
             inventory = native.stage(self.backend, project_id, raw)
-            job = native.create(self.backend, inventory, root, preview["mode"])
+            job = native.create(
+                self.backend, inventory, root, preview["mode"], project_id=project_id
+            )
             records = self._records(project_id)
             records[job["id"]] = {
                 "fingerprint": fingerprint,
