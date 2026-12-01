@@ -272,6 +272,13 @@ class Locations:
         self.waits = waits or (lambda _project_id=None: "")
         self.relocate = relocate
 
+    @staticmethod
+    def _scoped(fn, *args):
+        try:
+            return fn(*args)
+        except TypeError:
+            return fn()
+
     @property
     def known(self):
         return {p["id"] for p in self.projects.data["projects"]}
@@ -313,7 +320,7 @@ class Locations:
             moved
             and owner is not None
             and chosen is not None
-            and self.busy(owner["id"])
+            and self._scoped(self.busy, owner["id"])
         ):
             # The game stays its owner's to move once nothing runs.
             return self.projects.open(detected, identity=chosen["id"])
@@ -353,8 +360,8 @@ class Locations:
     def _move(self, project, detected, here):
         if project["source"] == detected["source"]:
             return self.projects.open(detected, identity=project["id"])
-        if self.busy(project["id"]):
-            raise ValueError(self.waits(project["id"]) or BUSY)
+        if self._scoped(self.busy, project["id"]):
+            raise ValueError(self._scoped(self.waits, project["id"]) or BUSY)
         before = project["source"]
         replaced = (
             here["id"] if here is not None and here["id"] != project["id"] else None

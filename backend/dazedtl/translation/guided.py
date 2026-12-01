@@ -189,7 +189,16 @@ class Guided:
         # Apply and reload can coexist with frozen translation workers. Tool
         # operations still serialize writes to the game and working copies.
         native_id = (
-            self.projects.get(project_id).get("backend_id") if project_id else None
+            next(
+                (
+                    p.get("backend_id")
+                    for p in self.projects.data["projects"]
+                    if p["id"] == project_id
+                ),
+                None,
+            )
+            if project_id
+            else None
         )
         ids = {value for value in (project_id, native_id) if value}
         if project_id is not None:

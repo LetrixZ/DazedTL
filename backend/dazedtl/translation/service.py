@@ -366,7 +366,14 @@ class Translation:
             )
         from .operations import scoped_running
 
-        native_id = self.projects.get(identity).get("backend_id")
+        native_id = next(
+            (
+                p.get("backend_id")
+                for p in self.projects.data["projects"]
+                if p["id"] == identity
+            ),
+            None,
+        )
         if scoped_running(self.settings.adapter.running, identity, native_id):
             from dazedtl.compatibility.compare import running
 

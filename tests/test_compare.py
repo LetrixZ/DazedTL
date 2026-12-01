@@ -717,7 +717,7 @@ class ApprovalTests(unittest.TestCase):
         self.operations = Operations(root / "operations")
         self.compare = Compare(
             SimpleNamespace(
-                idle=lambda **_: None,
+                idle=lambda *_, **__: None,
                 projects=SimpleNamespace(
                     get=lambda _id: {
                         "id": "p1",
@@ -1066,7 +1066,7 @@ class ApprovalTests(unittest.TestCase):
         # translation, which Settings' own saves refuse.
         estimate = self.estimated()
 
-        def busy(**_):
+        def busy(*_, **__):
             raise ValueError("Finish or stop the current run first.")
 
         self.compare.guided.idle = busy
@@ -1274,7 +1274,7 @@ class WaitTests(unittest.TestCase):
             translation=SimpleNamespace(jobs=SimpleNamespace(running=lambda: False)),
         )
         for wait in (
-            lambda: Translation.idle(service, "b"),
+            lambda: Translation.idle(service, "a"),
             lambda: Guided.idle(guided),
         ):
             # Its words fit any page, the running game's own included, where
@@ -1287,4 +1287,4 @@ class WaitTests(unittest.TestCase):
                 wait()
         jobs["o"]["action"] = "tool_run"
         with self.assertRaisesRegex(ValueError, "phased run"):
-            Translation.idle(service, "b")
+            Translation.idle(service, "a")
