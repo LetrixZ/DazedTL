@@ -2,6 +2,8 @@
 
 ### Added
 
+- **Workspace:** work on several games at once in separate Remote access browser tabs, with deduplicated alerts across all active projects.
+- **Translation:** switch API connections and edit model settings, including thinking effort, directly from project translation options without leaving the game.
 - **Project:** a game takes a **Rename** on its page, so games opened from a folder called "translation" are told apart; its folder keeps its name.
 - **Translate:** an Assistant-led project can have its assistant only extract images, leaving investigating and translating them to you in the Images tab.
 - **Settings > Remote access:** drive this install from another computer's browser, with a token and its own address and port.
