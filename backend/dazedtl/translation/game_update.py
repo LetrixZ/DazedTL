@@ -74,7 +74,12 @@ class GameUpdate:
         """Whether an operation is changing the game or its Git history."""
         from .operations import scoped_running
 
-        native_id = self.translation.projects.get(project_id).get("backend_id")
+        projects = self.translation.projects
+        native_id = (
+            projects.get(project_id).get("backend_id")
+            if hasattr(projects, "get")
+            else None
+        )
         return self.translation.jobs.running(project_id, "operation") or scoped_running(
             self.translation.settings.adapter.running, project_id, native_id
         )

@@ -530,9 +530,13 @@ class Application:
         return items
 
     def snapshot(self, project_id=None):
-        state = self.state(project_id)
+        state = self.state() if project_id is None else self.state(project_id)
         project = state["project"]
-        state["activity"] = self.project_activity(project["id"] if project else None)
+        state["activity"] = (
+            self.project_activity(project["id"] if project else None)
+            if hasattr(self, "project_activity")
+            else []
+        )
         current = legacy = None
         error = ""
         foreign = {}

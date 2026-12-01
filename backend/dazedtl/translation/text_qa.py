@@ -668,7 +668,11 @@ class TextQA:
 
             with operations.lock:
                 if scoped_running(operations.running, native["id"]):
-                    active_id = operations.active_id(native["id"])
+                    active_id = (
+                        operations.active_id(native["id"])
+                        if hasattr(operations, "active_id")
+                        else operations.active
+                    )
                     job = operations.jobs.get(active_id) or {}
                     raise ValueError(
                         f"Wait for {job.get('label') or 'the running step'} to "
@@ -718,7 +722,12 @@ class TextQA:
             state, message = job.get("status", "interrupted"), job.get("message", "")
             # A job reports its end before its worker exits, and the next
             # step waits for the worker.
-            if operations.active_id(job.get("project_id")) == saved["id"]:
+            active_id = (
+                operations.active_id(job.get("project_id"))
+                if hasattr(operations, "active_id")
+                else operations.active
+            )
+            if active_id == saved["id"]:
                 state = "running"
         elif saved["runner"] == "inline":
             state, message = "complete", ""
