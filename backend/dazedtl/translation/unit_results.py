@@ -14,6 +14,8 @@ A fingerprint fixes all of that, so an entry never goes out of date; one
 whose receipt is gone, as after Start over, is dropped.
 """
 
+from datetime import datetime
+
 from dazedtl.storage import write_json
 
 from . import organize
@@ -39,6 +41,10 @@ POLICY = "unit-results-v1"
 # (cold), so it is translated with them; an organize frozen without it
 # keeps every current translation.
 COLD = "cold-lines-v1"
+# The provenance key of a receipt a run saved for a request it set aside
+# unsent (settled), naming by line the receipt each translation came from,
+# which cold() judges the line by.
+SETTLED = "settled"
 # The provenance of a receipt of lines imported from a translation file
 # (save_import), which holds its own index entry, since no run plan holds
 # its request.
@@ -137,6 +143,18 @@ def current(source, units, language, target, found, listing):
     gave its receipt's lines their text only where it changed them
     (Results.given), so it never brings back lines a newer request
     translated again."""
+    return {
+        identity: fingerprint
+        for identity, (fingerprint, _text, _given) in _answers(
+            source, units, language, target, found, listing
+        ).items()
+    }
+
+
+def _answers(source, units, language, target, found, listing):
+    """Each unit's current translation (current) by unit ID, as the
+    fingerprint of the receipt that gives it, its text, and when that receipt
+    gave it (Results.given), in nanoseconds."""
     wanted = {unit["id"]: unit for unit in units}
     holding = {}
     for fingerprint, value in found.items():
@@ -179,8 +197,78 @@ def current(source, units, language, target, found, listing):
                 )
             except ValueError:
                 continue
-            answered[identity], newest[identity] = fingerprint, given[identity]
+            answered[identity] = (fingerprint, text, given[identity])
+            newest[identity] = given[identity]
     return answered
+
+
+def settled(store, job, plan):
+    """The translations of each request of the run *job*, with its frozen
+    *plan*, that it has not sent yet and whose every line another run gave a
+    current translation (current) since the run was quoted, by request ID,
+    each with the fingerprint of the receipt that gave each line (SETTLED).
+    Its worker sets those aside rather than pay for their lines again
+    (runner.Runner.settle), by the rule organize leaves translated lines out
+    by, so an organize after would quote none of them either. A line
+    translated before the run was quoted was in its quote on purpose, as a
+    Text QA request's or a cold line's is, and a receipt of the run's own
+    requests is its own work (a request whose own receipt another run saved
+    is accepted on recovery)."""
+    requests = [
+        request
+        for request in plan["requests"]
+        if job["states"][request["id"]]["state"] == "pending"
+    ]
+    if not requests:
+        return {}
+    quoted = datetime.fromisoformat(job["created"])
+    since = round(quoted.timestamp() * 1e6) * 1000
+    source = plan["source"]
+    listing = Results(source).listing()
+    own = set(job["fingerprints"].values())
+    found = {
+        fingerprint: value
+        for fingerprint, value in entries(
+            store, job["project_id"], source, listing
+        ).items()
+        if fingerprint not in own
+    }
+    pairs = {}
+    for request in requests:
+        context = request["context"]
+        pairs.setdefault(
+            (source_language(context), target_language(context)), []
+        ).append(request)
+    value = {}
+    for (language, target), rows in pairs.items():
+        answers = _answers(
+            source,
+            [
+                {
+                    "id": identity,
+                    "source": text,
+                    "constraints": row.get("constraints", {}).get(identity, {}),
+                }
+                for row in rows
+                for identity, text in row["sources"].items()
+            ],
+            language,
+            target,
+            found,
+            listing,
+        )
+        for row in rows:
+            lines = {
+                identity: answer
+                for identity in row["sources"]
+                if (answer := answers.get(identity)) and answer[2] > since
+            }
+            if lines and len(lines) == len(row["sources"]):
+                value[row["id"]] = (
+                    {identity: answer[1] for identity, answer in lines.items()},
+                    {identity: answer[0] for identity, answer in lines.items()},
+                )
+    return value
 
 
 def cold(store, project_id, source, units, answered, language, target, quotes):
@@ -199,6 +287,7 @@ def cold(store, project_id, source, units, answered, language, target, quotes):
     quoted = [unit for unit in units if unit["id"] not in unsent]
     position = {unit["id"]: index for index, unit in enumerate(quoted)}
     results = Results(source)
+    answered = _origins(results, answered)
     found = set()
     for fingerprint, request in held(store, project_id, set(answered.values())).items():
         if request["context"].get("preceding_japanese_source_context"):
@@ -222,6 +311,27 @@ def cold(store, project_id, source, units, answered, language, target, quotes):
             and identity not in corrected
         )
     return found
+
+
+def _origins(results, answered):
+    """answered (current) with each line a run set aside unsent (SETTLED)
+    named by the receipt its translation came from, which says how it was
+    translated."""
+    listing = results.listing()
+    origins = {}
+    for fingerprint in set(answered.values()):
+        path = listing.get(fingerprint, (None, None))[0]
+        try:
+            value = read_json(path) if path else {}
+        except OSError, ValueError:
+            value = {}
+        from_ = (value.get("provenance") or {}).get(SETTLED)
+        if isinstance(from_, dict):
+            origins[fingerprint] = from_
+    return {
+        identity: origins.get(fingerprint, {}).get(identity, fingerprint)
+        for identity, fingerprint in answered.items()
+    }
 
 
 def record(units, answered, found):
@@ -318,13 +428,13 @@ SPREADSHEET_ERRORS = frozenset(
 )
 
 
-def import_problems(units, translations, language, target):
+def import_problems(source, units, translations, language, target):
     """Why each of *translations*, by unit ID, would not be kept as its
-    unit's translation: the checks a saved translation passes
-    (results.line_problems), that it is its source text, which reads as no
+    unit's translation in the game at *source*: the checks a saved
+    translation passes there (results.line_problems), that it is its source text, which reads as no
     translation (results.untranslated), or a spreadsheet's error value."""
     request = _request(units, translations, language, target)
-    problems = line_problems(request, translations)
+    problems = line_problems(request, translations, codes=Results(source).codes)
     for identity, text in translations.items():
         if identity in problems:
             continue

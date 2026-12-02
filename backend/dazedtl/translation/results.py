@@ -30,10 +30,11 @@ HISTORY = WORK + "/work/accepted-history/"
 # also its repair of small kana left in a line (util/target_text
 # stranded_kana). An export written by older rules is written again, and
 # only a line whose translation differs from its old one written by these
-# rules is new. Escaping a slash before a name (escaped_orphan_backslashes)
-# keeps version 3, so a line of a version 3 export it changes is new and is
-# written into the game again, which shows nothing of that name until then;
-# so does keeping that escape to games whose text reads backslash codes
+# rules is new. Writing a stray slash before a name as the game gets it
+# (written_orphan_backslashes) keeps version 3, so a line of a version 3
+# export it changes is new and is written into the game again, which until
+# then shows that name swallowed as a code or after a drawn backslash; so
+# did keeping that rule to games whose text reads backslash codes
 # (Results.codes), so a game of another engine gets its single slash back.
 EXPORT_VERSION = 3
 # The progress export: an index of parts, each the units of PART_REQUESTS
@@ -161,7 +162,7 @@ def _refusal(request, translations):
     return None
 
 
-def _content_failures(request, translations):
+def _content_failures(request, translations, codes):
     """Each line of translations that fails Guided's content check
     (util/translation `validate_translation_content`), such as one collapsed
     to a mark or repeating without end, or its control-code check
@@ -170,7 +171,10 @@ def _content_failures(request, translations):
     name the code, with why. A line given back as its source is left alone,
     as Guided keeps a line it could not translate in its original text. The
     content check reads each line as Text QA reads a correction
-    (util/translation `content_problems`)."""
+    (util/translation `content_problems`); the code check by whether the
+    game's text reads backslash codes (*codes*, Results.codes), which
+    decides whether a stray slash before other text is a silent escape the
+    line may leave out or text it keeps."""
     from util.runtime_text import validate_unmasked_control_codes
     from util.translation import content_problems
 
@@ -198,7 +202,7 @@ def _content_failures(request, translations):
             failures[identity] = content[identity]
             continue
         valid, errors = validate_unmasked_control_codes(
-            request["sources"][identity], translations[identity]
+            request["sources"][identity], translations[identity], codes
         )
         if not valid:
             failures[identity] = (
@@ -260,7 +264,7 @@ def _alignment_failures(request, translations):
     return {identities[index]: reason for index, reason in problems.items()}
 
 
-def _checked(request, translations, keep):
+def _checked(request, translations, keep, codes):
     """The result's translations and the lines kept in their source text,
     refusing any line that holds a refusal note in place of game text,
     whoever wrote it. A line that fails the content check, batch alignment
@@ -281,7 +285,7 @@ def _checked(request, translations, keep):
             f"{identity} holds a refusal note instead of its translation. "
             "Translate it, or decline the request so another model can finish it."
         )
-    failures = {**bound, **_content_failures(request, output)}
+    failures = {**bound, **_content_failures(request, output, codes)}
     for key, reason in _alignment_failures(request, output).items():
         failures.setdefault(key, reason)
     sources = request["sources"]
@@ -306,12 +310,12 @@ def _checked(request, translations, keep):
     )
 
 
-def line_problems(request, translations):
+def line_problems(request, translations, *, codes):
     """Why each line of translations would not be saved, by unit ID: a
     changed protected token, mask or layout bound (requests `result_value`),
     a refusal note in place of game text, or a failed content or control-code
-    check (`_content_failures`), each checked by itself, so the other lines
-    can be saved, as an imported translation file's are."""
+    check (`_content_failures`, by *codes*), each checked by itself, so the
+    other lines can be saved, as an imported translation file's are."""
     problems = {}
     passing = {}
     for identity, text in translations.items():
@@ -335,26 +339,27 @@ def line_problems(request, translations):
         ):
             problems[identity] = "It holds a refusal note instead of a translation."
             del passing[identity]
-    for identity, reason in _content_failures(request, passing).items():
+    for identity, reason in _content_failures(request, passing, codes).items():
         problems[identity] = reason[0].upper() + reason[1:] + "."
     return problems
 
 
-def translated(request, translations):
+def translated(request, translations, *, codes):
     """The result's translations, refusing any line that holds a refusal note
     in place of game text, whoever wrote it, or that fails the content
-    check, so the assistant who wrote it translates it again."""
-    return _checked(request, translations, keep=False)[0]
+    check (`_content_failures`, by *codes*), so the assistant who wrote it
+    translates it again."""
+    return _checked(request, translations, False, codes)[0]
 
 
-def kept(request, translations):
+def kept(request, translations, *, codes):
     """A paid result's translations, as translated() gives them but with each
     line that fails the content check kept in its source text while another
     line passes, and those lines with why, so the lines that passed are never
     paid for again. Guided keeps such a line the same way: its Batch at once,
     its Live run once its validation retries are spent. An API run's
     approval covers one call per request, so none is retried here."""
-    return _checked(request, translations, keep=True)
+    return _checked(request, translations, True, codes)
 
 
 def untranslated(source, text, language, target):
@@ -448,20 +453,21 @@ def game_line(
     corner brackets as quotes when *quotes*, *protected* tokens kept as they
     are, dialogue typography applied when *typography*, then, in a game whose
     text reads backslash codes (*codes*, as Results.codes decides), with a
-    slash its source holds before text no code names escaped, as Guided
-    restores it (util/runtime_text `escaped_orphan_backslashes`), then with the
-    automatic lint fixes Guided gives a new translation (rpgmaker_qa_lint
-    `normalize`), which read no code and fit every engine's text. A line given
-    back as its source stays as it is, as Guided keeps such a line."""
+    slash its source holds before text no code names written as the game gets
+    it, without the slash that draws nothing, as Guided restores it
+    (util/runtime_text `written_orphan_backslashes`), then with the automatic
+    lint fixes Guided gives a new translation (rpgmaker_qa_lint `normalize`),
+    which read no code and fit every engine's text. A line given back as its
+    source stays as it is, as Guided keeps such a line."""
     from util.rpgmaker_qa_lint import normalize
-    from util.runtime_text import escaped_orphan_backslashes
+    from util.runtime_text import written_orphan_backslashes
     from util.target_text import translated_line
 
     if text == source:
         return text
     line = translated_line(text, target, quotes, protected, typography=typography)
     if codes:
-        line = escaped_orphan_backslashes(source, line)
+        line = written_orphan_backslashes(source, line)
     return normalize(source, line, target)
 
 
@@ -511,7 +517,7 @@ def exported_translations(source):
     return [row for row in rows if "translation" in row]
 
 
-def _within(request, previous, translations, lines):
+def _within(request, previous, translations, lines, codes):
     """A correction's translations of a receipt other runs read too
     (Results.correct with lines): each line outside lines as previous holds
     it, each inside checked as translated() checks a result, under its
@@ -538,6 +544,7 @@ def _within(request, previous, translations, lines):
             "constraints": {identity: lines[identity] for identity in inside},
         },
         {identity: value[identity] for identity in inside},
+        codes=codes,
     )
     return {identity: checked.get(identity, text) for identity, text in value.items()}
 
@@ -694,7 +701,7 @@ class Results:
         return bool(_ACCEPTED_FILES.remember(os.fspath(path), info, read))
 
     def accept(self, request, translations, provenance):
-        output = translated(request, translations)
+        output = translated(request, translations, codes=self.codes)
         path = project_path(self.source, self.relative(request), exists=False)
         old = self._receipt(request, path)
         if old and (holds_refusal(request, old) or translates_nothing(request, old)):
@@ -715,6 +722,9 @@ class Results:
             "result_sha256": digest(output),
             "refusal_rules": RULES_VERSION,
             "provenance": provenance,
+            # When its lines got their translation (given), kept in the
+            # receipt, as a copied game folder may not keep file times.
+            "accepted_ns": time.time_ns(),
         }
         write_json(path, value)
         return value
@@ -731,9 +741,9 @@ class Results:
                 "The accepted translation changed. Review its current result hash before applying a correction."
             )
         if lines is None:
-            output = translated(request, translations)
+            output = translated(request, translations, codes=self.codes)
         else:
-            output = _within(request, previous, translations, lines)
+            output = _within(request, previous, translations, lines, self.codes)
         if output == previous["translations"]:
             return previous
         return self._replace(request, previous, output, provenance)
@@ -779,7 +789,8 @@ class Results:
     def given(self, value, saved):
         """When each line of the receipt *value*, saved at *saved* (its
         file's mtime in nanoseconds), got its translation, by line ID: when
-        it was saved, but for a correction (_replace), when it gave each line
+        it was accepted (`accepted_ns`, saved since unit_results.settled
+        compared it, else *saved*), but for a correction (_replace), when it gave each line
         it changed its text and when the others were accepted, so a
         correction never makes the lines it left newer than another
         request's (unit_results.current)."""

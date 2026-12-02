@@ -59,7 +59,7 @@ def manifest(root):
     if not path.exists():
         return {}, ""
     try:
-        value = read_json(path, limit=16_000_000)
+        value = read_json(path)
     except ValueError:
         return None, "The resource manifest is not readable JSON."
     found = value.get("recipes", {}) if isinstance(value, dict) else None

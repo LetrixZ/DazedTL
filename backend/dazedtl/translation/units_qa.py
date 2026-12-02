@@ -83,7 +83,7 @@ def plan(workspace, project_id, root, focus) -> dict[str, Any]:
     }
 
 
-def _export_stamps(root) -> tuple:
+def export_stamps(root) -> tuple:
     """The stat signatures of the run's export, whose parts hold the English."""
     index = project_path(root, EXPORT, exists=False)
     try:
@@ -114,7 +114,7 @@ def _key(store, project_id, root, jobs) -> tuple | None:
         job["plan_sha256"],
         organized["units"],
         stamp,
-        *_export_stamps(root),
+        *export_stamps(root),
     )
 
 
@@ -253,21 +253,11 @@ def state(store, workspace, project_id, root, focus, jobs=None) -> dict[str, Any
     """The task of *focus* as the Text QA page and the helper read it; one
     the app can't read or trust reads blocked, with why. *focus* None, the
     review off, and a project with no task read as none prepared."""
-    from dazedtl.compatibility.text import qa_state, qa_unreadable
+    from dazedtl.compatibility.text import qa_none, qa_state, qa_unreadable
 
     record = plan(workspace, project_id, root, focus or "release")
-    none = {
-        "current": False,
-        "applied": False,
-        "status": {},
-        "findings": [],
-        "questions": [],
-        "message": "No QA task prepared for this focus."
-        if focus
-        else "Text QA's review is off in Options; only its checks run.",
-    }
     if not focus or not (Path(record["folder"]) / f"text-qa-{focus}.json").is_file():
-        return none
+        return qa_none(focus)
     try:
         return qa_state(record, Lines(store, workspace, project_id, root, focus, jobs))
     except (ValueError, OSError, KeyError, TypeError) as error:

@@ -248,7 +248,7 @@ class ImageService:
         path = project_path(root, WORK + "/state.json", exists=False)
         if path.exists():
             try:
-                value = read_json(path, limit=16_000_000)
+                value = read_json(path)
             except ValueError:
                 value = None
             if not foreign_work.owned(value, project_id):
@@ -1392,7 +1392,9 @@ class ImageService:
                 "Finish or stop the image scan before changing this image batch."
             )
         if hasattr(self.translation, "idle"):
-            self.translation.idle(project_id)
+            # Images feed no text request, so they go on beside a run,
+            # an API Batch's hours at the provider included.
+            self.translation.idle(project_id, "operation")
         if project_id in self.mutating:
             raise ValueError("An image operation is already in progress.")
 

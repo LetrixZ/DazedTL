@@ -373,6 +373,21 @@ def qa_start_over(plan):
         system.unlink(pointer)
 
 
+def qa_none(focus):
+    """Text QA's state of a *focus* with no task prepared, as the Text QA
+    page and the helper read it; a *focus* of None is a review that is off."""
+    return {
+        "current": False,
+        "applied": False,
+        "status": {},
+        "findings": [],
+        "questions": [],
+        "message": "No QA task prepared for this focus."
+        if focus
+        else "Text QA's review is off in Options; only its checks run.",
+    }
+
+
 def qa_state(plan, reader=None):
     """The focus's prepared task as the Text QA page and the helper read it.
     For a task of an Assistant-led game's units, *reader* (translation/units_qa
@@ -385,14 +400,7 @@ def qa_state(plan, reader=None):
     from dazedtl.plugins.service import kept_settings
 
     if not _pointer(plan).exists():
-        return {
-            "current": False,
-            "applied": False,
-            "status": {},
-            "findings": [],
-            "questions": [],
-            "message": "No QA task prepared for this focus.",
-        }
+        return qa_none(_focus(plan))
     adopt_answers(plan["folder"])
     saved, root, task, checkpoint, document = _prepared(plan)
     if document:
@@ -632,6 +640,87 @@ def qa_state(plan, reader=None):
         if rules_changed
         else "The game text changed since this QA task was prepared.",
     }
+
+
+# Beside a qa_apply batch's receipt, the corrections it writes into the game,
+# with its task's rules version, so a later write keeps them (qa_corrections).
+CORRECTIONS_FILE = "corrections.json"
+CORRECTIONS_VERSION = 1
+
+
+def _keep_corrections(folder, identity, rules, operations):
+    """Saves beside the qa_apply batch *identity* the correction operations
+    it writes (util/qa/apply `correction_map`), read by its task's *rules*."""
+    write_json(
+        project_path(folder, f"text-publications/{identity}", exists=False)
+        / CORRECTIONS_FILE,
+        {"version": CORRECTIONS_VERSION, "rules": rules, "operations": operations},
+    )
+
+
+def _batch_corrections(folder, row):
+    """The correction operations a qa_apply batch wrote, each with its task's
+    rules version: as the batch saved them, or for a batch made before
+    batches did, as its task gives them, saved then, which a task set aside
+    or unreadable gives none of."""
+    from util import rpgmaker_qa as qa
+
+    path = (
+        project_path(folder, f"text-publications/{row['id']}", exists=False)
+        / CORRECTIONS_FILE
+    )
+    try:
+        saved = read_json(path)
+    except OSError, ValueError:
+        saved = None
+    if not (
+        isinstance(saved, dict)
+        and saved.get("version") == CORRECTIONS_VERSION
+        and type(saved.get("rules")) is int
+        and isinstance(saved.get("operations"), list)
+    ):
+        try:
+            root, task, _checkpoint = qa.read_task(row["task"])
+            document = read_json(root / "findings.json")
+            asked = {item["id"] for item in document.get("uncertain_playtests") or []}
+            # A batch saved before batches named their findings applied them
+            # all.
+            named = row.get("findings") or [
+                item["id"] for item in document.get("findings") or []
+            ]
+            operations = qa.correction_map(
+                root,
+                [value for value in named if value not in asked],
+                [value for value in named if value in asked],
+            )["operations"]
+        except OSError, ValueError, KeyError, TypeError:
+            # Nor can QA apply them now, as from a task in another round.
+            return []
+        _keep_corrections(folder, row["id"], qa.task_rules(task), operations)
+        saved = read_json(path)
+    return [{**operation, "rules": saved["rules"]} for operation in saved["operations"]]
+
+
+def qa_corrections(folder):
+    """Every correction Text QA's applies wrote into the game whose Guided
+    workspace is *folder*, by data file, oldest first: what a later write of
+    the game's translation keeps where the game holds it (util/qa/apply
+    `carry`). None for a game with no workspace."""
+    if folder is None or not Path(folder).is_dir():
+        return {}
+    rows = sorted(
+        (
+            row
+            for row in publication.history(folder)
+            if row["kind"] == "qa_apply" and row["state"] == "complete"
+        ),
+        key=lambda row: row["created"],
+    )
+    found = {}
+    for row in rows:
+        for operation in _batch_corrections(folder, row):
+            found.setdefault(operation["file"], []).append(operation)
+    return found
 
 
 def qa_pointers(folder):
@@ -1159,7 +1248,12 @@ def prepare_publication(plan):
     candidates, outputs, restored, sources, written = {}, {}, None, {}, {}
     # Files whose game copy, edits and all, Apply keeps.
     kept_edits = set()
+    # Each file's hash without the Text QA corrections an Apply keeps in it,
+    # so those alone read as no later edit.
+    qa_only = {}
     if action == "export_selected":
+        from util.qa.apply import _render_json_like, carry
+        from util.qa.records import _set_pointer
         from util.rpgmaker_blocks import restore_conditions
         from util.rpgmaker_locale import write_locale
 
@@ -1168,16 +1262,13 @@ def prepare_publication(plan):
         layout = fitting_layout(plan)
         reading = fitting_reading(plan)
         receipt = applied_receipt(folder)
+        corrections = qa_corrections(folder)
         for name in options["files"]:
             path = live_path(output_folder, "translated/" + name)
             output = path.read_bytes()
             if saved and digest(output) != saved["outputs"].get(name):
                 raise ValueError("Saved Batch output changed. Review this Batch again.")
             # Parse the same bytes that will be frozen for publication.
-            if len(output) > 128_000_000:
-                raise ValueError(
-                    "Choose a JSON output within the supported size limit."
-                )
             document = decode_json(output)
             outputs[name] = digest(output)
             # Translation fitted the output to the widths of its run, which
@@ -1211,6 +1302,30 @@ def prepare_publication(plan):
                 )[0]
                 if fitted is None and (localized or repaired):
                     fitted = engine_json(document)
+            # Text QA's corrections the game holds stay on the lines this
+            # output gives as QA corrected them, laid out as QA wrote them.
+            if corrections.get(name):
+                game = project_path(root, (prefix / name).as_posix(), exists=False)
+                raw = game.read_bytes() if game.exists() else None
+                kept = carry(
+                    document,
+                    None if raw is None else decode_json(raw),
+                    corrections[name],
+                )
+                if kept and raw is not None:
+                    fitted = (
+                        engine_json(document)
+                        if fitted is not None
+                        else _render_json_like(output, document)
+                    )
+                    # The game's copy with those lines as this output gives
+                    # them, which is the last Apply's when no other edit was
+                    # made there since.
+                    held = decode_json(raw)
+                    for line in kept:
+                        for pointer, value in line.items():
+                            _set_pointer(held, pointer, value)
+                    qa_only[name] = digest(_render_json_like(raw, held))
             if fitted is not None:
                 candidates[(prefix / name).as_posix()] = fitted
                 written[name] = digest(fitted)
@@ -1374,6 +1489,10 @@ def prepare_publication(plan):
         if action in {"qa_apply", "qa_undo"}
         else None,
     )
+    if action == "qa_apply":
+        _keep_corrections(
+            folder, frozen["id"], qa.task_rules(task), selected["operations"]
+        )
     if action == "export_selected":
         plan["overwrite_runtime"] = True
     plan["publication"] = frozen
@@ -1386,10 +1505,14 @@ def prepare_publication(plan):
         change = {
             **{key: row[key] for key in ("path", "before", "after", "size")},
             "destination": str(root / row["path"]),
+            # An Apply that leaves a file as the game holds it replaces none
+            # of its edits, and the Text QA corrections it keeps are none.
             "later_edits": action == "export_selected"
             and name in previous
             and name not in kept_edits
-            and not as_applied(receipt, name, row["before"]),
+            and row["before"] != row["after"]
+            and not as_applied(receipt, name, row["before"])
+            and not as_applied(receipt, name, qa_only.get(name)),
         }
         if action in COMPARED:
             # A file a batch added compares with none.

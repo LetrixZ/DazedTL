@@ -721,8 +721,8 @@ class BatchWindowTests(unittest.TestCase):
                 store.authorize(job)
                 return job["id"], Provider()
 
-            def step(identity, provider, current=lambda: None):
-                Runner(store, identity, provider, current).step()
+            def step(identity, provider, validate=lambda: None, recover=True):
+                Runner(store, identity, provider, validate).step(recover)
                 return store.load(identity)[0]
 
             def states(job):
@@ -731,7 +731,11 @@ class BatchWindowTests(unittest.TestCase):
             def sizes(job):
                 return [len(chunk["items"]) for chunk in job["batches"]]
 
-            failure = "Some returned translations failed validation. Later batches have not been submitted."
+            # A provider error, which said its translation failed validation.
+            failure = (
+                "Review unresolved requests before continuing. Later batches have "
+                "not been submitted. Resume sends them."
+            )
             # Guided holds 8 of the 12 tokens.
             earlier, provider = run("earlier", 4)
             self.assertEqual(sizes(step(earlier, provider)), [4])
@@ -761,7 +765,12 @@ class BatchWindowTests(unittest.TestCase):
             halted = step(identity, provider)
             self.assertEqual(provider.calls, 4)
             self.assertEqual(halted["status"], "waiting")
-            self.assertTrue(halted["message"].startswith(failure), halted["message"])
+            # Until the chunks it sent are in, it says only what is unsaved.
+            self.assertEqual(
+                halted["message"],
+                "Review unresolved requests before continuing. "
+                "Collecting the batches already sent.",
+            )
             self.assertEqual(
                 states(halted), ["complete", *["submitted"] * 3, "pending", "pending"]
             )
@@ -800,24 +809,23 @@ class BatchWindowTests(unittest.TestCase):
             self.assertEqual(states(failed), ["complete", "rejected", "pending"])
             self.assertEqual(provider.calls, 2)
 
-            # A run the game no longer matches, as after a glossary edit while
-            # its chunks wait at the provider, sends nothing more, but the
-            # chunks it sent, which are paid for, are collected before it ends.
-            changed = "Source or guidance changed: .dazedtl/glossary.txt. Compile and review a new request plan."
+            # A game changed since the approval stops later sends at once,
+            # though the window has no room yet, while the chunks sent before
+            # it are collected and saved. Found on its worker's later polls,
+            # the change keeps them for a Resume once the game matches again.
+            changed = "Source or guidance changed."
 
-            def refused():
+            def stale():
                 raise ValueError(changed)
 
             identity, provider = run("changed", 6, batch_chunks=CHUNK_POLICY)
             sent = step(identity, provider)
-            self.assertEqual(provider.calls, 4)
-            provider.done.add(sent["batches"][0]["id"])
-            halted = step(identity, provider, refused)
-            self.assertEqual(provider.calls, 4)
+            self.assertEqual(states(sent), [*["submitted"] * 4, "queued", "pending"])
+            halted = step(identity, provider, stale, recover=False)
             self.assertEqual(halted["status"], "waiting")
             self.assertTrue(halted["message"].startswith(changed), halted["message"])
-            provider.done.update(chunk["id"] for chunk in halted["batches"][1:4])
-            failed = step(identity, provider, refused)
+            provider.done.update(chunk["id"] for chunk in sent["batches"][:4])
+            failed = step(identity, provider, stale, recover=False)
             self.assertEqual((failed["status"], failed["message"]), ("failed", changed))
             self.assertEqual(
                 [row["state"] for row in failed["states"].values()],

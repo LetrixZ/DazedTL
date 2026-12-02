@@ -25,7 +25,7 @@ from pathlib import Path
 from dazedtl import system
 from dazedtl.projects import store
 from dazedtl.projects.store import UNRECOGNIZED
-from dazedtl.translation.files import read_json
+from dazedtl.translation.files import MARKER_LIMIT, read_json
 
 MARKER = "dazedtl/project.json"
 # Saved progress that names the project that saved it, read for a game from
@@ -54,7 +54,7 @@ def _project_id(path, limit, known):
 def marked(root, known):
     """The project of `known` the game's marker names, or None."""
     path = _marker(root)
-    return _project_id(path, 64_000, known) if path and path.is_file() else None
+    return _project_id(path, MARKER_LIMIT, known) if path and path.is_file() else None
 
 
 def managed(root):
@@ -165,6 +165,17 @@ def owners(workspace):
         for p in store.saved(workspace)
         if isinstance(p.get("backend_id"), str) and p["backend_id"]
     }
+
+
+def guided_folder(workspace, project_id):
+    """The Guided workspace the registry in workspace links to project_id,
+    `<workspace>/engine/workflows/<id>`, which holds its game's Text QA
+    tasks and publications in either method; None before it has one."""
+    found = next((p for p in store.saved(workspace) if p["id"] == project_id), None)
+    identity = (found or {}).get("backend_id")
+    if not isinstance(identity, str) or not identity:
+        return None
+    return Path(workspace) / "engine" / "workflows" / identity
 
 
 def workflow_game(folder):

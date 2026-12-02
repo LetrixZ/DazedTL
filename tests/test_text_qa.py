@@ -20,6 +20,7 @@ from dazedtl.translation.project import WORK
 from dazedtl.translation.result_checks import CHECK_FILE, CHECK_STEP, CHECK_VERSION
 from dazedtl.translation.run_compiler import SCOPE_RULES
 from dazedtl.translation.text_qa import (
+    OUTSIDE_STEP,
     REVIEW_OFF,
     UNTRANSLATED_FILE,
     UNTRANSLATED_STEP,
@@ -56,7 +57,8 @@ def fake_guided(folder, qa, method="guided"):
             calls.append(("preview", action, options)) or {"token": action}
         ),
         execute=execute,
-        path=lambda _id, name: Path(folder) / f"{name}.json",
+        # The project's records, where no game file is.
+        path=lambda _id, name: Path(folder) / ".dazedtl/records" / f"{name}.json",
         translation=SimpleNamespace(
             project=lambda _id: (
                 {"method": method},
@@ -333,6 +335,56 @@ class TextQATests(unittest.TestCase):
                     "patch": "pending",
                 },
             )
+
+    def test_a_failed_capture_is_a_named_skip_not_a_recapture_loop(self):
+        # A capture of the game's screens that failed read as one whose
+        # plugins changed, so every qa --prepare during review said to run
+        # qa --prepare again, and an orchestrator never got to review
+        # (assistant-released, 2026-12-02).
+        with TemporaryDirectory() as folder:
+            task = Path(folder) / "task"
+            (task / "interface" / "round-1").mkdir(parents=True)
+            error = "The game folder has no RPG Maker engine scripts to play."
+            qa = {
+                "task": str(task),
+                "current": True,
+                "applied": False,
+                "message": "",
+                "findings": [],
+                "questions": [],
+                "status": {
+                    "stage": "screen",
+                    "interface": {"captured": 0, "error": error},
+                },
+            }
+            guided, _calls = fake_guided(folder, qa, method="len")
+            service = TextQA(guided)  # type: ignore[arg-type]
+            review = (
+                "Not captured: the game's screens. "
+                + error
+                + " QA reviews the text without them. Review with the task "
+                "README's commands until status reports complete."
+            )
+            # The game has no plugins: the empty digest, which a capture
+            # records as it fails, as one before did not.
+            for tried in (None, hashlib.sha256().hexdigest()):
+                (task / "interface" / "capture.json").write_text(
+                    json.dumps(
+                        {
+                            "round": 1,
+                            "folder": "round-1",
+                            "summary": {"captured": 0, "error": error},
+                            "plugins_sha256": tried,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertEqual(service.run("project", "status")["next"], review)
+                self.assertEqual(service.review_step("project")["step"], "review")
+            # Once a fix changes the plugins, preparing again tries again.
+            (Path(folder) / "js").mkdir()
+            (Path(folder) / "js/plugins.js").write_text("", encoding="utf-8")
+            self.assertIn("plugins changed", service.run("project", "status")["next"])
 
     def test_assistant_led_status_lists_labels_qa_cannot_correct(self):
         # Once the Text QA page stopped listing them, nothing told an
@@ -707,6 +759,221 @@ class TextQATests(unittest.TestCase):
             TypeAdapter(TextQaStatus).validate_json(json.dumps(state), strict=True)
             self.assertEqual((state["focus"], state["next"]), ("checks", REVIEW_OFF))
 
+    def test_status_names_translated_units_its_review_leaves_out(self):
+        # Text QA's review of an RPG Maker game reads its data files alone,
+        # so dialogue a plugin read from a CSV of its own, 87% of a user's
+        # game, was never reviewed while qa --status read complete, applied
+        # and current, and qa --check refused (Alvatia, 2026-12-02).
+        from util.rpgmaker_qa_manifest import build_manifest
+
+        with TemporaryDirectory() as folder:
+            game = Path(folder) / "game"
+            (game / "data").mkdir(parents=True)
+            (game / "js").mkdir()
+
+            def files(hello, price):
+                line = {"code": 401, "parameters": [hello]}
+                if hello != "こんにちは":
+                    line["_original"] = "こんにちは"
+                (game / "data/Map001.json").write_text(
+                    json.dumps(
+                        {"events": [None, {"pages": [{"list": [line]}]}]},
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                (game / "js/plugins.js").write_text(
+                    "var $plugins =\n"
+                    + json.dumps(
+                        [
+                            {
+                                "name": "Shop",
+                                "status": True,
+                                "parameters": {"text": price},
+                            }
+                        ],
+                        ensure_ascii=False,
+                    )
+                    + ";\n",
+                    encoding="utf-8",
+                )
+                return {
+                    name: (game / name).read_bytes()
+                    for name in ("data/Map001.json", "js/plugins.js")
+                }
+
+            original = files("こんにちは", "宿代は100ゴールドだよ。")
+            workspace = Path(folder) / "workspace"
+            counted = census_path(workspace, "project")
+            counted.parent.mkdir(parents=True)
+            counted.write_text(
+                json.dumps(
+                    census.scan(sorted(original), original.__getitem__, None),
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            # Both translated and written, the price by the assistant's own
+            # injector, outside the data files Text QA reads.
+            files("Hello.", "The inn costs 10 gold.")
+            (game / "data/System.json").write_text("{}", encoding="utf-8")
+            # The review's task, which the game's workspace names.
+            task = game / "text-qa/project/task"
+            task.mkdir(parents=True)
+            (task / "inventory.json").write_text(
+                json.dumps(build_manifest(game / "data", "release")),
+                encoding="utf-8",
+            )
+            (game / "text-qa-release.json").write_text(
+                json.dumps({"task": str(task)}), encoding="utf-8"
+            )
+
+            def export(price):
+                rows = [
+                    ("Map001/1", "こんにちは", "Hello."),
+                    ("js/plugins.js#/Shop/text", "宿代は100ゴールドだよ。", price),
+                ]
+                part = WORK + "/work/translation-units/part-0001.json"
+                (game / part).parent.mkdir(parents=True, exist_ok=True)
+                (game / part).write_text(
+                    json.dumps(
+                        {
+                            "units": [
+                                {
+                                    "batch": "scene-1",
+                                    "source_id": unit,
+                                    "source": source,
+                                    "translation": english,
+                                    "request_sha256": "a" * 64,
+                                }
+                                for unit, source, english in rows
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                (game / WORK / "work/translation-units.json").write_text(
+                    json.dumps({"complete": True, "parts": [part], "version": 3}),
+                    encoding="utf-8",
+                )
+
+            export("The inn costs 10 gold.")
+            qa = {
+                "task": str(task),
+                "current": True,
+                "applied": True,
+                "message": "",
+                "findings": [],
+                "questions": [],
+                "status": {"stage": "complete"},
+            }
+            guided, _calls = fake_guided(game, qa, method="len")
+            guided.translation.workspace = workspace
+            guided.translation.settings = SimpleNamespace(
+                language=lambda: "English", source_language=lambda: "Japanese"
+            )
+            service = TextQA(guided)  # type: ignore[arg-type]
+            state = service.run("project", "status")
+            _close_contracts()
+            TypeAdapter(TextQaStatus).validate_json(json.dumps(state), strict=True)
+            outside = {"units": 1, "files": [{"file": "js/plugins.js", "units": 1}]}
+            self.assertEqual((state["outside"], state["next"]), (outside, OUTSIDE_STEP))
+            self.assertIn("leaves out 1 unit your run", service.unfinished("project"))
+            # The Text QA tab reads it without reading the game's text.
+            self.assertEqual(service.outside_saved("project"), outside)
+            # qa --check checks that unit alone, and its hit waits.
+            checked = service.check("project")
+            self.assertEqual((checked["lines"], checked["open"]), (1, 1))
+            state = service.run("project", "status")
+            self.assertEqual(
+                (state["outside"]["open"], state["next"]), (1, OUTSIDE_STEP)
+            )
+            # Once the assistant corrects it, QA is done.
+            export("The inn costs 100 gold.")
+            self.assertEqual(service.check("project")["open"], 0)
+            state = service.run("project", "status")
+            self.assertEqual(
+                (state["outside"]["open"], state["next"]),
+                (0, "Findings are applied; report the qa phase complete."),
+            )
+            self.assertEqual(service.unfinished("project"), "")
+            self.assertEqual(service.outside_saved("project"), {**outside, "open": 0})
+
+    def test_assistant_led_qa_is_unfinished_while_its_task_is_stale_or_in_review(
+        self,
+    ):
+        # A line translated again after Text QA's apply replaced its
+        # correction, and qa --status still said to report the qa phase
+        # complete, which the report then took (assistant-released,
+        # 2026-12-02); so did a report while the review was still running.
+        with TemporaryDirectory() as folder:
+            qa = {
+                "task": str(Path(folder) / "task"),
+                "current": False,
+                "applied": True,
+                "message": "The game text changed since this QA task was prepared.",
+                "findings": [{"id": "QA-0001", "state": "applied"}],
+                "questions": [],
+                "status": {"stage": "complete"},
+            }
+            guided, _calls = fake_guided(folder, qa, method="len")
+            service = TextQA(guided)  # type: ignore[arg-type]
+            stale = qa["message"] + " Run qa --prepare."
+            self.assertEqual(service.run("project", "status")["next"], stale)
+            self.assertEqual(
+                service.unfinished("project"),
+                "Text QA's review isn't finished, so the qa phase isn't complete: "
+                + stale,
+            )
+            # The orchestrator prepares the review again.
+            self.assertEqual(service.review_step("project")["step"], "prepare")
+            # A review still running holds the report too.
+            qa.update(current=True, applied=False, status={"stage": "deep"})
+            self.assertIn("Review with the task README", service.unfinished("project"))
+            # A current, applied task is finished.
+            qa.update(applied=True, status={"stage": "complete"})
+            self.assertEqual(service.unfinished("project"), "")
+            # With the review on and no task ever prepared, qa --status says
+            # to prepare one, and the report waits for it (2026-12-02), even
+            # before a QA step opened the game's workspace, which the report
+            # leaves unopened; with the review off, it goes through.
+            none = {
+                "current": False,
+                "applied": False,
+                "message": "No QA task prepared for this focus.",
+                "findings": [],
+                "questions": [],
+                "status": {},
+            }
+            guided, _calls = fake_guided(folder, none, method="len")
+            service = TextQA(guided)  # type: ignore[arg-type]
+            missing = (
+                "Text QA's review isn't finished, so the qa phase isn't complete: "
+                "Run qa --prepare."
+            )
+            self.assertEqual(
+                service.run("project", "status")["next"], "Run qa --prepare."
+            )
+            self.assertEqual(service.unfinished("project"), missing)
+            for game in ("data", "js"):
+                (Path(folder) / game).mkdir()
+            (Path(folder) / "data/System.json").write_text("{}", encoding="utf-8")
+            (Path(folder) / "js/plugins.js").write_text("", encoding="utf-8")
+            guided.projects = SimpleNamespace(get=lambda _id: {"source": folder})
+            guided.open = mock.Mock(side_effect=AssertionError("opened"))
+            self.assertEqual(service.unfinished("project"), missing)
+            guided.qa_focus = lambda _id: None
+            self.assertEqual(service.unfinished("project"), "")
+            guided.projects = SimpleNamespace(get=lambda _id: {"backend_id": "native"})
+            self.assertEqual(service.unfinished("project"), "")
+            # Guided's applied task stands through later edits.
+            guided, _calls = fake_guided(folder, {**qa, "current": False}, "guided")
+            self.assertEqual(
+                TextQA(guided).run("project", "status")["next"],  # type: ignore[arg-type]
+                "Findings are applied; report the qa phase complete.",
+            )
+
     def test_size_counts_what_each_focus_reviews_from_either_source(self):
         # Neither method said how much of the game a review reads before it
         # started, though a full review of a big game takes much of an
@@ -797,3 +1064,184 @@ class TextQATests(unittest.TestCase):
                         break
                     threading.Event().wait(0.01)
             self.assertEqual(size["focuses"]["dialogue"], {"lines": 1, "scenes": 1})
+
+    def test_writes_after_qa_keep_the_corrections_the_game_holds(self):
+        # Text QA's apply writes its corrections into the game's files alone,
+        # and a later write of the translation, such as Assistant-led's
+        # injection run again, wrote over them: every correction reverted
+        # (the user's Alvatia run, 2026-12-02). Guided's Apply did the same.
+        import shutil
+        from types import ModuleType
+
+        from dazedtl.compatibility import text
+        from dazedtl.compatibility.translation import TranslationEngine
+        from dazedtl.translation import publication
+        from util.qa import schema
+        from util.qa.apply import _render_json_like, carry, correction_map
+        from util.qa.fitting import _operation_writes
+        from util.qa.records import _set_pointer
+        from util.rpgmaker_qa_manifest import build_manifest
+
+        from tests.engine import replaced_modules
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            game = root / "game"
+            shutil.copytree(Path(__file__).parent / "fixtures/mz-game", game)
+            output = game / "data/Map001.json"
+            original = root / "original/Map001.json"
+            original.parent.mkdir()
+            shutil.copyfile(output, original)
+            engine = TranslationEngine.__new__(TranslationEngine)
+            engine.profile = root / "profile"
+            staged = game / WORK / "work/staged/Map001.json"
+            staged.parent.mkdir(parents=True)
+            said = "They say a wand sleeps deep in the forest."
+
+            def write(wand, corrections=None):
+                # The injector stages the run's results over the original.
+                document = json.loads(original.read_text(encoding="utf-8"))
+                rows = document["events"][1]["pages"][0]["list"]
+                rows[1]["parameters"][0] = "Oh, Mika. Thank you for coming."
+                rows[2]["parameters"][0] = wand
+                rows[8]["parameters"][0] = "I'm counting on you."
+                staged.write_text(json.dumps(document, ensure_ascii=False), "utf-8")
+                return engine.write_rpgmaker(
+                    game, original, staged, output, corrections
+                )
+
+            def wand():
+                rows = json.loads(output.read_text(encoding="utf-8"))["events"][1]
+                return rows["pages"][0]["list"][2]["parameters"][0]
+
+            write(said)
+            # Guided's Apply of that output, with the game's workspace in
+            # *folder*, which holds its Text QA tasks in either method.
+            folder = root / "workspace/engine/workflows/native"
+            translated = folder / "translated/Map001.json"
+            translated.parent.mkdir(parents=True)
+            translated.write_bytes(output.read_bytes())
+            actions = ModuleType("desktop.backend.workflow_actions")
+            actions.validate_plan = lambda _plan: None
+
+            def apply():
+                plan = {
+                    "project": {
+                        "source": str(game),
+                        "data": str(game / "data"),
+                        "engine": "MVMZ",
+                    },
+                    "folder": str(folder),
+                    "action": "export_selected",
+                    "options": {"files": ["Map001.json"]},
+                }
+                with replaced_modules({actions.__name__: actions}):
+                    [row] = text.prepare_publication(plan)["publication"]
+                publication.publish(folder, game, plan["publication"])
+                return row
+
+            apply()
+            # A finished QA task whose finding corrects that line.
+            task = folder / "text-qa/game/task"
+            inventory = build_manifest(game / "data", "release")
+            [line] = [row for row in inventory["records"] if "wand" in row["live"]]
+            corrected = "Word is a wand sleeps deep in the forest."
+            finding = {
+                "id": "QA-0001",
+                "source": line["source"],
+                "current": line["live"],
+                "correction": "Oh, Mika. Thank you for coming.\n" + corrected,
+                "target_identities": [line["identity"]],
+            }
+            for name, value in (
+                ("inventory.json", inventory),
+                (
+                    "task.json",
+                    {
+                        "schema": schema.TASK_SCHEMA,
+                        "rules_version": schema.QA_RULES_VERSION,
+                        "manifest_sha256": inventory["content_sha256"],
+                        "game_root": str(game),
+                        "data_root": str(game / "data"),
+                    },
+                ),
+                (
+                    "checkpoint.json",
+                    {"schema": schema.CHECKPOINT_SCHEMA, "stage": "complete"},
+                ),
+                ("findings.json", {"findings": [finding]}),
+            ):
+                path = task / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+
+            def batch(kind):
+                """Writes the finding into the game, or puts its line back,
+                as Text QA's apply and undo do, in a batch made before
+                batches kept their corrections."""
+                raw = output.read_bytes()
+                document = json.loads(raw)
+                for operation in correction_map(
+                    task, ["QA-0001"], undo=kind == "qa_undo"
+                )["operations"]:
+                    for pointer, value in _operation_writes(document, operation):
+                        _set_pointer(document, pointer, value)
+                plan = publication.freeze(
+                    folder,
+                    game,
+                    {"data/Map001.json": _render_json_like(raw, document)},
+                    kind,
+                    task=str(task),
+                    findings=["QA-0001"],
+                )
+                publication.publish(folder, game, plan)
+
+            batch("qa_apply")
+            self.assertEqual(wand(), corrected)
+            # Guided's Apply of other lines' new text keeps it, and warns of
+            # no later edit, since the correction it keeps is none.
+            raw = translated.read_bytes()
+            document = json.loads(raw)
+            document["events"][1]["pages"][0]["list"][8]["parameters"][0] = "Go!"
+            translated.write_bytes(_render_json_like(raw, document))
+            row = apply()
+            self.assertEqual((wand(), row["later_edits"]), (corrected, False))
+            # Applied again, it leaves the file as it is.
+            row = apply()
+            self.assertEqual(
+                (wand(), row["before"], row["later_edits"]),
+                (corrected, row["after"], False),
+            )
+            # So does the injection run again.
+            kept = write(said, text.qa_corrections(folder))
+            self.assertEqual((wand(), kept.get("text_qa_kept")), (corrected, 1))
+            # The batch's corrections, read from its task, are kept beside
+            # it; a damaged record is read from the task again.
+            [saved] = (folder / "text-publications").glob("*/corrections.json")
+            saved.write_text('{"version": 1, "rules": 5}', "utf-8")
+            self.assertEqual(len(text.qa_corrections(folder)["Map001.json"]), 1)
+            # A correction undone in the game stays out.
+            batch("qa_undo")
+            write(said, text.qa_corrections(folder))
+            self.assertEqual(wand(), said)
+            # A translation changed since is written as it is, and QA reads
+            # the game as changed.
+            batch("qa_apply")
+            changed = write("A wand rests there.", text.qa_corrections(folder))
+            self.assertEqual(
+                (wand(), "text_qa_kept" in changed), ("A wand rests there.", False)
+            )
+            # So is the same English of a source changed since, as a game
+            # update's rebase writes it.
+            write(said)
+            written = json.loads(output.read_text(encoding="utf-8"))
+            batch("qa_apply")
+            written["events"][1]["pages"][0]["list"][1]["_original"] = "杖だ。"
+            self.assertEqual(
+                carry(
+                    written,
+                    json.loads(output.read_text(encoding="utf-8")),
+                    text.qa_corrections(folder)["Map001.json"],
+                ),
+                [],
+            )

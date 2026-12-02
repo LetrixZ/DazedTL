@@ -5,9 +5,10 @@
 //   of the matrix runs on its game, and `matrixRuns` names the failure it would
 //   catch. Every other scenario is in `kitOnly`: built by hand, not by CI.
 //
-// Each CI run costs a build on Windows and on Linux for every change, so the
-// list says what each earns. `node scripts/testkit/ci.mjs` prints the seconds
-// of each group of the matrix on Windows, where a run takes longest.
+// CI's full run builds them on Windows before each release, which waits for
+// it, and release-check.mjs builds them on Linux, so the list says what each
+// earns. `node scripts/testkit/ci.mjs` prints the seconds of each group of
+// the matrix on Windows.
 import fs from "node:fs";
 import path from "node:path";
 import { root } from "../dependencies.mjs";
@@ -81,7 +82,7 @@ export const matrixRuns = {
   images: {
     windows: 207,
     catches:
-      "indexing or investigating thousands of images failing or taking too long",
+      "indexing or investigating thousands of images failing or taking too long, or refused beside an approved API Batch",
   },
   "images-revised": {
     windows: 36,

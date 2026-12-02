@@ -902,6 +902,22 @@ class Assistant:
         qa = self.helper("qa", "--status")
         if not qa["applied"]:
             raise SystemExit(f"Text QA is not applied: {qa['next']}")
+        # The units the review leaves out, such as plugin text, which qa
+        # --check checks; each hit is answered.
+        if qa.get("outside") and qa["outside"].get("open") != 0:
+            first = self.helper("qa", "--check")
+            report = json.loads(
+                (self.game / first["report"]).read_text(encoding="utf-8")
+            )
+            answers = self.work / "qa-answers.json"
+            answers.write_text(
+                json.dumps(
+                    {hit["id"]: "The stand-in's reply." for hit in report["hits"]}
+                ),
+                encoding="utf-8",
+            )
+            if self.helper("qa", "--check", "--answers", str(answers))["open"]:
+                raise SystemExit(f"qa --check left hits open: {first}")
         self.finished(next_action="Play the game again after QA's apply.")
 
     def final_check(self):
@@ -1317,6 +1333,11 @@ class Assistant:
                 if line is None:
                     return done | {"interrupted": start["phase"]}
             if phase == "translation":
+                run = self.helper("run", "--run", reply["run_id"])
+                if run.get("mode") != "agent":
+                    # The user's API connection translates; the orchestrator
+                    # would wait for the run, where the scenario takes over.
+                    return done | {"run": run}
                 self.translate(self.left, phase=False)
                 if self.left == 0:
                     return done

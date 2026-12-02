@@ -904,6 +904,21 @@ export type QaLabel = {
   clipped?: boolean;
 };
 
+export type QaOutsideFile = {
+  /** A game file the census finds their text in. */
+  file: string;
+  units: number;
+};
+
+/** The units an Assistant-led RPG Maker game's run translated that Text
+QA's review leaves out, which qa --check checks instead. */
+export type QaOutside = {
+  units: number;
+  files: QaOutsideFile[];
+  /** Hits of qa --check's current report of them waiting for a correction or answer. */
+  open?: number;
+};
+
 /** Where the game's text QA stands, for the assistant's project helper. */
 export type TextQaStatus = {
   focus: string;
@@ -924,6 +939,8 @@ export type TextQaStatus = {
   labels?: QaLabel[];
   /** Assistant-led only: never-translated text players can reach in the census's scope, which the assistant translates before apply. */
   untranslated?: number;
+  /** Assistant-led on RPG Maker only: translated units its review leaves out, which qa --check checks before the qa phase is complete. */
+  outside?: QaOutside;
   /** Corrections the last apply, undo or apply again that chose them left as they were. */
   left_out?: QaLeftOut[];
   operation?: TextQaOperation;
@@ -1722,6 +1739,7 @@ export type TranslationJob = {
   app_approved_at: string | null;
   settings_changed?: boolean;
   pricing_changed?: boolean;
+  preparing?: boolean;
   own?: boolean;
   superseded: boolean;
   result: Record<string, unknown> | null;
@@ -1736,6 +1754,7 @@ export type TranslationJob = {
   stop_requested: boolean;
   cancel_requested: boolean;
   can_cancel_provider?: boolean;
+  held_back: boolean;
   batches: TranslationBatch[];
   issues: TranslationIssue[];
   qa_requests?: QaRequest[];
@@ -2076,6 +2095,7 @@ export type TranslationState = ProjectOptions & {
   legacyAvailable: boolean;
   manual: ManualState | null;
   textQa: QaState | null;
+  textQaOutside: QaOutside | null;
   qaByUnits: boolean;
 };
 

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import unittest
+from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -60,6 +61,7 @@ from dazedtl.translation.requests import (
     SKILL_USERS,
     logical_request,
     plan_input,
+    provider_sources,
     provider_view,
 )
 from dazedtl.translation.result_checks import CHECK_STEP
@@ -283,6 +285,7 @@ class WorkflowTests(unittest.TestCase):
             adapter=SimpleNamespace(
                 allow_providers=False,
                 running=lambda: False,
+                operations=SimpleNamespace(running=lambda: False, jobs={}),
                 workflows=SimpleNamespace(projects={}),
                 validate_route=lambda _value: None,
             ),
@@ -394,6 +397,15 @@ class WorkflowTests(unittest.TestCase):
         return (
             {"run": run, "summary": result["summary"]} if "summary" in result else run
         )
+
+    def cancel_unsent(self):
+        """Cancels the approved runs the tests' disabled providers never
+        started, as their Cancel unsent requests button does (held_back), so
+        the next estimate may quote their lines (RunStore.owed)."""
+        store = self.service.jobs.store
+        for job in store.list(self.identity):
+            if store.view(job)["held_back"]:
+                self.service.stop(self.identity, job["id"], True)
 
     def test_agent_receipt_review_and_mode_switch_keep_the_same_saved_work(self):
         raw = read_json(self.game / self.plan_path)
@@ -1541,6 +1553,28 @@ class WorkflowTests(unittest.TestCase):
 
         touch(census_path(self.profile, self.identity), 5)
         self.assertFalse(self.service.state(self.identity)["coverage"]["stale"])
+        # A far larger game's census is past the 128 MB JSON reads stopped
+        # at, which left the page that reads this state a lone error.
+        stat = Path.stat
+
+        class Huge:
+            def __init__(self, info):
+                self.info, self.st_size = info, 4_000_000_000
+
+            def __getattr__(self, name):
+                return getattr(self.info, name)
+
+        touch(census_path(self.profile, self.identity), 6)
+        with patch.object(
+            Path,
+            "stat",
+            lambda path, **how: (
+                Huge(stat(path, **how))
+                if path.name == "census.json"
+                else stat(path, **how)
+            ),
+        ):
+            self.assertFalse(self.service.state(self.identity)["coverage"]["stale"])
         # Coverage an earlier DazedTL saved names no census: file times decide.
         saved = read_json(coverage_file)
         write_json(coverage_file, {k: v for k, v in saved.items() if k != "census_id"})
@@ -1713,6 +1747,43 @@ class WorkflowTests(unittest.TestCase):
         ):
             self.service.validate_current(self.identity, frozen, index=0)
 
+    def test_a_reviewed_uncertain_live_request_frees_the_rest_for_a_new_quote(
+        self,
+    ):
+        # Its review asks for a new quote for the remaining work, which the
+        # requests the run never sent would refuse (owed).
+        from dazedtl.translation.runner import Runner
+
+        self.projects.choose_method(self.identity, "len")
+        selected = self.project.read()
+        self.service.save(
+            self.identity, selected["revision"], {**selected["options"], "mode": "live"}
+        )
+        raw = read_json(self.game / self.plan_path)
+        raw["batches"].append(
+            {**raw["batches"][0], "id": "later", "sources": {"later": "いいえ。"}}
+        )
+        raw["batches"][1].update(kinds={"later": "dialogue"}, speakers={"later": None})
+        write_json(self.game / self.plan_path, raw)
+        run = self.prepared(self.service.compile(self.identity, self.plan_path))
+        with self.assertRaisesRegex(ValueError, "Provider execution is disabled"):
+            self.service.start(self.identity, run["id"], run["approval_token"])
+        store = self.service.jobs.store
+
+        class Provider:
+            def live(self, _params):
+                raise TimeoutError
+
+        Runner(store, run["id"], Provider(), lambda: None).step()
+        job, plan = store.load(run["id"])
+        first = plan["requests"][0]
+        self.assertEqual(job["states"][first["id"]]["state"], "uncertain")
+        self.assertIn("pending", {row["state"] for row in job["states"].values()})
+        self.service.resolve_uncertain(
+            self.identity, run["id"], first["id"], first["fingerprint"], True
+        )
+        store.overlapping(self.identity, plan["requests"])
+
     def test_a_paid_run_never_waits_for_a_launch_check(self):
         # The user: translation should not be held back by this check.
         self.projects.choose_method(self.identity, "len")
@@ -1746,6 +1817,7 @@ class WorkflowTests(unittest.TestCase):
             launch = self.service.state(self.identity)["launch"]
             check_response("translation_launch_check", {"launch": launch})
             seen.append([(row["step"], row["state"]) for row in launch["steps"]])
+            self.cancel_unsent()
         self.assertEqual(
             seen,
             [
@@ -2220,8 +2292,8 @@ class WorkflowTests(unittest.TestCase):
                 self.service.jobs.store.load(run["id"])[0]
             )
         )
-        with self.assertRaises(ValueError):
-            self.service.refresh_progress(self.identity, frozen)
+        # Its run still saves what it collects, but publishes no report.
+        self.service.refresh_progress(self.identity, frozen)
         self.assertEqual(len(self.engine.reports), reports)
         if before is not None:
             self.assertEqual(
@@ -2322,6 +2394,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Provider execution is disabled"):
             self.service.start(self.identity, live["id"], shown["approval_token"])
         self.assertEqual(frozen_batch(configured(live["id"])), (None, True))
+        self.cancel_unsent()
 
         # A new Live quote freezes Batch as not read yet, as it does for a
         # model whose Batch endpoints weren't read, and the check prices its
@@ -2392,6 +2465,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(
             {row["params"]["model"] for row in plan["requests"]}, {"half-price"}
         )
+        self.cancel_unsent()
         # Redoing an estimate GPT-5.6 can't price repeats its preparation.
         run = self.prepared(self.service.compile(self.identity, self.plan_path))
         connection["model"] = "gpt-5.6-terra"
@@ -2467,6 +2541,7 @@ class WorkflowTests(unittest.TestCase):
         job, _plan = store.load(run["id"])
         self.assertTrue(store.authorized(job))
         self.assertEqual(job["quote"], shown["quote"])
+        self.cancel_unsent()
         # Claude counts with each model's own tokenizer and keeps no counts
         # of its cached instructions, so its quote reads outdated instead.
         self.settings_data["connections"][0]["protocol"] = "anthropic"
@@ -3082,6 +3157,54 @@ class WorkflowTests(unittest.TestCase):
         delivery.record(self.game, manifest, ["source.json"])
         self.assertIsNone(found())
 
+    def test_the_images_steps_go_on_beside_an_api_run_and_no_wait_asks_to_stop_it(
+        self,
+    ):
+        """Catches the images worker orchestrate starts beside an API Batch
+        refused for the run's whole wait, told to pause it, and then trying
+        to stop the paid run (the user's Alvatia run, 2026-12-02)."""
+        from dazedtl.images.service import ImageService
+
+        self.projects.choose_method(self.identity, "len")
+        selected = self.project.read()
+        self.service.save(
+            self.identity,
+            selected["revision"],
+            {**selected["options"], "mode": "batch"},
+        )
+        run = self.prepared(self.service.compile(self.identity, self.plan_path))
+        self.working(run["id"])
+        images = SimpleNamespace(jobs={}, translation=self.service, mutating=set())
+        stop = re.compile(r"(?i)\b(pause|stop|cancel)")
+        # The images change none of the run's inputs.
+        ImageService._idle(images, self.identity)
+        # What changes them waits for the run, and says so.
+        with self.assertRaisesRegex(ValueError, "translation run") as waits:
+            self.service.idle(self.identity)
+        self.assertNotRegex(str(waits.exception), stop)
+        # Nor does another game's Guided run hold them, as in Guided, whose
+        # Images task goes on beside its own Batch.
+        adapter = self.settings.adapter
+        with patch.object(adapter, "running", lambda: True):
+            ImageService._idle(images, self.identity)
+            with self.assertRaises(ValueError) as waits:
+                self.service.idle(self.identity)
+            self.assertNotRegex(str(waits.exception), stop)
+        # An operation, which writes the game, still holds them.
+        self.service.jobs.processes.clear()
+        operation = self.service.operation(self.identity, "census", {})
+        self.working(operation["id"])
+        with self.assertRaisesRegex(ValueError, "operation") as waits:
+            ImageService._idle(images, self.identity)
+        self.assertNotRegex(str(waits.exception), stop)
+        self.service.jobs.processes.clear()
+        with (
+            patch.object(adapter.operations, "running", lambda: True),
+            self.assertRaises(ValueError) as waits,
+        ):
+            ImageService._idle(images, self.identity)
+        self.assertNotRegex(str(waits.exception), stop)
+
     def test_an_api_run_answers_its_approval_and_keeps_later_questions(self):
         quirks = self.game / ".dazedtl/skills/quirks.md"
         quirks.parent.mkdir(parents=True, exist_ok=True)
@@ -3204,6 +3327,202 @@ class WorkflowTests(unittest.TestCase):
         progress_report.refresh(self.profile, self.identity, self.engine, plan)
         with self.assertRaisesRegex(ValueError, "quirks.md"):
             self.service.validate_current(self.identity, plan, compiled=False)
+
+    def test_an_estimate_waits_while_its_text_is_still_extracted(self):
+        # The user approved a Batch while the extraction worker still held
+        # its phase; the worker then rewrote the units the run was organized
+        # from, which failed the paid run.
+        selected = self.project.read()
+        self.service.save(
+            self.identity, selected["revision"], {**selected["options"], "mode": "live"}
+        )
+        options = self.project.read()["options"]
+        workspace = self.service.workspace
+
+        def shown(run):
+            jobs = self.service.state(self.identity)["jobs"]
+            return next(job for job in jobs if job["id"] == run["id"])["preparing"]
+
+        def extraction(worker=None, alone=None):
+            phases.take(
+                workspace,
+                self.identity,
+                "extraction",
+                options,
+                worker=worker,
+                alone=alone,
+            )
+
+        # A project with no phases record, as before them, never waits.
+        run = self.prepared(self.service.compile(self.identity, self.plan_path))
+        self.assertFalse(shown(run))
+        extraction("extraction-1")
+        run = self.prepared(self.service.compile(self.identity, self.plan_path))
+        with patch.object(self.service.jobs, "start") as started:
+            self.assertTrue(shown(run))
+            with self.assertRaisesRegex(ValueError, "still preparing the text"):
+                self.service.start(self.identity, run["id"], run["approval_token"])
+            started.assert_not_called()
+            self.assertFalse(self.service.run(self.identity, run["id"])["approved"])
+            # The gate follows the record: a released phase holds nothing, and
+            # one started again, by a worker or the session alone, waits again.
+            phases.release(workspace, self.identity, "extraction")
+            self.assertFalse(shown(run))
+            extraction("extraction-2")
+            self.assertTrue(shown(run))
+            phases.release(workspace, self.identity, "extraction")
+            extraction(alone="The user asked me to work alone.")
+            self.assertTrue(shown(run))
+            phases.finish(workspace, self.identity, "extraction", options)
+            self.assertFalse(shown(run))
+            self.service.start(self.identity, run["id"], run["approval_token"])
+            started.assert_called_once()
+            # An approved run resumes after a failure or restart whoever
+            # holds the phase.
+            extraction("extraction-3")
+            self.service.start(self.identity, run["id"])
+            self.assertEqual(started.call_count, 2)
+
+    def test_a_sent_batch_is_collected_after_its_units_change(self):
+        # The user's Alvatia run: the extraction worker wrote the units again
+        # after the user approved a Batch, so every resume of the run's
+        # worker failed before collecting the paid results, and organize was
+        # refused as work in flight until the file was put back.
+        from dazedtl.translation import worker
+        from dazedtl.translation.runner import Runner
+
+        selected = self.project.read()
+        self.service.save(
+            self.identity,
+            selected["revision"],
+            {**selected["options"], "mode": "batch"},
+        )
+        units = WORK + "/work/source-units.json"
+        rows = [
+            {"id": "a/1", "scene": "a", "source": "はい。"},
+            {"id": "a/2", "scene": "a", "source": "いいえ。"},
+        ]
+        write_json(self.game / units, {"version": 1, "units": rows})
+        (self.game / ".dazedtl/glossary.txt").write_text(
+            "魔王 (Demon Lord)\n", encoding="utf-8"
+        )
+        notes = ".dazedtl/skills/battle.md"
+        (self.game / notes).parent.mkdir(parents=True, exist_ok=True)
+        (self.game / notes).write_text("Battle lines stay short.\n", encoding="utf-8")
+
+        def organized():
+            operation = self.service.organize(self.identity, units, True)
+            with patch("dazedtl.translation.run_compiler.require_coverage"):
+                return self.prepared(operation)
+
+        store = self.service.jobs.store
+        # The requests of every run sent, by ID.
+        sent = {}
+
+        class Provider:
+            calls = 0
+            ended = False
+            input_tokens = staticmethod(self.engine.input_tokens)
+
+            def check_submit(self):
+                pass
+
+            def submit(self, _items):
+                self.calls += 1
+                self.ended = False
+                return {"id": f"provider-job-{self.calls}"}
+
+            def status(self, _identity):
+                return {
+                    "ended": self.ended,
+                    "terminal_failure": False,
+                    "api_status": "ended",
+                    "counts": {},
+                }
+
+            def collect(self, _identity, mapping):
+                keys = {
+                    identity: provider_sources(sent[identity], configuration)
+                    for identity in mapping.values()
+                }
+                return (
+                    {
+                        identity: {"text": json.dumps(dict.fromkeys(lines, "Yes."))}
+                        for identity, lines in keys.items()
+                    },
+                    [],
+                    {},
+                )
+
+        provider = Provider()
+        self.engine.context = nullcontext
+        self.engine.profile = self.root / "engine"
+        self.engine.error_message = str
+
+        def approved_and_sent(run):
+            """The approved run's plan, its Batch sent and still at work."""
+            with patch.object(self.service.jobs, "start"):
+                self.service.start(self.identity, run["id"], run["approval_token"])
+            _job, plan = store.load(run["id"])
+            sent.update((request["id"], request) for request in plan["requests"])
+            Runner(store, run["id"], provider, lambda: None).step()
+            return plan
+
+        def resumed(run):
+            """The run as its worker leaves it, resumed once its Batch ended."""
+            provider.ended = True
+            with (
+                patch.dict(os.environ),
+                patch.object(worker, "TranslationEngine", lambda _path: self.engine),
+                patch.object(worker, "TranslationProvider", lambda *_a, **_k: provider),
+                patch.object(worker, "worker_secret", lambda *_args: ""),
+            ):
+                worker.run_locked(self.profile, run["id"], store)
+            job, _plan = store.load(run["id"])
+            self.assertEqual(
+                (job["status"], {row["state"] for row in job["states"].values()}),
+                ("complete", {"accepted"}),
+            )
+            return job
+
+        run = organized()["run"]
+        plan = approved_and_sent(run)
+        configuration = plan["configuration"]
+        # Extracted again, one line reads otherwise.
+        self.assertIn(units, plan["evidence"])
+        rows[1]["source"] = "いいえ、違う。"
+        write_json(self.game / units, {"version": 1, "units": rows})
+        # Its scene's request reads otherwise too, but the unchanged line is
+        # still at the provider, so nothing quotes it again.
+        with self.assertRaisesRegex(ValueError, "still in flight"):
+            organized()
+        reports = len(self.engine.reports)
+        resumed(run)
+        self.assertEqual(provider.calls, 1)
+        # Its lines no longer the game's, the run publishes no report; the
+        # unchanged line keeps its paid translation, and only the changed
+        # one is quoted again.
+        self.assertEqual(len(self.engine.reports), reports)
+        next_run = organized()
+        _job, again = store.load(next_run["run"]["id"])
+        self.assertEqual(next_run["summary"]["translated"], 1)
+        self.assertEqual(
+            [list(request["sources"]) for request in again["requests"]], [["a/2"]]
+        )
+
+        # The glossary edited and the game's notes deleted after the next run
+        # was sent leave its lines the game's: it is collected and its report
+        # published.
+        plan = approved_and_sent(next_run["run"])
+        self.assertLessEqual({".dazedtl/glossary.txt", notes}, set(plan["evidence"]))
+        (self.game / ".dazedtl/glossary.txt").write_text(
+            "勇者 (Hero)\n", encoding="utf-8"
+        )
+        (self.game / notes).unlink()
+        reports = len(self.engine.reports)
+        resumed(next_run["run"])
+        self.assertEqual(provider.calls, 2)
+        self.assertGreater(len(self.engine.reports), reports)
 
     def test_starting_prompt_runs_text_qa_review_as_options_choose(self):
         # Projects keep Text QA's full review unless Options turn it off; the

@@ -1411,6 +1411,45 @@ const orchestratedWrite = (...args) => [
   },
 ];
 
+/**
+ * Grows each census in `profile`'s workspace past 128 MB, the size every JSON
+ * read once stopped at, as a game far larger than a fixture saves it: its
+ * entries again under other files' names, the census keeping its ID, so what
+ * was counted against it stays current. A user's Assistant-led page then
+ * showed only "Choose a regular JSON file within the supported size limit."
+ * (2026-12-01). Returns the files it grew.
+ * @param {string} profile
+ */
+export function hugeCensus(profile) {
+  const projects = path.join(profile, "workspace/translation/projects");
+  const grown = [];
+  for (const id of fs.existsSync(projects) ? fs.readdirSync(projects) : []) {
+    const file = path.join(projects, id, "census.json");
+    if (!fs.existsSync(file)) continue;
+    const { entries, ...rest } = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!entries.length) continue;
+    const out = fs.openSync(file + ".huge", "w");
+    fs.writeSync(out, JSON.stringify(rest).slice(0, -1) + ',"entries":[');
+    for (let copy = 0, written = 0; written < 130_000_000; copy++)
+      written += fs.writeSync(
+        out,
+        (copy ? "," : "") +
+          entries
+            .map((/** @type {any} */ entry) =>
+              JSON.stringify(
+                copy ? { ...entry, file: `huge/${copy}/${entry.file}` } : entry,
+              ),
+            )
+            .join(","),
+      );
+    fs.writeSync(out, "]}");
+    fs.closeSync(out);
+    fs.renameSync(file + ".huge", file);
+    grown.push(file);
+  }
+  return grown;
+}
+
 /** Runs the Manual project's own tools (manual_tools.py), as its user does. */
 const manualTools = (state, ...args) =>
   runPython(
@@ -1922,6 +1961,25 @@ const assistantQa = [
           )
       )
         throw new Error("Text QA's apply wrote no correction into the game.");
+      // The plugin text the run translated lies outside the review, which
+      // reads the game's data files, so QA is not done until qa --check
+      // checks it.
+      const status = await helper(page, state, "qa", "--status");
+      if (
+        !status.outside?.files.some((row) => row.file === "js/plugins.js") ||
+        !status.next.includes("qa --check")
+      )
+        throw new Error(
+          `Text QA names no plugin text outside its review: ${JSON.stringify(status.outside)} ${status.next}`,
+        );
+      console.log(`  Outside the review: ${JSON.stringify(status.outside)}`);
+      // The Text QA tab says so too.
+      await page.click("Text QA");
+      await page.waitText(
+        `The review leaves out ${status.outside.units} line${status.outside.units === 1 ? "" : "s"} your assistant translated`,
+      );
+      await page.shot(path.join(state.work, "logs", "qa-outside.png"));
+      await page.click("Progress");
     },
   ],
   [
@@ -1953,6 +2011,9 @@ const assistantQa = [
       // The assistant's report of the playtest, which settled it.
       await page.waitText("Final check settled");
       await progressShowsQa(page, state, { state: "done" }, "qa-done.png");
+      const { outside } = await helper(page, state, "qa", "--status");
+      if (outside && outside.open !== 0)
+        throw new Error(`QA reads done with ${JSON.stringify(outside)}.`);
     },
   ],
 ];
@@ -3374,18 +3435,70 @@ export const scenarios = {
   },
   images: {
     description:
-      "An Assistant-led project on the many-images game its orchestrator runs, whose images worker, started beside the translation, indexes and investigates the images and recommends the 40 with lettering.",
+      "An Assistant-led project on the many-images game its orchestrator runs on an API Batch the user approved and the stand-in holds, whose images worker, started beside that Batch, indexes and investigates the images and recommends the 40 with lettering while the Batch waits.",
     game: "many-images",
     steps: () => [
       assistantLed[0],
+      [
+        "Connect the OpenAI preset, which reaches the stand-in, and choose API Batch",
+        async ({ page }) => {
+          await connect(page, "", "openai");
+          const { project } = (await page.call("workspace_snapshot"))
+            .application;
+          const current = await page.call("translation_state", {
+            project_id: project.id,
+          });
+          await page.call("translation_save", {
+            project_id: project.id,
+            revision: current.revision,
+            values: { ...current.options, mode: "batch" },
+          });
+          await page.call("translation_prepare", { project_id: project.id });
+        },
+      ],
       orchestratedSetup,
       [
-        "The images worker, started beside the translation, indexes and investigates the images",
+        "The extraction worker organizes the text into an API Batch estimate, which the user approves on Progress; the stand-in holds the Batch",
+        async ({ page, state }) => {
+          const { phases } = await orchestrator(
+            page,
+            state,
+            "--until",
+            "translation",
+            "--complete",
+          );
+          if (named(phases).join() !== "extraction,translation")
+            throw new Error(`orchestrate named ${named(phases).join(", ")}.`);
+          const modeFile = path.join(state.work, "provider/mode.json");
+          const mode = fs.existsSync(modeFile)
+            ? JSON.parse(fs.readFileSync(modeFile, "utf8"))
+            : {};
+          fs.writeFileSync(modeFile, JSON.stringify({ ...mode, hold: true }));
+          await openProgress(page);
+          await page.click("Approve and submit Batch");
+          state.held = await until(
+            "the Batch to wait at the provider",
+            async () => {
+              const job = await batchRun(page);
+              return job?.batches?.[0]?.state === "submitted" && job;
+            },
+            2 * 60_000,
+          );
+        },
+      ],
+      [
+        "The images worker, started beside the held Batch, indexes and investigates the images, and the Batch still waits",
         async ({ page, state }) => {
           const { said } = await orchestrator(page, state, "--requests", "0");
           if (!said.images?.length)
             throw new Error("orchestrate started no images worker.");
           console.log(`  Images: ${said.images.join(", ")}`);
+          const job = await batchRun(page);
+          if (
+            job.id !== state.held.id ||
+            !["running", "waiting"].includes(job.status)
+          )
+            throw new Error(`The held Batch ${job.id}: ${job.status}.`);
         },
       ],
     ],
@@ -3913,13 +4026,15 @@ export const scenarios = {
         },
       ],
       [
-        "Open the game Assistant-led, the assistant translating, without image text or GameUpdate",
+        "Open the game Assistant-led, the assistant translating, without image text or GameUpdate, with Text QA's checks only",
         async (context) => {
           await assistantLed[0][1](context);
           const { page } = context;
           const project_id = (await page.call("workspace_snapshot")).application
             .project.id;
           const current = await page.call("translation_state", { project_id });
+          // The packaged patch is what it checks, so the assistant reports
+          // QA complete with no review, which the review on would refuse.
           await page.call("translation_save", {
             project_id,
             revision: current.revision,
@@ -3927,6 +4042,7 @@ export const scenarios = {
               ...current.options,
               include_images: false,
               install_gameupdate: false,
+              text_qa: "checks",
             },
           });
         },

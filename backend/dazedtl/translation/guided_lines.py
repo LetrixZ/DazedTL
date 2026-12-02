@@ -289,6 +289,7 @@ class GuidedLines:
         }
         problems.update(
             import_problems(
+                self.native["source"],
                 {
                     identity: {"source": units[identity]["source"], "constraints": {}}
                     for identity in checked

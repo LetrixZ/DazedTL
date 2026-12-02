@@ -60,6 +60,7 @@ from . import (
 from .assistant_release import AssistantRelease, PackageRefusal
 from .compilation import verify_compilation
 from .files import (
+    RECORD_LIMIT,
     digest,
     evidence,
     project_path,
@@ -75,7 +76,15 @@ from .helper_command import (
     task_opening,
     windows_note,
 )
-from .jobs import Jobs, declined_message, finished_message, now
+from .jobs import (
+    IN_FLIGHT,
+    Jobs,
+    declined_message,
+    finished_message,
+    held_back,
+    now,
+    withdraw,
+)
 from .operations import (
     census_path,
     census_stale,
@@ -263,6 +272,10 @@ QA_OPERATIONS = {
 # The methods whose Release shows the finished build's launch check.
 LAUNCH_METHODS = ("len", "guided")
 
+# Why an Assistant-led estimate can't be approved while its text is still
+# being extracted (phases.preparing), which Progress says in place of Approve.
+PREPARING = "Your assistant is still preparing the text, so this estimate may change. Approve it once that is done."
+
 # The launch check's own step, which only its launch-check command starts
 # (launch_check), never the helper's operation command.
 LAUNCH_OPERATIONS = {
@@ -327,6 +340,11 @@ class Translation:
         self.image_units: Callable[[str], dict | None] | None = None
         # And where Text QA's review stands, which orchestrate reads.
         self.review_state: Callable[[str], dict | None] | None = None
+        # And the units an RPG Maker game's run translated that Text QA's
+        # review leaves out (TextQA.outside_saved), and why the qa phase
+        # can't be reported complete yet (TextQA.unfinished).
+        self.qa_outside: Callable[[str], dict | None] | None = None
+        self.qa_unfinished: Callable[[str], str] | None = None
         # And, from Guided, the files a Guided project's patch holds
         # (GuidedRelease.release_paths), which its launch check stands for.
         self.guided_patch: Callable[[str, Path], list[str]] | None = None
@@ -403,9 +421,20 @@ class Translation:
         )
 
     def idle(self, identity, kind=None, exclude=None):
+        """Refuses work that waits for what holds the project: its runs and
+        operations, and the app's Guided runs and tool actions. With *kind*
+        "operation", work that leaves every run's inputs alone, such as a
+        progress report or the Images steps, waits only for operations,
+        which write the game. Its own words never ask to pause or stop a
+        run, which may be paid work an assistant would cancel: the asker
+        waits. A running comparison is named as compare.running says."""
         if self.jobs.running(identity, kind, exclude):
             raise ValueError(
-                "Pause this project's active operation before changing its inputs."
+                "This waits for this project's translation run to end."
+                " Try again once it has ended."
+                if kind is None and self.jobs.running(identity, "translation")
+                else "This waits for this project's current operation to end."
+                " Try again once it has ended."
             )
         from .operations import scoped_running
 
@@ -417,16 +446,22 @@ class Translation:
             ),
             None,
         )
-        if scoped_running(self.settings.adapter.running, identity, native_id):
+        adapter = self.settings.adapter
+        if scoped_running(
+            (adapter.operations if kind == "operation" else adapter).running,
+            identity,
+            native_id,
+        ):
             from dazedtl.compatibility.compare import running
 
             raise ValueError(
                 running(
-                    self.settings.adapter.operations,
+                    adapter.operations,
                     self.projects,
                     project_id=identity,
                 )
-                or "Finish or pause the existing phased run before changing project inputs."
+                or "This waits for DazedTL's current Guided run or tool action to"
+                " end. Try again once it has ended."
             )
 
     def draft_path(self, identity):
@@ -436,7 +471,7 @@ class Translation:
     def drafts(self, identity):
         path = self.draft_path(identity)
         value = (
-            read_json(path, limit=4_000_000)
+            read_json(path, limit=RECORD_LIMIT)
             if path.exists()
             else {"options": None, "documents": {}}
         )
@@ -734,7 +769,18 @@ class Translation:
             )
             else None,
             "qaByUnits": units_qa.reads(project.root),
+            "textQaOutside": self._qa_outside(project_id),
         }
+
+    def _qa_outside(self, project_id):
+        """The units the run translated that Text QA's review of an RPG
+        Maker game leaves out, for the Text QA tab; None when it can't tell."""
+        if self.qa_outside is None:
+            return None
+        try:
+            return self.qa_outside(project_id)
+        except OSError, ValueError, KeyError, TypeError:
+            return None
 
     def prepare(self, project_id):
         return self.handoff(project_id)
@@ -817,13 +863,15 @@ class Translation:
         by the current settings or a pricing fix, with an approval token for
         that price; otherwise it notes that the settings it priced have
         changed, or that a pricing fix changed its price in a way its counts
-        can't be priced again by. An estimate for declined requests keeps its
+        can't be priced again by, and whether its text is still being
+        extracted (phases.preparing). An estimate for declined requests keeps its
         own mode, whatever the project's. A run's recorded usage is priced at
         the rates it froze, a Live run's requests each at the price of the
         time it arrived. A run is the project's own when its pages show it:
         one of its *method*, Manual's or Assistant-led's for every other."""
         current = {}
         views = []
+        preparing = None
         # The units of the file a Manual project has loaded now, which its
         # runs record (jobs.create).
         units = (
@@ -888,6 +936,12 @@ class Translation:
                 view["settings_changed"] = (
                     not reading.current and not view["pricing_changed"]
                 )
+                # Not yet approvable while its text may still change, as
+                # start refuses.
+                if job.get("method") != MANUAL:
+                    if preparing is None:
+                        preparing = phases.preparing(self.workspace, job["project_id"])
+                    view["preparing"] = preparing
             # Its method's pages show it, unless a change to the translations
             # superseded it or it is a Manual run of another file than the
             # one loaded now that has ended; History lists every run.
@@ -2168,6 +2222,12 @@ class Translation:
                 raise ValueError(
                     "This estimate was canceled or replaced by a newer one, so it can no longer be approved."
                 )
+            # Its assistant may still change the text it was organized from,
+            # which would fail the run after it was paid for.
+            if job.get("method") != MANUAL and phases.preparing(
+                self.workspace, project_id
+            ):
+                raise ValueError(PREPARING)
             # The quote priced the settings the run froze under the price
             # rules of its day; approving it after either changed would
             # approve a cost the user no longer sees. A quote priced again
@@ -2222,6 +2282,8 @@ class Translation:
                 "Choose whether to pause locally or cancel the provider batch."
             )
         if cancel_provider:
+            # A worker that ended leaves its run's record as it ended.
+            self.jobs.reconcile()
             job, plan = self.jobs.store.load(run_id, project_id)
             if plan["kind"] != "translation" or job["quote"] is None:
                 raise ValueError("Provider cancellation applies to Batch runs.")
@@ -2230,6 +2292,11 @@ class Translation:
             # An estimate nobody approved sent nothing, whatever its mode.
             if not self.jobs.store.authorized(job):
                 self.jobs.store.discard(job)
+                return self.jobs.store.view(job)
+            # Nothing of it is at the provider, in any mode, so it is
+            # canceled here (give_up), once no worker of it is left.
+            if held_back(job) and job["id"] not in self.jobs.processes:
+                self.jobs.store.give_up(job)
                 return self.jobs.store.view(job)
             if plan["configuration"]["mode"] != "batch":
                 raise ValueError("Provider cancellation applies to Batch runs.")
@@ -2335,13 +2402,11 @@ class Translation:
         else:
             self.validate_current(project_id, plan, index=index)
         request = plan["requests"][index]
-        if job["states"][batch_id]["state"] in {"sending", "queued", "uncertain"}:
+        if job["states"][batch_id]["state"] in IN_FLIGHT:
             raise ValueError(
                 "Reconcile in-flight work before importing a replacement result."
             )
-        self.jobs.store.overlapping(
-            project_id, {request["fingerprint"]}, exclude=run_id
-        )
+        self.jobs.store.overlapping(project_id, [request], exclude=run_id)
         if fingerprint != request["fingerprint"]:
             raise ValueError(
                 "The receipt must bind translations to this request_sha256."
@@ -2422,6 +2487,7 @@ class Translation:
         if found is None:
             raise ValueError("Unknown request ID.")
         request, kept = found[0], set(found[1])
+        self.jobs.store.overlapping(project_id, [request], exclude=job["id"])
         # The run's units file is current (validate_current), so its
         # constraints are those organize kept the lines by.
         units = organize.laid_out(plan["source"], plan["input_path"])
@@ -2502,11 +2568,7 @@ class Translation:
                 index = own[fingerprint]
                 self.validate_current(project_id, plan, index=index, step=REORGANIZE)
                 request, kept = plan["requests"][index], None
-                if job["states"][request["id"]]["state"] in {
-                    "sending",
-                    "queued",
-                    "uncertain",
-                }:
+                if job["states"][request["id"]]["state"] in IN_FLIGHT:
                     raise ValueError(
                         "Reconcile in-flight work before importing a replacement result."
                     )
@@ -2529,7 +2591,7 @@ class Translation:
                     "A corrected line's English comes from a run organize no longer "
                     "reads. Get the latest run's results with results --run, then try again."
                 )
-            self.jobs.store.overlapping(project_id, {fingerprint}, exclude=job["id"])
+            self.jobs.store.overlapping(project_id, [request], exclude=job["id"])
             value = results.get(request)
             if not value:
                 raise LookupError(next(iter(lines)))
@@ -2553,7 +2615,9 @@ class Translation:
                 else {**request, "constraints": {**request["constraints"], **kept}}
             )
             problems = line_problems(
-                checked, {identity: text for identity, (_, text) in lines.items()}
+                checked,
+                {identity: text for identity, (_, text) in lines.items()},
+                codes=results.codes,
             )
             for identity, problem in problems.items():
                 for label in labels[identity]:
@@ -2571,9 +2635,9 @@ class Translation:
                 continue
             # Checked as Results.correct checks it, before anything is saved.
             if kept is None:
-                translated(request, translations)
+                translated(request, translations, codes=results.codes)
             else:
-                _within(request, value, translations, kept)
+                _within(request, value, translations, kept, results.codes)
             writes.append((request, translations, value["result_sha256"], kept))
         mode = (
             "agent" if plan["configuration"]["mode"] == "agent" else "reviewed_import"
@@ -2771,7 +2835,7 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
             # changed since the earlier request was sent, as organize allows.
             self.validate_current(project_id, plan, compiled=False)
             # Another run may still be translating the receipt this writes.
-            self.jobs.store.overlapping(project_id, {request_sha256}, exclude=run_id)
+            self.jobs.store.overlapping(project_id, [request], exclude=run_id)
         else:
             self.validate_current(project_id, plan, index=index)
             request = plan["requests"][index]
@@ -2848,6 +2912,10 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
         options = project.read()["options"]
         self.engine.check_progress(project.root, options, report)
         if report.get("phases", {}).get("qa") == "complete":
+            # Text QA reads as done only once its review is finished on the
+            # game's current text and what it leaves out is checked.
+            if self.qa_unfinished and (why := self.qa_unfinished(project_id)):
+                raise ValueError(why)
             state = lifecycle(self.workspace, project_id)
             manifest_path = state.get("runtime_manifest") or state.get(
                 "checkpoint", {}
@@ -3159,6 +3227,8 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
             "state": "failed",
             "message": "Uncertain outcome reviewed. A new remaining-work quote is required before another attempt.",
         }
+        # The quote that message asks for takes the rest too (owed).
+        withdraw(job, "Not sent: a new remaining-work quote sends it.")
         job.update(
             status="failed",
             message="Outcome reviewed. Compile and approve a new quote for remaining work.",

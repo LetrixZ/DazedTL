@@ -12,6 +12,7 @@
 // risks, and whether that evaluation runs the Live check:
 //   node scripts/land-lock.mjs evaluation <base> <tip>
 import fs from "node:fs";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { generated } from "./contracts.mjs";
@@ -102,9 +103,10 @@ export const screenChanging = (changed) =>
 
 /**
  * The changed paths that make a landing platform-sensitive, so land.mjs lands
- * it only once its branch passes CI's landingJobs (ci-wait.mjs) on Windows
- * and Linux: what installs, starts and updates DazedTL, the platform layer
- * and the file and process handling that broke on one system before, game
+ * it only with a record naming the end-to-end tests its author ran, or why
+ * none fits, since none runs on Windows before CI's full run for the next
+ * release: what installs, starts and updates DazedTL, the platform layer and
+ * the file and process handling that broke on one system before, game
  * updates, programs the app and assistants run, and the live test, test
  * scenarios and CI themselves.
  * Add a path when a change outside these breaks on one system alone.
@@ -146,7 +148,7 @@ export const platformPaths = [
 
 /**
  * The paths of `changed`, relative to the repository's top, that
- * platformPaths marks; none for a change that lands without branch CI.
+ * platformPaths marks; none for a change that needs no end-to-end test named.
  * @param {string[]} changed
  */
 export const platformSensitive = (changed) =>
@@ -155,16 +157,20 @@ export const platformSensitive = (changed) =>
 /**
  * The risks whose changes an evaluation checks before they land, as
  * DazedTL's version of the pipeline's step 4 list in the global AGENTS.md,
- * each with the paths that hold it. The first four keep the "Foundation
- * behaviors to protect" of the repository's AGENTS.md: drafts and saved work
- * (saved data), paid work and its approval, project and run ownership, and
- * credentials kept from the renderer and drafts, with the game-write gateway,
- * checkpoints and original files among saved data. Then what users see
- * (screenPaths) and the checks every landing runs, shared by every session
- * (shared infrastructure). What breaks on one system alone (platformPaths)
- * is left to branch CI on Windows and Linux, and engine parsing to its
- * tests, so neither calls for an evaluation by itself. Add a path when a bug
- * in one of these risks got past a landing that changed none of them.
+ * each with the paths that hold it: the "Foundation behaviors to protect" of
+ * the repository's AGENTS.md, whose bugs harm users silently. Drafts and
+ * saved work (saved data), with the game-write gateway, checkpoints, original
+ * files and the scripts that delete branches or an install's files; paid work
+ * and its approval; project and run ownership; and credentials kept from the
+ * renderer and drafts. Screens (screenPaths) and the checks every landing
+ * runs call for none by themselves: their bugs show on screen or fail the
+ * next run, and evaluations from 2026-11-05 to 12-02 caught no silent harm
+ * there (user, 2026-12-02). A large change, such as a new screen or flow or
+ * over about an hour of building, is marked by its author. What breaks on one
+ * system alone (platformPaths) is left to the end-to-end tests its author
+ * names and CI's run on Windows before a release, and engine parsing to its
+ * tests. Add a path when a bug in one of these risks
+ * got past a landing that changed none of them.
  * @type {{ risk: string, paths: RegExp[] }[]}
  */
 export const riskPaths = [
@@ -178,6 +184,7 @@ export const riskPaths = [
       /^backend\/dazedtl\/translation\/(backups|checkpoint_records|plan_file|saved_refusals|originals)\.py$/,
       /^backend\/dazedtl\/compatibility\/(git_blobs|original_record|original_files|game_write|checkpoint\w*)\.py$/,
       /^app\/src\/state\/(DraftSession|documentSave|documentState|useDraft|useDocumentDraft|leaveGuards)\.ts$/,
+      /^scripts\/(branches|update)\.mjs$/,
     ],
   },
   {
@@ -205,31 +212,23 @@ export const riskPaths = [
       /^backend\/dazedtl\/engine\/util\/api_keys\.py$/,
     ],
   },
-  { risk: "UI", paths: screenPaths },
-  {
-    risk: "shared infrastructure",
-    paths: [
-      /^scripts\/(land|land-lock|test|build|fix-trailers|ci-wait|release)\.mjs$/,
-    ],
-  },
 ];
 
 /**
  * Whether a branch that changes `changed` gets an evaluation before it
  * lands, the one rule the dazedtl-land skill, land.mjs and the Discord intake
  * read: each risk riskPaths holds with the files of `changed` that make it,
- * the generated API contracts left out of the UI as screenChanging leaves
- * them out, then each risk its author `marked`, such as a multi-area rework
- * or over about an hour of building, which no path shows. None means its
- * checks and its author's checked criteria land it.
+ * then each risk its author `marked`, such as a multi-area rework, a new
+ * screen or flow, or over about an hour of building, which no path shows.
+ * None means its checks and its author's checked criteria land it.
  * @param {string[]} changed
  * @param {{ marked?: string[] }} [options]
  * @returns {{ risk: string, files: string[] }[]}
  */
 export function evaluationDue(changed, { marked = [] } = {}) {
   const due = riskPaths.flatMap(({ risk, paths }) => {
-    const files = (risk === "UI" ? screenChanging(changed) : changed).filter(
-      (file) => paths.some((pattern) => pattern.test(file)),
+    const files = changed.filter((file) =>
+      paths.some((pattern) => pattern.test(file)),
     );
     return files.length ? [{ risk, files }] : [];
   });
@@ -270,6 +269,19 @@ export function gitIn(/** @type {string} */ cwd) {
       stderr: result.stderr || result.error?.message || "",
     };
   };
+}
+
+/**
+ * The Git directory that the checkout at `top` shares with its worktrees:
+ * its main checkout's `.git`, so that checkout is the folder above it.
+ * @param {Git} git runs Git at `top`
+ * @param {string} top
+ */
+export function commonDir(git, top) {
+  return path.resolve(
+    top,
+    git(["rev-parse", "--git-common-dir"]).stdout.trim(),
+  );
 }
 
 /** This process's PID namespace, so a sandboxed holder's PID is not misread. */
@@ -511,11 +523,13 @@ export function evaluationCommand(git, args) {
             ]),
           ]
         : [
-            "This branch changes no path the evaluation rule marks: unless you mark it a multi-area rework or over about an hour of building, its checks and your checked criteria land it.",
+            "This branch changes no path the evaluation rule marks: unless you mark it a multi-area rework, a new screen or flow, or over about an hour of building, its checks and your checked criteria land it.",
           ]),
-      screenChanging(changed).length
-        ? "It changes a screen or user flow, so its evaluation runs the Live check."
-        : "It changes no screen or user flow, so the Live check is not due.",
+      !screenChanging(changed).length
+        ? "It changes no screen or user flow, so the Live check is not due."
+        : due.length
+          ? "It changes a screen or user flow, so its evaluation runs the Live check."
+          : "It changes a screen or user flow, so an evaluation you mark runs the Live check.",
     ],
   };
 }

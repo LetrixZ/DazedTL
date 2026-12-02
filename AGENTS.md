@@ -11,7 +11,7 @@
   Keep at most three delegated sessions or subagents running at once, and start a follow-up without asking only when it is mandatory: a real bug a user can hit that gives wrong output or text, costs money, loses or corrupts saved data, leaks a credential, or fails a run.
   Put every other follow-up under New in the bug list for triage instead of queuing it.
   A landing's evaluator (dazedtl-land skill, Evaluate step) takes its author's place in the three-agent count while its author waits, and counts as one when its author is not delegated.
-  A session that starts others runs at the highest effort and model it hands out, since `start_session` cannot start one above its starter's.
+  `start_session` cannot start a session above its starter's effort and model, so a session using it runs at the highest it hands out.
 - Before fixing a bug, read the git history of the code involved.
   At a behavior's third fix, propose a rework only if a study shows it does more good than harm (`dazedtl-triage` skill); patch the bug meanwhile, even while a rework is held.
   End each fix commit with an `Introduced-by:` trailer naming the commit that brought the bug in and a `Found-by:` trailer, as [fix-trailers](scripts/fix-trailers.mjs) defines; land.mjs refuses a fix without them, and [review-stats](scripts/review-stats.mjs) reports which landings let bugs through.
@@ -35,7 +35,7 @@
 
 - Run `node scripts/test.mjs` for foundation or shared behavior changes, and `node scripts/build.mjs` for any code change; it runs the formatting, lint and type checks.
   [Checks](docs/development.md#checks) lists what each covers, focused test commands, and the formatter.
-- Run the [live test](docs/development.md#live-test) for platform-specific changes; [platformPaths](scripts/land-lock.mjs) marks their paths (add any it lacks), and land.mjs lands them only once CI's landingJobs pass on Windows and Linux.
+- Run the [live test](docs/development.md#live-test) for platform-specific changes, which [platformPaths](scripts/land-lock.mjs) marks (add any it lacks); only a release's [CI](docs/development.md#ci) runs it on Windows.
 - Test every new feature end to end on Linux, as a user would, before reporting it done.
 - Reproduce bugs and test features end to end from a [test scenario](docs/development.md#test-scenarios).
   When none fits, add a scenario, game variant or stand-in mode there instead of building a private kit of games, profiles, providers or drivers.

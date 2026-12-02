@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
-import {
-  githubReader,
-  landingJobs,
-  landingRun,
-  redDev,
-  waitForCI,
-} from "../scripts/ci-wait.mjs";
+import { githubReader, redDev, waitForCI } from "../scripts/ci-wait.mjs";
 
 const run = (
   id: number,
@@ -20,7 +13,7 @@ const run = (
   conclusion,
   path: ".github/workflows/ci.yml",
   head_sha: `${id}`.padStart(40, "a"),
-  head_branch: "work",
+  head_branch: "dev",
   html_url: `https://github.test/${id}`,
   created_at: new Date(at).toISOString(),
 });
@@ -45,7 +38,7 @@ test("a 304 answer reuses the cached body and sends the ETag", async () => {
   assert.deepEqual(seen, [undefined, '"v1"']);
 });
 
-test("a commit GitHub lacks reads as missing, so a release pushes it first", async () => {
+test("a commit GitHub lacks reads as missing, not as an error", async () => {
   // GitHub answers 422, not 404, for a commit it doesn't have.
   const fetchImpl = async () =>
     new Response('{"message":"No commit found for SHA: abc"}', {
@@ -56,19 +49,26 @@ test("a commit GitHub lacks reads as missing, so a release pushes it first", asy
   assert.equal(await read("repos/o/r/commits/abc"), null);
 });
 
-test("a run cancelled by a later push hands over to the newer run", async () => {
-  const old = run(1, "completed", "cancelled", 1000);
+test("a run cancelled by a later push hands over to the newer run on its branch, read from GitHub's whole list of runs", async () => {
+  const sha = "a".repeat(40);
+  const old = { ...run(1, "completed", "cancelled", 1000), head_sha: sha };
   const next = run(2, "completed", "success", 2000);
+  const elsewhere = {
+    ...run(3, "completed", "success", 3000),
+    head_branch: "other",
+  };
+  // GitHub answered lists filtered by commit, branch or event from an index
+  // that lacked runs an hour old (2026-12-02); its whole list had them.
   const read = async (route: string) =>
-    route.includes("head_sha")
-      ? { workflow_runs: [old] }
-      : route.includes("branch=work")
-        ? { workflow_runs: [next, old] }
-        : null;
+    /[?&](head_sha|branch|event)=/.test(route)
+      ? { workflow_runs: [] }
+      : { workflow_runs: [elsewhere, next, old] };
+  let now = 0;
   const result = await waitForCI({
-    sha: "a".repeat(40),
+    sha,
     read,
-    wait: async () => {},
+    wait: async () => void (now += 60_000),
+    now: () => now,
   });
   assert.equal(result.ok, true);
   assert.equal(result.run.id, 2);
@@ -90,55 +90,6 @@ test("after a rerun, that run is followed by id until its new attempt ends", asy
     wait: async () => {},
   });
   assert.equal(result.ok, true);
-});
-
-test("a landing waits for every CI job but the scenarios, which only a landing's branch leaves out", () => {
-  assert.deepEqual(landingJobs(), [
-    "Checks",
-    "Previous-release QA check",
-    "Live test",
-    "Upgrade test",
-  ]);
-  const text = fs
-    .readFileSync(
-      new URL("../.github/workflows/ci.yml", import.meta.url),
-      "utf8",
-    )
-    .replaceAll("\r\n", "\n");
-  // No other job can be left out of a run: a push to dev, a pull request,
-  // the weekly run and one started by hand build them all.
-  assert.deepEqual(text.match(/^ {4}if: .*$/gm), [
-    "    if: ${{ !startsWith(github.ref, 'refs/heads/land/') }}",
-  ]);
-  // Without its condition, the scenarios are a job a landing waits for.
-  assert.equal(
-    landingJobs(text.replace(/^ {4}if: .*\n/m, "")).at(-1),
-    "Scenarios",
-  );
-});
-
-test("a landing's short run never stands for its commit's CI", async () => {
-  const short = {
-    ...run(1, "completed", "success", 2000),
-    head_branch: "land/work",
-  };
-  const full = run(2, "completed", "failure", 1000);
-  assert.ok(landingRun(short) && !landingRun(full));
-  const wait = (runs: unknown[]) => {
-    let now = 0;
-    return waitForCI({
-      sha: "a".repeat(40),
-      read: async (route: string) =>
-        route.includes("head_sha") ? { workflow_runs: runs } : { jobs: [] },
-      wait: async () => void (now += 60_000),
-      now: () => now,
-    });
-  };
-  // The full run is read, whichever came last, and waited for while missing.
-  assert.equal((await wait([short, full])).run.id, 2);
-  const missing: any = await wait([short]);
-  assert.equal(missing.ok, false);
-  assert.match(missing.reason, /CI did not start .* only a landing's run/);
 });
 
 test("dev's CI is red while a job failed in its newest run, even one still running or cancelled by a later push, until a run passes", async () => {

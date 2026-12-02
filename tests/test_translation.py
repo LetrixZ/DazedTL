@@ -4,10 +4,11 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import time
 import unittest
-from contextlib import suppress
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -17,9 +18,15 @@ from dazedtl.api.contracts.validation import _close_contracts
 from dazedtl.compatibility.translation import TranslationEngine
 from dazedtl.projects.store import SCHEMA_VERSION
 from dazedtl.storage import WorkspaceLock, write_json
-from dazedtl.translation import jobs, organize
+from dazedtl.translation import jobs, organize, unit_results
 from dazedtl.translation import results as result_files
-from dazedtl.translation.files import digest, project_path
+from dazedtl.translation.files import (
+    MARKER_LIMIT,
+    digest,
+    project_path,
+    read_json,
+    size,
+)
 from dazedtl.translation.jobs import Jobs, Progress, RunStore, scratch
 from dazedtl.translation.project import ProjectWorkspace, scope
 from dazedtl.translation.requests import (
@@ -311,8 +318,13 @@ class TranslationTests(unittest.TestCase):
             "font": "\\fn[和風]名前はここにいる。",
             "face": "\\face[主人公]こんにちは。",
             "pum": "_pum[名前]音がする。",
+            # A stray slash before a name, a source typo MV/MZ draws nothing
+            # for, which a model leaves out as often as not.
+            "stray": "\\F[k5]\\AA[F]\\カナデさん……。",
+            "stray_first": "\\ヘレン\\C[1]の体力は高い。",
         }
         row = logical_request({"id": "scene", "sources": sources}, {"user": ""})
+        checked = partial(result_files.translated, row, codes=True)
         good = {
             # Codes may move with the translation's word order.
             "colour": "Here is \\C[2]Name\\C[0].",
@@ -323,6 +335,10 @@ class TranslationTests(unittest.TestCase):
             "font": "\\fn[和風]Name is here.",
             "face": "\\face[主人公]Hello.",
             "pum": "_pum[名前]A sound plays.",
+            # It may be left out, and a real code after it keeps its own
+            # slash.
+            "stray": "\\F[k5]\\AA[F]Kanade-san...",
+            "stray_first": "Helen's \\C[1]stamina is high.",
         }
         for identity, reply in [
             ("colour", "\\C[2]Name is here."),
@@ -334,6 +350,11 @@ class TranslationTests(unittest.TestCase):
             ("pum", "A sound plays."),
             ("pum", "_pum[名前]_pum[名前]A sound plays."),
             ("ruby", "Can you read \\r[kanji,kanji] \\r[kan,ji]?"),
+            ("stray", "\\F[k5]Kanade-san..."),
+            # A slash it adds is still an extra code.
+            ("stray", "\\F[k5]\\AA[F]\\Kanade-\\San..."),
+            ("stray", "\\F[k5]\\AA[F]Kanade-san\\."),
+            ("stray", "\\F[k5]\\AA[F]Kanade-san...\\I[5]"),
         ]:
             with (
                 self.subTest(identity=identity, reply=reply),
@@ -342,30 +363,114 @@ class TranslationTests(unittest.TestCase):
                     f"{identity} is no usable translation: its control codes",
                 ),
             ):
-                result_files.translated(row, {**good, identity: reply})
+                checked({**good, identity: reply})
         with self.assertRaisesRegex(ValueError, "formatting scope order changed"):
-            result_files.translated(
-                row, {**good, "colour": "\\C[0]Name\\C[2] is here."}
-            )
-        self.assertEqual(result_files.translated(row, good), good)
+            checked({**good, "colour": "\\C[0]Name\\C[2] is here."})
+        self.assertEqual(checked(good), good)
         self.assertEqual(
-            result_files.translated(row, {**good, "ruby": "Can you read this kanji?"})[
-                "ruby"
-            ],
+            checked({**good, "ruby": "Can you read this kanji?"})["ruby"],
             "Can you read this kanji?",
+        )
+        # Kept, as the source spells it or as Guided escapes it, the slash
+        # passes too.
+        for stray in ["\\", "\\\\"]:
+            reply = {**good, "stray": f"\\F[k5]\\AA[F]{stray}Kanade-san..."}
+            self.assertEqual(checked(reply), reply)
+        # Where the game's text reads no backslash codes, the slash is text,
+        # such as a path's, which the translation keeps.
+        with self.assertRaisesRegex(ValueError, "stray is no usable translation"):
+            result_files.translated(row, good, codes=False)
+        kept_slash = {
+            **good,
+            "stray": "\\F[k5]\\AA[F]\\Kanade-san...",
+            "stray_first": "\\Helen's \\C[1]stamina is high.",
+        }
+        self.assertEqual(
+            result_files.translated(row, kept_slash, codes=False), kept_slash
         )
         # A paid result keeps such a line in its source text, as for any
         # line that fails the content check.
-        output, failing = result_files.kept(row, {**good, "wolf": "The hero has come."})
+        output, failing = result_files.kept(
+            row, {**good, "wolf": "The hero has come."}, codes=True
+        )
         self.assertEqual(output, {**good, "wolf": sources["wolf"]})
         self.assertEqual(list(failing), ["wolf"])
 
+    def test_a_stray_backslash_is_written_as_the_game_draws_it(self):
+        # Guided restored a stray slash before a name doubled, \Kanade, which
+        # MV/MZ draw as a backslash where the Japanese drew none. Each slash
+        # pair the source drew stays, its codes stay byte for byte, and a
+        # value Guided cached in the doubled form is written so too.
+        from util.runtime_text import (
+            protect_script_codes,
+            restore_script_codes,
+            written_orphan_backslashes,
+        )
+
+        for source, reply, written in [
+            # The Alvatia line: the slash after the face codes draws nothing.
+            (
+                "\\F[k5]\\AA[F]\\カナデさん……。",
+                "{0}{1}{2}Kanade-san...",
+                "\\F[k5]\\AA[F]Kanade-san...",
+            ),
+            # A deliberate drawn backslash and a real code after a stray slash.
+            ("\\\\ヘレン\\C[1]だ。", "{0}Helen {1}it is.", "\\\\Helen \\C[1]it is."),
+            ("\\ヘレン\\C[1]だ。", "{0}Helen {1}it is.", "Helen \\C[1]it is."),
+            # An odd run of three draws one backslash.
+            ("\\\\\\ヘレン", "{0}Helen", "\\\\Helen"),
+            # A code without an argument before it keeps the name apart,
+            # where \\fbKanade would read one code.
+            ("\\fb\\カナデ", "{0}{1}Kanade", "\\fb Kanade"),
+        ]:
+            with self.subTest(source=source):
+                _protected, replacements = protect_script_codes(source)
+                placeholders = list(replacements)
+                self.assertEqual(
+                    restore_script_codes(
+                        reply.format(*placeholders), replacements, as_written=True
+                    ),
+                    written,
+                )
+        # A Guided value cached before the fix, and any spelling the code
+        # check accepts, is written as the game draws it; a line kept in its
+        # source is left as it is.
+        source = "\\F[k5]\\AA[F]\\カナデさん……。"
+        for cached in [
+            "\\F[k5]\\AA[F]\\\\Kanade-san...",
+            "\\F[k5]\\AA[F]\\Kanade-san...",
+            "\\F[k5]\\AA[F]Kanade-san...",
+        ]:
+            self.assertEqual(
+                written_orphan_backslashes(source, cached),
+                "\\F[k5]\\AA[F]Kanade-san...",
+            )
+        self.assertEqual(written_orphan_backslashes(source, source), source)
+        # A cached line with a stray slash and a drawn backslash, the first
+        # escaped the same as the second, is written by their order.
+        self.assertEqual(
+            written_orphan_backslashes(
+                "\\ヘレンと\\\\マーク", "\\\\Helen and \\\\mark"
+            ),
+            "Helen and \\\\mark",
+        )
+        # A deliberate drawn backslash stays, also one a written line holds
+        # after its name, and two names each lose their slash alike.
+        for source, cached, written in [
+            ("\\\\ヘレン", "\\\\Helen", "\\\\Helen"),
+            ("\\ヘレン\\\\", "Helen\\\\", "Helen\\\\"),
+            (" \\カナデ\\カナデ", " \\Kanade\\Kanade", " KanadeKanade"),
+        ]:
+            self.assertEqual(written_orphan_backslashes(source, cached), written)
+
     def test_results_export_lines_as_guided_cleans_every_reply_line(self):
         # Assistant-led exported curly apostrophes, 「」, 。 and stray っ that
-        # Guided's reply cleanup writes as ', ", . and nothing, and a slash
-        # before a name, which MV/MZ read as an unknown code once translated,
-        # where Guided writes it escaped. The game is MV/MZ, whose text reads
-        # backslash codes, so its export is pinned byte for byte.
+        # Guided's reply cleanup writes as ', ", . and nothing, and a stray
+        # slash before a name, which MV/MZ read as an unknown code once
+        # translated. It was then written doubled, which MV/MZ draw as a
+        # backslash the source never drew, so it is left out, as the source's
+        # slash draws nothing. The game is MV/MZ, whose text reads backslash
+        # codes, so its export is pinned byte for byte.
         (self.game / "data").mkdir()
         (self.game / "data/System.json").write_text("{}", "utf-8")
         (self.game / "js").mkdir()
@@ -411,7 +516,7 @@ class TranslationTests(unittest.TestCase):
             "quote": '"Wait!" she said.',
             "stop": "Let's rest here.",
             "sokuon": "Ah, look at 【P0】.",
-            "slash": "\\\\Helen has come.",
+            "slash": "Helen has come.",
             "lock": "Ask Kurone_ロック",
         }
 
@@ -564,6 +669,15 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(
             {name: row["state"] for name, row in current["states"].items()},
             {"partly": "accepted", "later": "accepted", "whole": "failed"},
+        )
+        # The run said only "Review unresolved requests", which read as a
+        # provider failure, and Assistant-led's prompt then quoted the rest
+        # Live at about twice the Batch price.
+        self.assertEqual(current["status"], "failed")
+        self.assertEqual(
+            current["message"],
+            "1 request failed validation, so its lines were not saved; 2 others "
+            "are saved. Estimate its lines again in the same mode.",
         )
         results = Results(self.game)
         self.assertEqual(
@@ -770,7 +884,9 @@ class TranslationTests(unittest.TestCase):
         )
         self.assertEqual(
             result_files.translated(
-                row, {"u1": "Mika came with Rio and Mika.", "u2": "\\N[3] stayed."}
+                row,
+                {"u1": "Mika came with Rio and Mika.", "u2": "\\N[3] stayed."},
+                codes=True,
             )["u1"],
             "\\N[1] came with \\N[2] and \\N[1].",
         )
@@ -1239,20 +1355,41 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(
             self.store.record(job["id"])["message"], "Build clean game ZIP completed."
         )
+
         # One error from a late save must not end the late saves, or every
-        # message that comes too soon is dropped again from then on.
-        late = Progress(self.store, job, seconds=0.05)
-        self.addCleanup(late.close)
-        late("36/163 · a.dll")
-        with patch.object(self.store, "save", side_effect=RuntimeError("odd")):
-            # On a slow machine this call may be the one that saves, and fails.
-            with suppress(RuntimeError):
+        # message that comes too soon is dropped again from then on. The
+        # clock moves only when told, so the second message comes too soon
+        # however slow the machine: on a real clock a slow one made that
+        # call the one that saved, and failed, which is not a late save.
+        class Clock:
+            now = time.monotonic()
+
+            def monotonic(self):
+                return self.now
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        clock = Clock()
+        tried = threading.Event()
+
+        def odd(job):
+            tried.set()
+            raise RuntimeError("odd")
+
+        with patch.object(jobs, "time", clock):
+            late = Progress(self.store, job, seconds=0.05)
+            self.addCleanup(late.close)
+            late("36/163 · a.dll")
+            with patch.object(self.store, "save", side_effect=odd):
                 late("37/163 · data.rbpack")
-            time.sleep(0.12)
-        deadline = time.monotonic() + 2
-        while message() != "37/163 · data.rbpack" and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(message(), "37/163 · data.rbpack")
+                clock.now += 0.05
+                self.assertTrue(tried.wait(2))
+            clock.now += 0.05
+            deadline = time.monotonic() + 2
+            while message() != "37/163 · data.rbpack" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(message(), "37/163 · data.rbpack")
 
     def look(self, manager, step="final", gives_way=True):
         """A launch check's look at work for the project, its worker stood
@@ -1674,9 +1811,7 @@ class TranslationTests(unittest.TestCase):
                 self.assertEqual(self.store.load(job["id"])[0]["status"], status)
                 if status == "uncertain":
                     with self.assertRaises(ValueError):
-                        self.store.overlapping(
-                            "project", {plan["requests"][0]["fingerprint"]}
-                        )
+                        self.store.overlapping("project", plan["requests"][:1])
 
     def test_a_refused_thinking_effort_ends_the_run_with_one_message(self):
         # The user chose the effort, so a provider that refuses it stops the
@@ -1731,10 +1866,344 @@ class TranslationTests(unittest.TestCase):
                     (current["status"], current["message"]), ("failed", message)
                 )
                 self.assertEqual(provider.calls, 1)
+                # Resume would be refused alike, so the run holds back nothing
+                # the estimate the message asks for must leave out (owed).
                 self.assertEqual(
-                    {row["message"] for row in current["states"].values()} - {""},
+                    {row["message"] for row in current["states"].values()},
                     {message},
                 )
+                self.store.overlapping("project", rows)
+
+    def test_lines_a_run_still_owes_are_not_quoted_again(self):
+        # A failed Batch held its later chunk back for Resume, and the quote
+        # of what failed, which the prompt asks for, took that chunk's lines
+        # too, so Resuming the run paid for them twice.
+        rule = {"tokens": ["⟦P0⟧"], "max_lines": 1}
+
+        def asking(identity, unit):
+            return logical_request(
+                {
+                    "id": identity,
+                    "sources": {unit: "いいえ。⟦P0⟧"},
+                    "constraints": {unit: rule},
+                },
+                {"speakers": {unit: "Lili"}},
+            )
+
+        class Failing(BatchProvider):
+            # Its answers fail validation.
+            def collect(self, _identity, mapping):
+                return {key: {"text": "No."} for key in mapping.values()}, [], {}
+
+        removed = ValueError("Provider rejected the request")
+        removed.status_code = 404
+
+        def held(mode="batch", approve=True):
+            """A run whose first request failed and whose later one waits."""
+            job, plan = self.run_record(mode, [request("first"), asking("later", "b")])
+            plan["batch_limits"] = [1, 100000]
+            write_json(self.store.folder(job["id"]) / "plan.json", plan)
+            job["plan_sha256"] = digest(plan)
+            self.store.save(job)
+            if not approve:
+                return job
+            self.store.authorize(job)
+            provider = Failing() if mode == "batch" else LiveProvider(removed)
+            provider.ended = True
+            Runner(self.store, job["id"], provider, lambda: None).step()
+            current = self.store.load(job["id"])[0]
+            self.assertEqual(current["status"], "failed")
+            if mode == "batch":
+                self.assertIn("Resume sends them", current["message"])
+            return current
+
+        again = [asking("again", "b")]
+        job = held()
+        # What failed is quoted again; what the run holds back is not.
+        self.store.overlapping("project", [request("first")])
+        with self.assertRaisesRegex(ValueError, job["id"] + ".*Resume that run.*first"):
+            self.store.overlapping("project", again)
+        # Canceled, or set aside once the translations changed, it sends
+        # nothing more; an estimate nobody approved sends nothing.
+        write_json(self.store.folder(job["id"]) / "cancel.json", {"requested": True})
+        Runner(self.store, job["id"], Failing(), lambda: None).step()
+        self.store.overlapping("project", again)
+        job = held()
+        self.store.retire("project")
+        self.store.overlapping("project", again)
+        self.assertFalse(self.store.view(self.store.record(job["id"]))["held_back"])
+        held(approve=False)
+        self.store.overlapping("project", again)
+        # A Live run whose provider refuses every request has nothing at the
+        # provider, so canceling gives up what it holds back.
+        job = held("live")
+        self.assertTrue(self.store.view(job)["held_back"])
+        with self.assertRaisesRegex(ValueError, "cancel its unsent requests"):
+            self.store.overlapping("project", again)
+        self.store.give_up(job)
+        self.store.overlapping("project", again)
+        provider = LiveProvider()
+        Runner(self.store, job["id"], provider, lambda: None).step()
+        self.assertEqual(provider.calls, 0)
+
+        # Saved before then, a run quoted the held-back lines and is at the
+        # provider; resuming it collects them, and only the held-back run
+        # waits for it.
+        older = held()
+        later, _plan = self.run_record("batch", again)
+        Runner(self.store, later["id"], BatchProvider(), lambda: None).step()
+        later = self.store.load(later["id"])[0]
+        later["status"] = "interrupted"
+        self.store.save(later)
+        manager = Jobs(self.store.workspace, True)
+        self.addCleanup(manager.close)
+        with self.assertRaisesRegex(ValueError, "still in flight"):
+            manager.start(older["id"], "project")
+        self.enterContext(patch.object(tempfile, "tempdir", str(self.root)))
+        with patch("subprocess.Popen") as launch:
+            manager.start(later["id"], "project")
+        launch.assert_called_once()
+
+    def test_an_askers_lines_are_owed_while_its_sender_is_out(self):
+        # A request asking the payload of one at the provider waits unsent,
+        # so an organize that dropped the sender's line but kept the asker's
+        # quoted it again.
+        rule = {"tokens": ["⟦P0⟧"], "max_lines": 1}
+
+        def asking(identity, unit):
+            return logical_request(
+                {
+                    "id": identity,
+                    "sources": {unit: "はい。⟦P0⟧"},
+                    "constraints": {unit: rule},
+                },
+                {"speakers": {unit: "Lili"}},
+            )
+
+        # Its sender at the provider, or of unknown outcome until its Batch
+        # is attached and collected, which answers the asker too.
+        for unit, provider, sender in (
+            ("again", BatchProvider(), "queued"),
+            ("unknown", BatchProvider(TimeoutError()), "uncertain"),
+        ):
+            rows = [request("scene"), asking("copy", unit)]
+            for row in rows:
+                row["params"] = {"model": "fixture", "messages": []}
+            job = self.store.create(
+                "project",
+                {
+                    "version": 1,
+                    "kind": "translation",
+                    "source": str(self.game),
+                    "complete": True,
+                    "requests": rows,
+                    "configuration": {"mode": "batch", "model": "fixture"},
+                    "batch_limits": [50, 100000],
+                    "shared_payloads": SHARED_PAYLOADS,
+                    "askers": {"copy": "scene"},
+                },
+                {"cost": 1},
+            )
+            self.store.authorize(job)
+            Runner(self.store, job["id"], provider, lambda: None).step()
+            current = self.store.load(job["id"])[0]
+            self.assertEqual(
+                {key: row["state"] for key, row in current["states"].items()},
+                {"scene": sender, "copy": "pending"},
+            )
+            with self.assertRaisesRegex(ValueError, "still in flight"):
+                self.store.overlapping("project", [asking("other", unit)])
+
+    def test_a_resume_sends_no_request_whose_lines_another_run_translated(self):
+        # A run saved before the in-flight rule saw lines could be quoted
+        # while another run's Batch held them; once that Batch was collected,
+        # owed let its Resume through, and nothing else kept it from paying
+        # for them again.
+        def resume(job, plan, provider=None):
+            provider = provider or (
+                BatchProvider()
+                if plan["configuration"]["mode"] == "batch"
+                else LiveProvider()
+            )
+            provider.ended = True
+            # Resume asks owed of what it may still send (Jobs.start), which
+            # a finished run passes.
+            states = self.store.record(job["id"])["states"]
+            self.store.overlapping(
+                "project",
+                [
+                    row
+                    for row in plan["requests"]
+                    if states[row["id"]]["state"] == "pending"
+                ],
+                exclude=job["id"],
+            )
+            for _pass in range(2):
+                Runner(self.store, job["id"], provider, lambda: None).step()
+            current = self.store.record(job["id"])
+            self.assertEqual(
+                (
+                    current["status"],
+                    {row["state"] for row in current["states"].values()},
+                ),
+                ("complete", {"accepted"}),
+            )
+            return provider.calls
+
+        for mode in ("live", "batch"):
+            with self.subTest(mode=mode):
+                self.game = self.root / mode
+                self.game.mkdir()
+                register(self.root / "profile", "project", self.game)
+                first, plan = self.run_record("batch", [request()])
+                out = BatchProvider()
+                Runner(self.store, first["id"], out, lambda: None).step()
+                # Its speaker gives it another fingerprint; its line is the same.
+                again = request(speaker="Theo")
+                second = self.run_record(mode, [again])
+                with self.assertRaisesRegex(ValueError, "still in flight"):
+                    self.store.overlapping(
+                        "project", second[1]["requests"], exclude=second[0]["id"]
+                    )
+                self.assertEqual(resume(first, plan, out), 1)
+                self.assertEqual(resume(*second), 0)
+                # Its line reads as translated, as any accepted request's does,
+                # and as the request that translated it sent it (cold).
+                self.assertEqual(
+                    Results(self.game).get(again)["translations"],
+                    {"line": "Yes. ⟦P0⟧"},
+                )
+                self.assertEqual(
+                    unit_results._origins(
+                        Results(self.game), {"line": again["fingerprint"]}
+                    ),
+                    {"line": request()["fingerprint"]},
+                )
+                # A line translated before the quote was quoted on purpose,
+                # even once copying the game gave its receipts a new time.
+                later = time.time_ns() + 10**12
+                for path in project_path(
+                    self.game, result_files.ACCEPTED, exists=False
+                ).iterdir():
+                    os.utime(path, ns=(later, later))
+                self.assertEqual(
+                    resume(*self.run_record(mode, [request(speaker="Kai")])), 1
+                )
+                # A line whose source changed since is still sent.
+                changed = logical_request(
+                    {
+                        "id": "scene",
+                        "sources": {"line": "いいえ。⟦P0⟧"},
+                        "constraints": request()["constraints"],
+                    },
+                    request()["context"],
+                )
+                self.assertEqual(resume(*self.run_record(mode, [changed])), 1)
+
+    def test_an_unsent_chunk_leaves_requests_another_run_translated(self):
+        # A Batch packs its chunks on its first pass, so a Resume of one that
+        # stopped before sending them sent each request they hold.
+        def holding(unit, speaker="Lili"):
+            return logical_request(
+                {
+                    "id": unit,
+                    "sources": {unit: "はい。⟦P0⟧"},
+                    "constraints": {unit: {"tokens": ["⟦P0⟧"], "max_lines": 1}},
+                },
+                {"speakers": {unit: speaker}},
+            )
+
+        class Keyed(BatchProvider):
+            def collect(self, _identity, mapping):
+                return (
+                    {
+                        key: {"text": json.dumps({key: "Yes. ⟦P0⟧"})}
+                        for key in mapping.values()
+                    },
+                    [],
+                    {"input_tokens": 10},
+                )
+
+        class Closed(Keyed):
+            def check_submit(self):
+                raise ValueError("The connection is closed.")
+
+        first, _ = self.run_record("batch", [holding("a")])
+        out = Keyed()
+        Runner(self.store, first["id"], out, lambda: None).step()
+        second, _ = self.run_record("batch", [holding("a", "Theo"), holding("b")])
+        with self.assertRaisesRegex(ValueError, "closed"):
+            Runner(self.store, second["id"], Closed(), lambda: None).step()
+        self.assertEqual(
+            [
+                item["request"]
+                for item in self.store.record(second["id"])["batches"][0]["items"]
+            ],
+            ["a", "b"],
+        )
+        out.ended = True
+        for job, provider in ((first, out), (second, Keyed())):
+            provider.ended = True
+            for _pass in range(2):
+                Runner(self.store, job["id"], provider, lambda: None).step()
+        current = self.store.record(second["id"])
+        self.assertEqual(
+            [item["request"] for item in current["batches"][0]["items"]], ["b"]
+        )
+        self.assertEqual(
+            (current["status"], {row["state"] for row in current["states"].values()}),
+            ("complete", {"accepted"}),
+        )
+
+    def test_a_run_whose_game_changed_sends_nothing_and_holds_back_nothing(self):
+        # Approval leaves comparing the compiled requests to the worker, so a
+        # run whose game changed since its estimate sends nothing. Its
+        # message asks for a new estimate, which the lines it held back for
+        # Resume refused (owed), and one Resume gave them up only after
+        # another.
+        def stale():
+            raise ValueError("Project scope changed.")
+
+        for mode in ("live", "batch"):
+            with self.subTest(mode=mode):
+                job, plan = self.run_record(mode, [request(mode), request(mode + "2")])
+                plan["batch_limits"] = [1, 100000]
+                write_json(self.store.folder(job["id"]) / "plan.json", plan)
+                job["plan_sha256"] = digest(plan)
+                self.store.save(job)
+                self.store.authorize(job)
+                provider = LiveProvider() if mode == "live" else BatchProvider()
+                Runner(self.store, job["id"], provider, stale).step()
+                current = self.store.load(job["id"])[0]
+                self.assertEqual(
+                    (current["status"], current["message"]),
+                    ("failed", "Project scope changed."),
+                )
+                self.assertEqual(
+                    {row["state"] for row in current["states"].values()}, {"failed"}
+                )
+                self.store.overlapping("project", plan["requests"])
+                # Nor does Resume send them once the game is back.
+                Runner(self.store, job["id"], provider, lambda: None).step()
+                self.assertEqual(provider.calls, 0)
+
+        # Changed once the run has sent, it keeps the rest for a Resume once
+        # the game matches again, such as after a Git merge is finished.
+        job, _plan = self.run_record("live", [request("one"), request("two")])
+        checks = iter([None])
+
+        def midway():
+            if next(checks, "changed") == "changed":
+                raise ValueError("Finish the Git merge to continue.")
+
+        provider = LiveProvider()
+        Runner(self.store, job["id"], provider, midway).step()
+        current = self.store.load(job["id"])[0]
+        self.assertEqual(current["states"]["two"]["state"], "pending")
+        Runner(self.store, job["id"], provider, lambda: None).step()
+        self.assertEqual(
+            (provider.calls, self.store.load(job["id"])[0]["status"]), (2, "complete")
+        )
 
     def test_refusal_clarification_is_bounded_and_retains_both_paid_attempts(self):
         # A refusal in valid JSON used to pass output validation, and so did a
@@ -1979,15 +2448,6 @@ class TranslationTests(unittest.TestCase):
             "batch", [request("one"), request("two"), request("three")]
         )
         provider = BatchProvider()
-
-        # Approval leaves comparing the compiled requests to the worker, so a
-        # plan whose guidance changed since its estimate must send nothing.
-        def stale():
-            raise ValueError("Shared guidance changed.")
-
-        with self.assertRaisesRegex(ValueError, "guidance changed"):
-            Runner(self.store, job["id"], provider, stale).step()
-        self.assertEqual(provider.calls, 0)
         Runner(self.store, job["id"], provider, lambda: None).step()
         self.assertEqual(self.store.load(job["id"])[0]["status"], "waiting")
         Runner(self.store, job["id"], provider, lambda: None).step()
@@ -2196,6 +2656,72 @@ class TranslationTests(unittest.TestCase):
         Runner(self.store, job["id"], provider, lambda: None).step()
         self.assertEqual(provider.calls, 2)
         self.assertEqual(self.store.load(job["id"])[0]["status"], "uncertain")
+
+    def test_a_game_changed_after_approval_clarifies_nothing_but_saves_the_batch(
+        self,
+    ):
+        # The user's game changed after a Batch was sent: collecting it
+        # raised at the clarification of a refused row, so the paid rows
+        # stayed queued and organize was refused as work in flight.
+        from contextlib import contextmanager
+
+        from dazedtl.translation.refusals import POLICY
+
+        refusal = {"text": "I cannot translate explicit sexual content."}
+        valid = {"text": '{"line":"Yes. ⟦P0⟧"}'}
+
+        class Provider(BatchProvider):
+            def collect(self, _identity, mapping):
+                return (
+                    {
+                        key: refusal if key == "refused" else valid
+                        for key in mapping.values()
+                    },
+                    [],
+                    {"input_tokens": 8},
+                )
+
+        def stale():
+            raise ValueError("Source or guidance changed.")
+
+        full = [False]
+
+        @contextmanager
+        def room(*_args, **_kwargs):
+            yield not full[0]
+
+        # Before its clarification starts, and with one waiting for room.
+        for waiting in (False, True):
+            job, plan = self.run_record(
+                "batch", [request("good", str(waiting)), request("refused")]
+            )
+            plan["configuration"]["refusalRetry"] = POLICY
+            write_json(self.store.folder(job["id"]) / "plan.json", plan)
+            job["plan_sha256"] = digest(plan)
+            self.store.save(job)
+            provider = Provider()
+            Runner(self.store, job["id"], provider, lambda: None).step()
+            provider.ended = True
+            full[0] = waiting
+            with patch(
+                "dazedtl.compatibility.batch_window.reserve_run_clarification", room
+            ):
+                if waiting:
+                    Runner(self.store, job["id"], provider, lambda: None).step()
+                    self.assertEqual(
+                        self.store.load(job["id"])[0]["states"]["refused"]["state"],
+                        "queued",
+                    )
+                # Changed while the window is still full, it waits for no room.
+                Runner(self.store, job["id"], provider, stale).step()
+            current = self.store.load(job["id"])[0]
+            self.assertEqual(provider.calls, 1)
+            self.assertEqual(current["status"], "failed")
+            self.assertEqual(
+                {key: row["state"] for key, row in current["states"].items()},
+                {"good": "accepted", "refused": "failed"},
+            )
+            self.assertTrue(Results(self.game).get(plan["requests"][0]))
 
     def test_cancel_during_batch_clarification_cancels_it_and_keeps_its_results(
         self,
@@ -2502,17 +3028,6 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(loaded["source"], str(moved))
         self.assertTrue(self.store.authorized(job))
 
-    def test_stale_sources_stop_before_any_provider_call(self):
-        job, _plan = self.run_record()
-        provider = LiveProvider()
-
-        def stale():
-            raise ValueError("Sources changed")
-
-        with self.assertRaisesRegex(ValueError, "Sources changed"):
-            Runner(self.store, job["id"], provider, stale).step()
-        self.assertEqual(provider.calls, 0)
-
     def test_older_operation_indexes_gain_action_identity_without_rewriting_the_frozen_plan(
         self,
     ):
@@ -2625,6 +3140,55 @@ class TranslationTests(unittest.TestCase):
             plan_input(plan)
         plan["batches"][0]["speakers"] = {"line": None}
         self.assertEqual(plan_input(plan), plan)
+
+    def test_a_json_file_is_read_at_any_size_and_a_refusal_names_it_and_why(self):
+        # A game larger than any seen saved a census past the 128 MB every
+        # JSON read stopped at, and its Assistant-led page showed only "Choose
+        # a regular JSON file within the supported size limit.", which named
+        # neither the file nor which of its causes it was.
+        census = self.root / "census.json"
+        write_json(census, {"id": "census"})
+        stat = Path.stat
+
+        class Sized:
+            def __init__(self, info):
+                self.info, self.st_size = info, 4_000_000_000
+
+            def __getattr__(self, name):
+                return getattr(self.info, name)
+
+        def huge(path, **how):
+            info = stat(path, **how)
+            return Sized(info) if path == census else info
+
+        with patch.object(Path, "stat", huge):
+            self.assertEqual(read_json(census), {"id": "census"})
+            with self.assertRaises(ValueError) as refused:
+                read_json(census, limit=MARKER_LIMIT)
+        self.assertIn(str(census), str(refused.exception))
+        self.assertIn(size(4_000_000_000), str(refused.exception))
+        self.assertIn(size(MARKER_LIMIT), str(refused.exception))
+        missing, folder, link = (
+            self.root / "one.json",
+            self.root / "two.json",
+            self.root / "three.json",
+        )
+        folder.mkdir()
+        causes = {missing: "missing", folder: "folder"}
+        try:
+            link.symlink_to(census)
+            causes[link] = "symbolic link"
+        except OSError:  # Windows without the symbolic link privilege
+            pass
+        for path, cause in causes.items():
+            with self.subTest(cause), self.assertRaises(ValueError) as refused:
+                read_json(path)
+            self.assertIn(str(path), str(refused.exception))
+            self.assertIn(cause, str(refused.exception))
+            self.assertEqual(
+                [other for other in causes.values() if other in str(refused.exception)],
+                [cause],
+            )
 
     def test_line_classification_requires_explicit_speakers_but_unknown_is_valid(self):
         batch = {
@@ -3037,9 +3601,9 @@ class TranslationTests(unittest.TestCase):
             )
         )
         with self.assertRaisesRegex(ValueError, "speaker name"):
-            translated(request, echoed)
+            translated(request, echoed, codes=True)
         with self.assertRaisesRegex(ValueError, "speaker name"):
-            kept(request, echoed)
+            kept(request, echoed, codes=True)
 
         # A one-line shift where punctuation/question-mark alignment matches
         # neighbor lines instead of the line itself is rejected in both
@@ -3073,7 +3637,7 @@ class TranslationTests(unittest.TestCase):
             "s7": "I'll be back before evening.",
         }
         with self.assertRaisesRegex(ValueError, "shifted by one line"):
-            translated(shift_request, shifted)
+            translated(shift_request, shifted, codes=True)
         guided_ok, _invalid, guided_reasons = validate_translation_content(
             list(shift_request["sources"].values()),
             list(shifted.values()),
@@ -3093,7 +3657,7 @@ class TranslationTests(unittest.TestCase):
             "s6": "I'll be back before evening.",
             "s7": "Should I bring back a souvenir?",
         }
-        self.assertEqual(translated(shift_request, aligned), aligned)
+        self.assertEqual(translated(shift_request, aligned, codes=True), aligned)
 
 
 class ClarifyOnceTests(unittest.TestCase):

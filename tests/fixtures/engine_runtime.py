@@ -5078,7 +5078,7 @@ try:
             codes,
         )
         assert validate_control_codes([source], [translated], {0: codes})[0], translated
-        assert validate_unmasked_control_codes(source, translated)[0]
+        assert validate_unmasked_control_codes(source, translated, True)[0]
         # The plugin reads /^\[(.+?)\]/: the game stops on an empty span.
         assert not validate_control_codes(
             [source], [r"「\EC[]」\C[2]mind\C[0]"], {0: codes}
@@ -5089,7 +5089,7 @@ try:
         for row in wrapped.split("\n"):
             assert row.count("[") == row.count("]"), wrapped
         assert validate_unmasked_control_codes(
-            source, translated.replace(english, wrapped)
+            source, translated.replace(english, wrapped), True
         )[0]
         # Other scripts and private-use icon glyphs are not Japanese.
         assert not holds_source("안녕  ꞌ")

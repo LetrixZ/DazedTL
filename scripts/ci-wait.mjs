@@ -3,9 +3,8 @@
 // one status check every 30 s, and a sleep until the reset when few calls
 // are left. Usage: node scripts/ci-wait.mjs <sha> [--branch <b>] [--repo <o/r>]
 // Exits 0 when the run succeeds and 1 when it fails, is cancelled for good
-// or never appears. A landing's own run leaves jobs out (landingJobs), so it
-// never counts as its commit's CI here or for a release.
-import fs from "node:fs";
+// or never appears. The Discord intake reads dev's CI through this module
+// too (src/ci.js there), so the names it imports stay.
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -13,43 +12,6 @@ import { pathToFileURL } from "node:url";
 
 export const defaultRepository = "dazedanon/DazedTL";
 export const workflow = ".github/workflows/ci.yml";
-/**
- * The branch land.mjs pushes to GitHub for a landing's CI run, deleted once
- * the run's outcome is known; the Discord intake deletes it for a hand-off
- * it gives up while CI runs.
- * @param {string} branch the landing's branch
- */
-export const ciBranch = (branch) => `land/${branch}`;
-
-/** Whether a run is a landing's, which leaves out what landingJobs does. */
-export const landingRun = (/** @type {any} */ run) =>
-  Boolean(run.head_branch?.startsWith(ciBranch("")));
-
-/**
- * The names of the CI jobs a landing waits for: each job of CI's workflow
- * but those whose `if` leaves them out on a landing's branch (ciBranch),
- * which run on dev once it lands. A run of such a branch is therefore all
- * that a landing waits for, and no job of it is built twice for one commit.
- * @param {string} [text] the workflow file
- */
-export function landingJobs(
-  text = fs.readFileSync(
-    path.join(import.meta.dirname, "..", workflow),
-    "utf8",
-  ),
-) {
-  const [, jobs = ""] = text.replaceAll("\r\n", "\n").split("\njobs:\n");
-  return jobs
-    .split(/^ {2}(?=[\w-]+:$)/m)
-    .filter(
-      (job) =>
-        /^ {4}name: /m.test(job) &&
-        !/^ {4}if: (.*)$/m
-          .exec(job)?.[1]
-          .includes(`!startsWith(github.ref, 'refs/heads/${ciBranch("")}')`),
-    )
-    .map((job) => /^ {4}name: (.*?)(?: \(?\$\{\{.*)?$/m.exec(job)?.[1] ?? "");
-}
 const lowCalls = 50;
 
 /**
@@ -140,10 +102,9 @@ export const failedRun = (run) =>
 
 /**
  * Whether GitHub could not start a run at all, as for a broken workflow
- * file. Such a run is never rerun; its commit gets one fresh run instead
- * (startAgain), and a second that does not start stands as red.
+ * file. Such a run has no jobs to rerun, so it stands as red.
  */
-export const unstarted = (run) => run?.conclusion === "startup_failure";
+const unstarted = (run) => run?.conclusion === "startup_failure";
 
 /**
  * Whether a run failed on its first attempt. It gets one rerun of its failed
@@ -152,14 +113,6 @@ export const unstarted = (run) => run?.conclusion === "startup_failure";
  */
 export const firstFailure = (run) =>
   failedRun(run) && !unstarted(run) && (run.run_attempt ?? 1) === 1;
-
-/**
- * Whether a commit whose runs, newest first, end with one that did not
- * start gets a fresh run: only after the first such run.
- * @param {any[]} runs
- */
-export const startAgain = (runs) =>
-  unstarted(runs[0]) && runs.filter(unstarted).length === 1;
 
 /** The names of a run's jobs whose conclusion `which` picks. */
 async function jobsWith(read, repository, run, which) {
@@ -194,10 +147,8 @@ export const skippedJobs = (read, repository, run) =>
  * @returns {Promise<{ run: any, jobs: string[] } | null>}
  */
 export async function redDev(read, repository) {
-  const found = await read(
-    `repos/${repository}/actions/workflows/${path.basename(workflow)}/runs?branch=dev&per_page=10`,
-  );
-  for (const [index, run] of ciRuns(found).entries()) {
+  const runs = await listRuns(read, repository, { branch: "dev" });
+  for (const [index, run] of runs.slice(0, 10).entries()) {
     if (run.conclusion === "success") return null;
     const jobs = await jobsWith(read, repository, run, (conclusion) =>
       ["failure", "timed_out"].includes(conclusion),
@@ -224,30 +175,50 @@ export const plainJob = (name) =>
       ` on ${{ windows: "Windows", ubuntu: "Linux", macos: "macOS" }[system.toLowerCase()]}`,
   );
 
-/** A list of GitHub's runs as the CI workflow's alone, newest first. */
-export const ciRuns = (/** @type {any} */ found) =>
-  (found?.workflow_runs || [])
-    .filter((/** @type {any} */ item) => item.path === workflow)
+/**
+ * The CI workflow's newest runs that match `filters`, newest first: those of
+ * `sha`, on `branch` and started by `event` (such as "workflow_dispatch", a
+ * run started by hand), each when given. It reads the workflow's list of its
+ * newest runs whole and picks them here: GitHub answers a list filtered by
+ * commit, branch or event from an index that still lacked runs ten minutes
+ * and an hour old on 2026-12-02, while the whole list held them at once.
+ * @param {(route: string) => Promise<any>} read
+ * @param {string} repository
+ * @param {{ sha?: string, branch?: string, event?: string }} [filters]
+ * @returns {Promise<any[]>}
+ */
+export async function listRuns(read, repository, { sha, branch, event } = {}) {
+  const found = await read(
+    `repos/${repository}/actions/workflows/${path.basename(workflow)}/runs?per_page=100`,
+  );
+  return (found?.workflow_runs || [])
+    .filter(
+      (/** @type {any} */ run) =>
+        run.path === workflow &&
+        (!sha || run.head_sha === sha) &&
+        (!branch || run.head_branch === branch) &&
+        (!event || run.event === event),
+    )
     .sort(
       (/** @type {any} */ a, /** @type {any} */ b) =>
         Date.parse(b.created_at) - Date.parse(a.created_at),
     );
+}
 
 /**
  * Waits for a CI run with `wait`, and when its first attempt failed, reruns
  * its failed jobs once (firstFailure) and waits for that attempt. `wait`
  * takes the run and attempt to follow, null at first. Resolves the last
  * attempt's result, as waitForCI gives it.
- * @param {{ wait: (rerun: { id: number, attempt: number } | null) => Promise<any>, write: (route: string) => Promise<unknown>, repository: string, log?: (line: string) => void, start?: { id: number, attempt: number } | null }} options
+ * @param {{ wait: (rerun: { id: number, attempt: number } | null) => Promise<any>, write: (route: string) => Promise<unknown>, repository: string, log?: (line: string) => void }} options
  */
 export async function withOneRerun({
   wait,
   write,
   repository,
   log = () => {},
-  start = null,
 }) {
-  const result = await wait(start);
+  const result = await wait(null);
   if (!firstFailure(result.run)) return result;
   return wait(
     await rerunFailed({
@@ -265,7 +236,7 @@ export async function withOneRerun({
  * firstFailure allows once. Resolves the run and attempt to follow next.
  * @param {{ run: any, failed?: string[], write: (route: string) => Promise<unknown>, repository: string, log?: (line: string) => void }} options
  */
-export async function rerunFailed({
+async function rerunFailed({
   run,
   failed = [],
   write,
@@ -282,16 +253,19 @@ export async function rerunFailed({
 }
 
 /**
- * Waits for the CI run of `sha`, a landing's left out, following a newer run
- * on the same branch when a later push supersedes it. Resolves
- * `{ ok, run, failed }`. After a rerun, `rerun` names the run and the attempt to wait for: that run is read
- * by its id, never looked up again, and its earlier attempt's result, which
- * GitHub can still give for a moment, is not taken as the answer. A landing
- * names its own run the same way.
+ * Waits for the CI run of `sha`, following a newer run on the same branch
+ * when a later push supersedes it. With `branch` or `event`, only a run on
+ * that branch or started by that event counts, the run it follows too.
+ * Resolves `{ ok, run, failed }`. After a rerun, `rerun` names the run and
+ * the attempt to wait for: that run is read by its id, never looked up
+ * again, and its earlier attempt's result, which GitHub can still give for a
+ * moment, is not taken as the answer.
+ * @param {{ sha: string, branch?: string, event?: string, repository?: string, read: (route: string) => Promise<any>, wait?: (ms: number) => Promise<unknown>, now?: () => number, interval?: number, startTimeout?: number, timeout?: number, rerun?: { id: number, attempt: number } | null, log?: (line: string) => void }} options
  */
 export async function waitForCI({
   sha,
   branch,
+  event,
   repository = defaultRepository,
   read,
   wait = sleep,
@@ -310,28 +284,16 @@ export async function waitForCI({
   /** @type {any} */
   let run = rerun ? { id: rerun.id, status: "queued" } : null;
   let shown = "";
-  let landing = false;
   for (;;) {
-    if (!done(run)) {
-      const found = await read(
-        run
-          ? `repos/${repository}/actions/runs/${run.id}`
-          : `repos/${repository}/actions/runs?head_sha=${sha}&per_page=50`,
-      );
-      if (run) run = found || run;
-      else {
-        const runs = ciRuns(found);
-        run = runs.find((item) => !landingRun(item)) || null;
-        landing = runs.length > 0;
-      }
-    }
+    if (!done(run))
+      run = run
+        ? (await read(`repos/${repository}/actions/runs/${run.id}`)) || run
+        : (await listRuns(read, repository, { sha, branch, event }))[0] || null;
     if (done(run)) {
       if (run.conclusion === "cancelled") {
         const where = branch || run.head_branch;
-        const found = await read(
-          `repos/${repository}/actions/runs?branch=${encodeURIComponent(where)}&per_page=20`,
-        );
-        const newer = ciRuns(found).find(
+        const runs = await listRuns(read, repository, { branch: where, event });
+        const newer = runs.find(
           (item) => Date.parse(item.created_at) > Date.parse(run.created_at),
         );
         if (newer) {
@@ -355,7 +317,7 @@ export async function waitForCI({
         ok: false,
         run: null,
         failed: [],
-        reason: `CI did not start for ${sha.slice(0, 7)}${landing ? "; it has only a landing's run, which leaves jobs out and which land.mjs waits for itself" : ""}.`,
+        reason: `CI did not start for ${sha.slice(0, 7)}.`,
       };
     if (elapsed > timeout)
       return {

@@ -36,11 +36,18 @@ from dazedtl.settings.providers import TEST_ENDPOINTS
 from dazedtl.storage import WorkspaceError, WorkspaceLock, write_bytes, write_json
 
 from . import approval, launch_check, launch_gate, plan_file
-from .files import digest, read_json
+from .files import MARKER_LIMIT, digest, read_json
 from .project import MANUAL, MANUAL_UNITS
 from .results import Results
 
 REPLACED = "Replaced by a newer estimate; no requests were sent."
+# A request's states while its provider may still answer it: being sent,
+# queued at the provider, or sent with an outcome nobody knows.
+IN_FLIGHT = frozenset({"sending", "queued", "uncertain"})
+# A failed request's flag when its provider answered but the answer failed
+# validation, a refusal included (runner accept), so the run tells it apart
+# from a provider failure (unsaved_message).
+FAILED_VALIDATION = "failed_validation"
 # What a look that gives way gets to close its game and end, which takes a
 # stopped look a few seconds (game_launch), before its worker is ended for
 # it, and what the ended worker then gets to be gone.
@@ -101,17 +108,49 @@ def finished_message(job):
     return "Translations saved. Injection and runtime QA remain separate."
 
 
-def unsaved_message(job, canceled=False):
-    """What a run says once it ends with requests not saved: the assistant
+def unsaved_message(job, canceled=False, collecting=False):
+    """What a run says once it ends, or a Batch run stops sending after a
+    chunk with requests not saved, which Resume then sends: the assistant
     reviews them with its project helper, while a Manual project's user is
-    told why and what to do next, from Progress."""
+    told why and what to do next, from Progress. An assistant's run whose
+    only unsaved requests got answers that failed validation (FAILED_VALIDATION)
+    says so, apart from a provider failure, since quoting them again in the
+    same mode costs what the run did, and Live about twice a Batch. While it
+    is *collecting* the chunks it sent, it says only what is not saved yet,
+    since what to do next waits for them."""
+    states = job["states"].values()
+    # A Batch run still collecting holds requests at the provider.
+    rows = [
+        row for row in states if row["state"] in {"failed", "declined", "uncertain"}
+    ]
+    later = (
+        # An estimate of their lines waits for it (RunStore.owed).
+        ["Later batches have not been submitted. Resume sends them."]
+        if not canceled
+        and not collecting
+        and any(row["state"] == "pending" for row in states)
+        else []
+    )
     if job.get("method") != MANUAL:
-        return (
-            "Canceled. Completed results are saved; review unresolved requests before continuing."
-            if canceled
-            else "Review unresolved requests before continuing."
+        if canceled:
+            return "Canceled. Completed results are saved; review unresolved requests before continuing."
+        if not rows or not all(row.get(FAILED_VALIDATION) for row in rows):
+            return " ".join(["Review unresolved requests before continuing.", *later])
+        one = len(rows) == 1
+        saved = sum(row["state"] == "accepted" for row in states)
+        return " ".join(
+            [
+                f"{len(rows):,} {'request' if one else 'requests'} failed validation, "
+                f"so {'its' if one else 'their'} lines were not saved"
+                + (
+                    f"; {saved:,} {'other is' if saved == 1 else 'others are'} saved."
+                    if saved
+                    else "."
+                ),
+                *later,
+                f"Estimate {'its' if one else 'their'} lines again in the same mode.",
+            ][: 1 if collecting else None]
         )
-    rows = [row for row in job["states"].values() if row["state"] != "accepted"]
     unsure = sum(row["state"] == "uncertain" for row in rows)
     if unsure:
         return (
@@ -131,7 +170,14 @@ def unsaved_message(job, canceled=False):
                 if len(reasons) > 1
                 else []
             ),
-            f"Estimate again to retry {'its' if len(rows) == 1 else 'their'} lines.",
+            *later,
+            *(
+                []
+                if collecting
+                else [
+                    f"Estimate again to retry {'its' if len(rows) == 1 else 'their'} lines."
+                ]
+            ),
         ]
     )
 
@@ -186,6 +232,31 @@ def failed_run(job):
     }
 
 
+def withdraw(job, message, keep=()):
+    """Fails the run's unsent requests with *message*, all but those in
+    *keep*, and cancels its chunks not sent, so no Resume sends them and no
+    run owes their lines any more (RunStore.owed)."""
+    for chunk in job["batches"]:
+        if not chunk["id"] and chunk["state"] in {"pending", "queued"}:
+            chunk["state"] = "canceled"
+    for identity, row in job["states"].items():
+        if row["state"] == "pending" and identity not in keep:
+            job["states"][identity] = {"state": "failed", "message": message}
+
+
+def held_back(job):
+    """Whether the run stopped sending with requests it has not sent, which
+    Resume sends, and none at the provider, so canceling it sends nothing
+    (RunStore.give_up); a run set aside (RunStore.retire) sends nothing more."""
+    states = [row["state"] for row in job["states"].values()]
+    return (
+        job["status"] not in {"running", "waiting", "complete", "canceled"}
+        and not job.get("superseded")
+        and "pending" in states
+        and IN_FLIGHT.isdisjoint(states)
+    )
+
+
 class RunStore:
     def __init__(self, workspace, owner_alive=lambda: True):
         self.workspace = Path(workspace)
@@ -194,6 +265,8 @@ class RunStore:
         self.warnings = []
         self.kept = {}
         self._records = {}
+        # Each run's request lines, by its plan (lines).
+        self.held = {}
 
     def folder(self, identity):
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity):
@@ -431,7 +504,7 @@ class RunStore:
         path = self.folder(job["id"]) / "authorization.json"
         if not path.is_file():
             return False
-        receipt = approval.opened(self.workspace, read_json(path, limit=4096))
+        receipt = approval.opened(self.workspace, read_json(path, limit=MARKER_LIMIT))
         return receipt is not None and receipt == {
             "run_id": job["id"],
             "project_id": job["project_id"],
@@ -446,10 +519,16 @@ class RunStore:
         """Cancels the estimate *job*, which nobody approved, so it sent
         nothing: its requests read as canceled before submission and it can
         no longer be approved."""
-        for row in job["states"].values():
-            if row["state"] == "pending":
-                row.update(state="failed", message="Canceled before submission.")
+        withdraw(job, "Canceled before submission.")
         job.update(status="canceled", message=message)
+        self.save(job)
+
+    def give_up(self, job):
+        """Cancels the approved run *job* that holds back requests it never
+        sent (held_back), here, as nothing of it is at the provider: Resume
+        then sends nothing, and an estimate may quote their lines (owed)."""
+        withdraw(job, "Canceled before submission; no request was sent.")
+        job.update(status="canceled", message=unsaved_message(job, canceled=True))
         self.save(job)
 
     def check_settled(self, project_id):
@@ -459,8 +538,7 @@ class RunStore:
         one sending, queued at the provider or of uncertain outcome."""
         for job in self.list(project_id):
             if job["kind"] == "translation" and any(
-                row["state"] in {"sending", "queued", "uncertain"}
-                for row in job["states"].values()
+                row["state"] in IN_FLIGHT for row in job["states"].values()
             ):
                 raise ValueError(
                     "A translation run's requests may still be answered by the provider, "
@@ -528,7 +606,7 @@ class RunStore:
         """Why a stopped run was stopped, one of launch_gate.STOPPED: what
         its stop names, or the app closing, which stops a run without one."""
         try:
-            asked = read_json(self.folder(identity) / "stop.json", limit=4096)
+            asked = read_json(self.folder(identity) / "stop.json", limit=MARKER_LIMIT)
         except ValueError, OSError:
             return "closed"
         why = asked.get("why") if isinstance(asked, dict) else None
@@ -684,7 +762,9 @@ class RunStore:
             "action": job.get("action"),
             "target": job.get("target"),
             "counts": counts,
-            "approved": self.authorized(job),
+            "approved": (approved := self.authorized(job)),
+            # Cancel gives up what it holds back (give_up).
+            "held_back": approved and held_back(job),
             "app_approved_at": job.get("app_approved_at"),
             "units": sum(job["unit_counts"].values()),
             "accepted_units": sum(
@@ -712,7 +792,12 @@ class RunStore:
             # States keep the plan's request order, so the position is the
             # index translation_request reads.
             "issues": [
-                {"id": key, "index": index, **value}
+                {
+                    "id": key,
+                    "index": index,
+                    "state": value["state"],
+                    "message": value["message"],
+                }
                 for index, (key, value) in enumerate(job["states"].items())
                 if value["state"] in {"failed", "uncertain"}
             ],
@@ -726,21 +811,101 @@ class RunStore:
             view.update(status="canceled", message=REPLACED)
         return view
 
-    def overlapping(self, project_id, fingerprints, exclude=None):
+    def lines(self, job):
+        """Each request's lines in the run's frozen plan, by request ID, or
+        None when the plan can't be read. They are kept while the record
+        names that plan: every organize and Resume asks for those of each
+        run that owes work (overlapping), and a large game's plan costs far
+        more to read."""
+        kept = self.held.get(job["id"])
+        if kept and kept[0] == job["plan_sha256"]:
+            return kept[1]
+        try:
+            plan = self.plan(self.folder(job["id"]), job)
+        except OSError, ValueError:
+            return None
+        value = {
+            request["id"]: frozenset(request["sources"].items())
+            for request in plan["requests"]
+        }
+        self.held[job["id"]] = (job["plan_sha256"], value)
+        return value
+
+    def owed(self, job):
+        """The requests whose lines the run still owes, which no other run may
+        quote or send (overlapping): those its provider may still answer
+        (IN_FLIGHT), and, in an API run the user approved, those not sent
+        yet, which the run sends as it goes on or Resume sends: a later chunk
+        a failed or stopped run holds back, or a request asking the payload
+        of one still out (askers). An estimate nobody approved, an Assistant
+        only run, and a run that can no longer be resumed, canceled or set
+        aside (retire), owe only what is in flight."""
+        owed = {
+            identity
+            for identity, row in job["states"].items()
+            if row["state"] in IN_FLIGHT
+        }
+        unsent = {
+            identity
+            for identity, row in job["states"].items()
+            if row["state"] == "pending"
+        }
+        if (
+            unsent
+            and job["mode"] != "agent"
+            and job["status"] not in {"complete", "canceled"}
+            and not job.get("superseded")
+            and self.authorized(job)
+        ):
+            owed |= unsent
+        return owed
+
+    def overlapping(self, project_id, requests, exclude=None):
+        """Refuses requests that would send again what another run still owes
+        (owed): a request it holds, or any of its lines, by unit ID and source
+        text, as organize keeps a line's translation by them (unit_results).
+        An edited glossary or a regrouped scene gives every request a new
+        fingerprint, so its lines were quoted again while their Batch was
+        still at the provider; and the quote of a failed run's failed
+        requests took the lines of the chunks it held back, which Resume
+        then paid for again."""
+        fingerprints = {row["fingerprint"] for row in requests}
+        lines = {line for row in requests for line in row["sources"].items()}
+
+        def holds(job, owed):
+            # Only a run that owes work has its plan read; one that can't be
+            # read may hold any line.
+            held = self.lines(job)
+            return held is None or any(
+                not lines.isdisjoint(held.get(identity, ())) for identity in owed
+            )
+
         for job in self.list(project_id):
             if job["id"] == exclude or job["kind"] != "translation":
                 continue
-            for identity, fingerprint in job["fingerprints"].items():
-                if fingerprint in fingerprints and job["states"][identity]["state"] in {
-                    "sending",
-                    "queued",
-                    "uncertain",
-                }:
-                    raise ValueError(
-                        "Matching work is still in flight or uncertain in run "
-                        + job["id"]
-                        + ". Reconcile that run first."
-                    )
+            owed = self.owed(job)
+            if not owed or (
+                fingerprints.isdisjoint(
+                    job["fingerprints"][identity] for identity in owed
+                )
+                and not holds(job, owed)
+            ):
+                continue
+            if held_back(job):
+                # Its message says "Later batches have not been submitted"
+                # (unsaved_message).
+                raise ValueError(
+                    "Run "
+                    + job["id"]
+                    + " has not sent some of these lines yet. Resume that run "
+                    "under History on the Project page first, or cancel its unsent "
+                    "requests there, then estimate again what it could not save."
+                )
+            raise ValueError(
+                "Matching work is still in flight or uncertain in run "
+                + job["id"]
+                + ". Reconcile that run first."
+            )
         if self.warnings:
             raise ValueError(
                 "An unreadable saved run must be recovered before submitting more work."
@@ -1068,11 +1233,18 @@ class Jobs:
                 raise ValueError(
                     "Review and approve this run's exact estimate before execution."
                 )
-            self.store.overlapping(
-                project_id,
-                {row["fingerprint"] for row in plan["requests"]},
-                exclude=identity,
-            )
+            # Only what it may still send: what it sent is collected whatever
+            # another run owes, and a cancel sends nothing.
+            if not self.store.cancel_requested(identity):
+                self.store.overlapping(
+                    project_id,
+                    [
+                        request
+                        for request in plan["requests"]
+                        if job["states"][request["id"]]["state"] == "pending"
+                    ],
+                    exclude=identity,
+                )
         if job["status"] == "uncertain":
             raise ValueError(
                 "Reconcile the uncertain provider submission before resuming."

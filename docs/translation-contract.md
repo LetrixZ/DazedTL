@@ -21,7 +21,7 @@ The helper also drives the app's tasks:
 | Command | What it does |
 | --- | --- |
 | `plugins` | Reads the active Plugin files request; `--continue-request ID` checks the saved report and returns the next request, until every plugin file is done and every label Text QA found too long is shortened or kept. `--capture` plays the game with the working copies and shows how each label draws. |
-| `images` | Runs Assistant-led's Images steps, `--scan`, `--investigate`, `--translate` and `--apply`, and `--status` names the next. Images decoded from the game's archives go in a game folder named with `--scan --root`. |
+| `images` | Runs Assistant-led's Images steps, `--scan`, `--investigate`, `--translate` and `--apply`, and `--status` names the next; they wait for operations, not runs. Archive images decode into the folder `--scan --root` names. |
 | `qa` | Text QA: `--prepare` prepares or resumes its task, whose README its coordinator follows; `--apply` applies findings (`--wait` for the user's answers) as a checkpoint on RPG Maker MV/MZ and VX Ace, or elsewhere as correction receipts to inject ([units_qa](../backend/dazedtl/translation/units_qa.py)); `--undo`/`--apply-again` undo or redo one. Off RPG Maker, or with Checks only, `--check` runs text-only checks. |
 | `playtest` | The release playtest for MV/MZ: `--run` plays the game in a hidden window, `--stops FILE` adds places to visit, and `--fix` writes the fixes plugin only once a play with it breaks nothing new. |
 | `launch-check` | Starts the game as its player does and reports what it showed: `--step untouched`, `canary` or `final`; nothing waits for one. `--text` names text to look for, `--looked` what the picture showed; an unchanged step answers from its record, `--again` looks anew; `--problem` shows the user a build problem ([launch_gate](../backend/dazedtl/translation/launch_gate.py)). |
@@ -31,7 +31,7 @@ The helper also drives the app's tasks:
 
 A network sandbox can block loopback while DazedTL runs.
 The starting prompt gives the permission and recovery steps, which the helper repeats on a connection failure.
-Use the assistant's normal permission flow for the helper, and check access with read-only `state` before suspecting an app outage.
+Use the assistant's normal permission flow, and check access with read-only `state` before suspecting an app outage.
 
 ## Game setup
 
@@ -59,13 +59,13 @@ The file is an object with `version` 1 and `units`, a list in play order:
 | field | A section.key template from data/translation_contexts.json that applies to the whole scene, such as database.item. |
 | tokens, max_lines, max_characters | Protected literal strings present in the source, and layout bounds. |
 
-- Speakers come only from the engine's own evidence, such as nameplates and face or speaker codes: never inherit the previous speaker or infer identity or gender from speech style, and leave unknown speakers unknown.
-- Keep nameplate text apart from speaker labels, and don't deduplicate lines by their Japanese.
-- Move game text only with scripts, never by pasting or retyping it.
+- Speakers come only from the engine's evidence, such as nameplates and face or speaker codes: never inherit the previous speaker or infer identity or gender from speech style, and leave unknown speakers unknown.
+- Keep nameplate text apart from speaker labels, and don't deduplicate lines by Japanese.
+- Move game text only with scripts, never by pasting or retyping.
 
 `organize --input <units file>` packs whole scenes of one group and field into requests, compiles and prices them, and replies with counts only; add `--complete` once the units cover the [census](#census-and-scope).
 
-- A request holds at most the model's entries per request and 8,000 source characters in the API modes, or 250 lines and 12,000 characters in Assistant only.
+- A request holds at most the model's entries per request and 8,000 source characters in API modes, or 250 lines and 12,000 characters in Assistant only.
   In API modes a scene over 10 lines gets its own request; a larger one splits.
 - Each request carries up to 8 lines before it in its group as context, across scenes except field tables.
   `--resend-cold` translates again each line a request sent without them, except corrected and imported lines (`cold` in [unit_results](../backend/dazedtl/translation/unit_results.py)).
@@ -91,7 +91,7 @@ Scope is mechanical: DazedTL counts the Japanese text of the recorded prepared g
 ## Source plan
 
 Organize writes and compiles the plan.
-A plan written by hand compiles the same way with `compile --input`, `plan-format` prints a minimal one, and [requests.py](../backend/dazedtl/translation/requests.py) holds the validator; compile refuses organize's own plans, which leave out what organize kept from earlier requests.
+A plan written by hand compiles the same way with `compile --input`, `plan-format` prints a minimal one, and [requests.py](../backend/dazedtl/translation/requests.py) holds the validator; compile refuses organize's own plans, which omit lines organize kept.
 
 | Field | Contract |
 | --- | --- |
@@ -111,7 +111,7 @@ A plan written by hand compiles the same way with `compile --input`, `plan-forma
 
 - `request --run ID --index N`, or `--request-sha256`, shows a request, its fingerprint and any accepted result.
 - An agent's receipt holds `request_sha256` and `translations`, an object with exactly the requested IDs and string values; save it in the game workspace and pass its path to `accept`.
-- `accept` rejects missing, duplicate, unexpected or empty lines, speaker-name echoes or one-line shifts, Guided's content-check failures ([validate_translation_content](../backend/dazedtl/engine/util/translation.py)), and changed control codes or scopes (`validate_unmasked_control_codes` in [runtime_text](../backend/dazedtl/engine/util/runtime_text.py)); only ruby or `TEXT_CODE` arguments may change.
+- `accept` rejects missing, duplicate, unexpected or empty lines, speaker-name echoes or one-line shifts, Guided's content-check failures ([validate_translation_content](../backend/dazedtl/engine/util/translation.py)), and changed control codes or scopes (`validate_unmasked_control_codes` in [runtime_text](../backend/dazedtl/engine/util/runtime_text.py)); only ruby or `TEXT_CODE` arguments may change, and in RPG Maker a stray backslash left out.
   Where a request shows a name code as the actor's name, either form is accepted.
 - An API run keeps a rejected line in its source text and accepts the rest of its request ([results](../backend/dazedtl/translation/results.py) `kept`); a request with no passing line fails, and nothing is sent again by itself.
 - A correction supplies `replaces_sha256` equal to the current `result_sha256`: the previous result is archived, and review, injection and QA of the changed lines become pending.
@@ -121,26 +121,28 @@ A plan written by hand compiles the same way with `compile --input`, `plan-forma
 - Accepted records live under `.dazedtl/len-method/work/accepted`, with their correction history; one checked under older refusal rules is read again under the current ones.
 - `results --run ID` writes the run's translations by line ID to `.dazedtl/len-method/work/results/ID.json`, with the cleanup and automatic lint fixes Guided gives every line (skipping centered tildes on SAS5 via `dialogue_typography`), while the accepted record keeps each translation as accepted.
 - For MV/MZ, `write_rpgmaker` writes that export into the game with Guided's punctuation and spacing (`written_message` in [rpgmaker_blocks](../backend/dazedtl/engine/util/rpgmaker_blocks.py)), and refuses once the extracted lines it was organized from change.
-- The app's progress export is a derived view, never a replacement for an engine's extraction or injection data.
+- The app's progress export is a derived view, never an engine's extraction or injection data.
 
 ## Declined requests
 
 In Assistant only, `decline --run ID --batch ID --reason TEXT` sets aside a request the assistant won't translate, and it carries on; the reason is one line of at most 300 characters, without game text.
 Decline rather than soften, shorten or leave out lines; accept refuses a refusal note in place of a line.
 Runs organized with `--hand-out` offer declined requests only to workers on another AI helper.
-Progress then offers the user an API estimate or a prompt for another assistant to translate only those requests; either way their translations land in the same accepted store.
+Progress then offers the user an API estimate or a prompt for another assistant to translate only those requests; either way they land in the accepted store.
 
 ## API execution and recovery
 
 - Only the user approves spending, with the button on Progress: `start` resumes only a run approved there, and each compile or organize replaces the estimate waiting.
 - Switching models within the connection, or between Batch and Live, reprices a waiting quote whose requests stay the same; any other settings change outdates it.
-- A quote is an estimate, not a guaranteed bill: it counts input as Guided's estimate does and output as a multiple of the source ([`OUTPUT_ALLOWANCE`](../backend/dazedtl/engine/util/translation.py)).
+- A quote counts input as Guided's estimate does and output as a multiple of the source ([`OUTPUT_ALLOWANCE`](../backend/dazedtl/engine/util/translation.py)).
 - New runs retry a confirmed refusal once with clarifying context, billed in the selected mode, and a second refusal stays unresolved.
   A note in place of a line, or the model talking about its task, is a refusal, never game text ([refusals](../backend/dazedtl/translation/refusals.py)).
 - Live and Batch use the same compiled content.
-  Pausing stops locally and never cancels a remote job; `stop --cancel-provider` cancels a Batch where the run's `can_cancel_provider` allows it, which OpenRouter's never does.
-- Results missing from a finished OpenRouter Batch wait for Retry collection, never sent again automatically, and results DazedTL downloaded stay after OpenRouter deletes its copy.
-- An uncertain request is never sent again automatically: attach its Batch job with `attach-batch`, or for a Live call check the provider first, then `resolve-uncertain --retry-reviewed` allows a new quote for what remains.
+  Pausing never cancels a remote job; `stop --cancel-provider` cancels what a stopped run has not sent, and a Batch where `can_cancel_provider` allows.
+- Results missing from a finished OpenRouter Batch wait for Retry collection, never sent again, and downloaded results outlive OpenRouter's copy.
+- An uncertain request is never sent again automatically: attach its Batch job with `attach-batch`, or check a Live call at the provider, then `resolve-uncertain --retry-reviewed` frees what remains for a new quote.
+- No estimate quotes a line another run owes ([owed](../backend/dazedtl/translation/jobs.py)); resume or cancel it first.
+  Runs skip lines translated after their quote ([settled](../backend/dazedtl/translation/unit_results.py)).
 
 ## Translation files
 

@@ -130,6 +130,8 @@ class Application:
         self.image_native = ImageNativeTranslation(self.images, self.image_editor)
         self.translation.image_units = self.images.progress_units
         self.translation.review_state = self.review_step
+        self.translation.qa_outside = self.text_qa.outside_saved
+        self.translation.qa_unfinished = self.text_qa.unfinished
         self.translation.legacy_actions = {
             "resume": lambda identity: views.job(self.guided.resume(identity)),
             "stop": lambda identity: views.job(self.guided.stop(identity)),
@@ -487,7 +489,7 @@ class Application:
                         if cached and cached[0] == key:
                             progress = cached[1]
                         else:
-                            prog = read_json(prog_path, limit=256_000)
+                            prog = read_json(prog_path)
                             if isinstance(prog, dict) and prog.get("updated_at"):
                                 phases = prog.get("phases")
                                 blocker = str(prog.get("blocker") or "")
@@ -591,6 +593,8 @@ class Application:
                         project.update(
                             status="Estimate is out of date"
                             if outdated
+                            else "Estimate may still change"
+                            if job.get("preparing")
                             else "Estimate needs your approval",
                             detail=(
                                 "Estimate again on Progress."
@@ -598,6 +602,8 @@ class Application:
                                 else "Ask your assistant for a new estimate."
                             )
                             if outdated
+                            else "Your assistant is still preparing the text."
+                            if job.get("preparing")
                             else "Approve it on Progress.",
                         )
                     else:

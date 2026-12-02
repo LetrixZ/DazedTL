@@ -7,6 +7,7 @@ import typing_extensions
 from dazedtl.api.contracts.common import DocumentDrafts, Documents
 from dazedtl.api.contracts.guided import (
     PackageSummary,
+    QaOutside,
     QaState,
     ReleaseArtifact,
     ReleaseNames,
@@ -161,6 +162,10 @@ class TranslationJob(TypedDict):
     # can't be priced again by (translation/repricing).
     settings_changed: NotRequired[bool]
     pricing_changed: NotRequired[bool]
+    # Only on an Assistant-led estimate waiting for approval in a project's
+    # state: its assistant still holds the extraction phase, so the text it
+    # was organized from may change and approval waits (phases.preparing).
+    preparing: NotRequired[bool]
     # Only in a project's state: the project's pages show it, as one of its
     # method that is still current (Translation.job_views).
     own: NotRequired[bool]
@@ -183,6 +188,9 @@ class TranslationJob(TypedDict):
     stop_requested: bool
     cancel_requested: bool
     can_cancel_provider: NotRequired[bool]
+    # Approved, it stopped sending with requests it has not sent and none at
+    # the provider, so a cancel gives them up here (RunStore.give_up).
+    held_back: bool
     batches: list[TranslationBatch]
     issues: list[TranslationIssue]
     qa_requests: NotRequired[list[QaRequest]]
@@ -578,6 +586,9 @@ class TranslationState(ProjectOptions):
     # engine other than RPG Maker; None for another, whose task the Guided
     # workspace's readiness holds.
     textQa: QaState | None
+    # The units an Assistant-led RPG Maker game's run translated that Text
+    # QA's review leaves out; None when it leaves none out.
+    textQaOutside: QaOutside | None
     # Whether Text QA reads this game by its units, as on every engine but
     # RPG Maker MV/MZ and VX Ace, whose event codes it reads itself.
     qaByUnits: bool
