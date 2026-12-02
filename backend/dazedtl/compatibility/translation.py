@@ -80,14 +80,15 @@ def provider_errors(function):
 # patch laid out as the game updates it, such as Unity's replaced assets or
 # BepInEx plugin, a TyranoScript game's resources/app or rebuilt app.asar,
 # WOLF's loose Data files or packed Data/*.wolf and the patch xp3 a KiriKiri
-# game loads over its own archives, except what gameupdate_refusal names.
-# Other engines' layouts were not checked.
-GAMEUPDATE_ENGINES = ("WOLF", "Unity", "TyranoScript", "KiriKiri")
+# game loads over its own archives, except what gameupdate_refusal names. A
+# Bakin patch is loose files under data/translation, and the hook DLLs and
+# configs in data that lay them over the game's unpacked pack, all at the
+# game's own paths. Other engines' layouts were not checked.
+GAMEUPDATE_ENGINES = ("WOLF", "Unity", "TyranoScript", "KiriKiri", "Bakin")
 
 
 def gameupdate_engine_names(conjunction):
-    """GAMEUPDATE_ENGINES as prose, such as "WOLF, Unity, TyranoScript or
-    KiriKiri"."""
+    """GAMEUPDATE_ENGINES as prose, such as "WOLF, Unity or Bakin"."""
     *rest, last = GAMEUPDATE_ENGINES
     return f"{', '.join(rest)} {conjunction} {last}"
 
@@ -219,6 +220,9 @@ class TranslationEngine:
         # SAS5 keeps its scenario in .sec5 files beside .iar/.war archives.
         if any(path.is_file() for path in root.glob("*.sec5", case_sensitive=False)):
             return "SAS5"
+        # RPG Developer Bakin packs the whole game into one file.
+        if (root / "data/data.rbpack").is_file():
+            return "Bakin"
         return UNRECOGNIZED
 
     def documents(self, source):
@@ -291,6 +295,8 @@ class TranslationEngine:
         from util.project_preparation import rpgmaker_layout
         from util.skills import load_generic_project_setup, load_project_setup
 
+        from dazedtl.translation.launch_gate import on_screen
+
         from .game_write import write_game
 
         project = self.project(source, options)
@@ -327,6 +333,7 @@ class TranslationEngine:
                     "Collect source speakers without paid API calls in Assistant only mode."
                 ),
                 thorough=options["thorough_investigation"],
+                on_screen=on_screen(layout["engine"], "screen-proof"),
             )
             if layout
             else load_generic_project_setup(

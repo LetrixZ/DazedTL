@@ -39,7 +39,7 @@ from dazedtl.settings import language_pair, preferences
 from dazedtl.settings.store import Settings
 from dazedtl.storage import WorkspaceLock
 from dazedtl.system import private_stdin
-from dazedtl.translation import derived
+from dazedtl.translation import derived, launch_check
 from dazedtl.translation.assistant_tasks import AssistantTasks
 from dazedtl.translation.exchange import Exchange
 from dazedtl.translation.files import read_json
@@ -129,6 +129,7 @@ class Application:
         self.image_editor = ImageEditor(self.images)
         self.image_native = ImageNativeTranslation(self.images, self.image_editor)
         self.translation.image_units = self.images.progress_units
+        self.translation.review_state = self.review_step
         self.translation.legacy_actions = {
             "resume": lambda identity: views.job(self.guided.resume(identity)),
             "stop": lambda identity: views.job(self.guided.stop(identity)),
@@ -169,7 +170,7 @@ class Application:
             return False
         return self.backend.running(
             project["id"], project.get("backend_id")
-        ) or self.translation.jobs.running(project["id"])
+        ) or self.translation.jobs.busy(project["id"])
 
     def has_work(self, project):
         """Whether a project holds work of its own, which a move never
@@ -230,7 +231,11 @@ class Application:
         from dazedtl.compatibility.guided import inspector_listed, unlist_inspector
 
         root = Path(project["source"])
-        if str(root) in self.unlisted_games or self.project_running(project):
+        if (
+            str(root) in self.unlisted_games
+            or self.project_running(project)
+            or self.translation.jobs.busy(project["id"], looks=True)
+        ):
             return
         self.unlisted_games.add(str(root))
         if inspector_listed(root):
@@ -264,7 +269,7 @@ class Application:
                 self.guided.start_queued(project["id"])
             except ValueError, OSError, RuntimeError, subprocess.SubprocessError:
                 pass  # The snapshot reports an unreadable project.
-        any_running = self.backend.running() or self.translation.jobs.running()
+        any_running = self.backend.running() or self.translation.jobs.busy()
         value.update(
             running=(
                 (self.project_running(project) if any_running else False)
@@ -565,7 +570,10 @@ class Application:
                 project["next_label"] = "Open translation"
                 project["engine_label"] = current["engine"]
                 project["engine"] = self.translation.engine.detect(project["source"])
-                own = [job for job in current["jobs"] if job.get("own", True)]
+                # A look at the game is the assistant's tool, which the
+                # project's card does not show.
+                seen = launch_check.unshown(current["jobs"])
+                own = [job for job in seen if job.get("own", True)]
                 # A Manual project has no assistant: its user estimates the
                 # file their own tools wrote.
                 manual = current["manual"]
@@ -670,7 +678,7 @@ class Application:
                         # app ran it: setup jobs, Guided operations or runs.
                         latest = max(
                             [
-                                *current["jobs"][:1],
+                                *seen[:1],
                                 *legacy["operations"],
                                 *(
                                     {**item, "label": "Translation run"}
@@ -779,11 +787,65 @@ class Application:
 
     def _handed_off(self, project_id, result):
         """Records the task a copy handed to the assistant; the reply keeps
-        only what the renderer reads."""
+        only what the renderer reads. Every copy of a task passes here: the
+        user's own Copy hands out the orchestrator's lines, and an
+        assistant's helper call the task's text (assistant_tasks)."""
         handoff = result.pop("handoff", None)
         if handoff:
-            self.assistant_tasks.copied(project_id, handoff)
+            result["text"] = self.assistant_tasks.copied(
+                project_id,
+                handoff,
+                result["text"],
+                by_user=not assistant_request.get(),
+            )
         return result
+
+    def guided_task(
+        self,
+        project_id,
+        kind,
+        worker=None,
+        alone=None,
+        finish=False,
+        blocked=None,
+        release=False,
+        answer=None,
+    ):
+        """The helper's `task --kind`: a copied task's text for its worker,
+        its end report and release, and where it stands (assistant_tasks)."""
+        self.projects.get(project_id)
+        return self.assistant_tasks.task(
+            project_id,
+            kind,
+            lambda: self._task_outdated(project_id, kind),
+            worker=worker,
+            alone=alone,
+            finish=finish,
+            blocked=blocked,
+            release=release,
+            answer=answer,
+        )
+
+    def _task_outdated(self, project_id, kind):
+        """What a copied task's feature says when the results its assistant
+        saved no longer match the game, as its panel reads Outdated; else
+        "". Names & glossary and Event text sources compare their findings
+        with the game's files, and Plugin files counts files changed since
+        its assistant finished."""
+        if kind == "names":
+            found = self.guided.speaker_findings(project_id)
+        elif kind == "event_text":
+            _record, native = self.guided.record(project_id)
+            found = self.guided.event_text.status(project_id, native)
+        elif kind == "plugins":
+            state = self.plugins.state(project_id)
+            left = state["counts"]["left"]
+            if state["awaiting"] or state["counts"]["ready"] or not left:
+                return ""
+            return f"{left} plugin {'file' if left == 1 else 'files'} changed since its assistant finished."
+        else:
+            return ""
+        return found["message"] if found["status"] == "stale" else ""
 
     def guided_skill(self, project_id, name):
         return self._handed_off(project_id, self.guided.skill(project_id, name))
@@ -838,6 +900,20 @@ class Application:
         Assistant-led game on an engine Text QA can't read; writes only its
         report in the game's work folder."""
         return self.text_qa.check(project_id, answers)
+
+    def review_step(self, project_id):
+        """Where Text QA's review of an Assistant-led game stands for its
+        orchestrator (phases): QA's own step, and for MV/MZ the next round
+        while the playtest holds text problems waiting for it."""
+        step = self.text_qa.review_step(project_id)
+        if step and step["step"] == "done":
+            try:
+                waiting = self.playtest.run(project_id, "status").get("waiting", 0)
+            except ValueError, OSError:
+                waiting = 0
+            if waiting:
+                step = {**step, "step": "prepare"}
+        return step
 
     def translation_playtest(self, project_id, step, stops=None, widths=None):
         """The release playtest for the project's assistant, and its layout
@@ -1313,6 +1389,8 @@ def routes(app):
             )
         },
         "guided_skill": (app.guided_skill, lambda value, _params: value),
+        # A copied task's worker and orchestrator, through the project helper.
+        "guided_task": (app.guided_task, lambda value, _params: value),
         "assistant_task_dismiss": (
             app.assistant_task_dismiss,
             lambda value, _params: value,
@@ -1334,11 +1412,14 @@ def routes(app):
         "word_spacing",
         "window_title",
         "hook_probes",
+        "launch_check",
+        "screen_proof",
         "update_task",
         "release",
         "compile",
         "organize",
         "run",
+        "brief",
         "request",
         "requests",
         "results",
@@ -1362,6 +1443,23 @@ def routes(app):
             getattr(app.translation, name),
             lambda value, _params: value,
         )
+    # A worker's next request, and a request a worker holds handed back.
+    methods["translation_next"] = (
+        app.translation.next_request,
+        lambda value, _params: value,
+    )
+    methods["translation_release_request"] = (
+        app.translation.release_request,
+        lambda value, _params: value,
+    )
+    # The orchestrator's phases and their workers (translation/phases).
+    for name, function in (
+        ("orchestrate", app.translation.orchestrate),
+        ("phase_brief", app.translation.phase_brief),
+        ("phase_finish", app.translation.phase_finish),
+        ("phase_release", app.translation.phase_release),
+    ):
+        methods["translation_" + name] = (function, lambda value, _params: value)
     for name in ("state", "list", "update", "preview"):
         methods["images_" + name] = (
             getattr(app.images, name),
@@ -1398,6 +1496,12 @@ def routes(app):
     )
     methods["project_checkpoint"] = (
         app.translation.checkpoint,
+        lambda value, _params: value,
+    )
+    # The picture of a look, beside the problem the assistant reported with
+    # the finished build; absent from the helper's methods too.
+    methods["project_launch_picture"] = (
+        app.translation.launch_picture,
         lambda value, _params: value,
     )
     # Absent from the helper's methods too: Release is the user's.

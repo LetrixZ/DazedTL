@@ -102,10 +102,11 @@ export const screenChanging = (changed) =>
 
 /**
  * The changed paths that make a landing platform-sensitive, so land.mjs lands
- * it only once its branch passes CI on Windows and Linux: what installs,
- * starts and updates DazedTL, the platform layer and the file and process
- * handling that broke on one system before, game updates, programs the app
- * and assistants run, and the live test, test scenarios and CI themselves.
+ * it only once its branch passes CI's landingJobs (ci-wait.mjs) on Windows
+ * and Linux: what installs, starts and updates DazedTL, the platform layer
+ * and the file and process handling that broke on one system before, game
+ * updates, programs the app and assistants run, and the live test, test
+ * scenarios and CI themselves.
  * Add a path when a change outside these breaks on one system alone.
  */
 export const platformPaths = [
@@ -121,9 +122,13 @@ export const platformPaths = [
   // paths kept project-relative (files.py); folders a task moves
   // (start_over.py); release ZIPs; VX Ace's own tools.
   /^backend\/dazedtl\/(system|storage|stdio)\.py$/,
+  // A launch check's hidden display runs on KDE Plasma alone, which CI has
+  // not: a change here also runs tests/test_hidden_display.py with
+  // DAZEDTL_TEST_KWIN=1 on a KDE Plasma machine before it lands.
+  /^backend\/dazedtl\/game_launch\//,
   /^backend\/dazedtl\/compatibility\/(checkpoint\w*|game_write|original_files|\w+_worker|images)\.py$/,
   /^backend\/dazedtl\/engine\/desktop\/backend\/(\w+_worker|\w+_environment|manual)\.py$/,
-  /^backend\/dazedtl\/translation\/(jobs|ownership|helper_command|files|context_setup|start_over|release)\.py$/,
+  /^backend\/dazedtl\/translation\/(jobs|ownership|helper_command|files|context_setup|start_over|release|launch_check|launch_gate)\.py$/,
   /^backend\/dazedtl\/images\/service\.py$/,
   /^backend\/dazedtl\/engine\/util\/((paths|subprocess_runner|translation_task|linux_desktop|release_package)\.py$|version_update\/|ace\/)/,
   // Game updates, and the programs and tools the app and assistants run:

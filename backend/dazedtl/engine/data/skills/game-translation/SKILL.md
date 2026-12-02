@@ -31,6 +31,9 @@ persisted API jobs before deciding where to begin. Resume valid work automatical
 repair missing or stale work without restarting completed phases. If the delivery is
 already current and verified, report its paths and evidence instead of retranslating it.
 
+In DazedTL's Assistant-led, the session the starting prompt is pasted into is the run's orchestrator and does none of a phase's work: the project helper's `orchestrate` names each phase in turn, a subagent the session starts does it from the steps `brief --phase` prints, and ends it with `finish --phase`.
+Where this skill says to do something yourself, it is the work of whoever holds that phase.
+
 Handle tools, original records, extraction, speaker mapping, references, glossary, game guidance,
 translation batches, scoped images, fitting, injection, targeted QA, checkpoints outside DazedTL,
 packaging and progress reports yourself. Completing setup.md's guidance-only phase is
@@ -42,7 +45,7 @@ still define the scope; a legacy project.json task label does not.
 Continue until the local delivery is verified or a question only the user can answer
 blocks progress: spending approval, a missing API connection, denied access, or a decision
 no source evidence settles. Never ask for routine confirmations or for checks you can make
-yourself; record a check you cannot make, such as a screenshot, as pending and continue.
+yourself; record any check you cannot make as pending and continue.
 Finish independent work before asking. In API mode, show the cost in the conversation;
 the user approves it with the button on DazedTL's Progress tab, the only way a run
 starts. Do not ask the user to estimate requests in the app or copy a second prompt.
@@ -70,7 +73,7 @@ For RPG Maker, use the same preparation steps as Workflow before translation: ru
 Then `operation git_setup` records the prepared untranslated baseline.
 `setup.md` loads Workflow's RPG Maker speaker, glossary, wrapping and investigation instructions for these games.
 For Ace, the operation first converts Data with RV2JSON and formats its JSON export (`data_path` if not in `ace_json`), leaving native Marshal files intact.
-Other engines keep their own preparation route; for WOLF, Unity and TyranoScript, `operation gameupdate` installs GameUpdate so players can update the patch, or takes it out when the options leave it out ([project-lifecycle.md](references/project-lifecycle.md)).
+Other engines keep their own preparation route; for WOLF, Unity, TyranoScript, KiriKiri and Bakin, `operation gameupdate` installs GameUpdate so players can update the patch, or takes it out when the options leave it out ([project-lifecycle.md](references/project-lifecycle.md)).
 Existing updater configuration, README and ignore rules are preserved on reinstall.
 The project's Options choose which tools go into the game: GameUpdate (on by default, saved as `install_gameupdate`), and for MV/MZ Forge (on, `install_forge`) and TL Inspector (off, `install_tl_inspector`).
 `operation rpgmaker_prepare` installs the chosen ones through Workflow's bundled installers and saved playtest settings and takes out the others, and running it again on a prepared game applies a changed choice.
@@ -154,7 +157,8 @@ For native/binary formats, retain equivalent source and injection sidecars in th
 The handoff explicitly names **Assistant only**, **Live API** or **API Batch**.
 Keep that choice visible in the opening update and resume notes.
 Direct work uses the coding assistant's access and plan limits; DazedTL makes no translation API calls.
-Follow the user's delegation instructions and read `references/direct-workflow.md` for batching, context reuse and validation cadence.
+In Assistant only under DazedTL, the session the prompt is pasted into is the orchestrator: workers it starts as subagents translate the requests, and it translates none itself unless the user tells it to work alone or it can't start subagents, which it tells the helper.
+Read `references/direct-workflow.md` for batching, context reuse and validation cadence.
 
 API Batch work reads `references/api-batch.md` first.
 Reuse the app's API Settings, pricing helpers and supported Batch backend.
@@ -188,7 +192,7 @@ JP_TEXT = (r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF"  # kana (wit
 ```
 
 The same escapes work in a C# `Regex`, so a runtime hook uses the class unchanged.
-DazedTL defines it once as `UNTRANSLATED_TEXT` in its `engine/util/languages.py` and reads a runtime hook's coverage answers by it, so English that a narrower class lets through still holds the patch.
+DazedTL defines it once as `UNTRANSLATED_TEXT` in its `engine/util/languages.py` and reads a runtime hook's coverage answers by it, so English that a narrower class lets through is named as not clean.
 
 A letters-only class such as `[぀-ヿ一-鿿]` misses lines like `……。`, `…ZZZ…。` and `────!!!`: in Labyrinth City Asylum a hook gated that way never looked up 586 such lines, its log and coverage test used the same gate, and the dialogue font drew `…` as centered dots.
 The shipped English holds none of these marks; tidy them to ASCII (`…` to `...`, `！` to `!`, `─` to `-`) before the residual check.
@@ -207,8 +211,10 @@ Reread the message before committing and remove anything a player who hasn't fin
 ## Work in measured milestones
 
 1. Detect the engine/build, read its reference, and inspect the relevant existing tools in `references/tools-catalog.md` before adapting a pipeline.
-2. Preserve the source and prove a small delivery canary before bulk translation.
-   Its mechanical checks are enough; a visual check you cannot make stays pending and never stops the run.
+2. See the untouched game run with the project helper's `launch-check --step untouched` before any other work, then preserve the source and prove a small delivery canary before bulk translation.
+   Read the canary's strings in the picture `launch-check --step canary` saves of the game's real start; its title shows none of them, and a simulated start never counts.
+   Each look reports a fact: judge it, fix what is the build's, tell the user plainly what you could not fix or see, and go on (`references/playtesting-and-release.md`).
+   Asking again while what a look saw is unchanged answers from its record and starts nothing; `--again` looks anew, at most twice for a step until something changes.
 3. Take DazedTL's census, the inventory of the original game's Japanese text that the extractor must cover, including plugin/script labels and runtime-generated text; images in the selected scope are inventoried separately.
    Keep stable occurrence IDs, source hashes, speaker/scene associations and a ledger of unresolved extraction.
    Set aside text players never see only with scope rules, as `references/review-decisions.md` describes.
@@ -225,6 +231,9 @@ Reread the message before committing and remove anything a player who hasn't fin
    Record which scenes ran, which fixtures were synthetic and what remains untested.
    A full playthrough or a second tester is optional unless the user requests it; do not spend days grinding routes to finish a text QA task.
 9. Re-inject before packaging, verify the payload allowlist and hashes, and test installation in a clean matching game copy.
+   For a patch that carries a BepInEx plugin, first run `hook-probes`, start the game once, as a `launch-check` look does, and run `hook-probes --check` (`references/engine-unity-mono.md` Step 6): fix every line it names and check again, then go on and report plainly each line you could not fix.
+   Then look at the finished build with `launch-check --step final`, judge what it reports and fix what is the build's; package it whatever the look showed, and say what it showed.
+   Tell the user of a problem you could not fix with `launch-check --step final --problem "<sentence>"`, which DazedTL shows beside the build (`references/playtesting-and-release.md`).
    Follow the lifecycle's runtime-only Git scope and keep exports of ignored records.
    Draft a forum post only when requested, using `references/forum-post.md`; publishing requires its own authorization.
 

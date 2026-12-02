@@ -16,6 +16,7 @@ import { sinceLabel } from "../../../assistant/assistantTasks";
 import { GameUpdatePanel } from "../../../project/GameUpdatePanel";
 import { ToolFeedbackRow } from "../../../assistant/ToolFeedback";
 import { savedTranslations } from "../../translationView";
+import { GameProblem } from "../../../translation/GameProblem";
 
 export function packageView(w: GuidedWorkspace): TaskView {
   const {
@@ -69,6 +70,14 @@ export function packageView(w: GuidedWorkspace): TaskView {
         artifact={artifact}
         build={actionKey(releaseAction)}
         unapplied={state.readiness.unapplied}
+        problem={
+          translation.launch?.problem && (
+            <GameProblem
+              projectId={project.id}
+              problem={translation.launch.problem}
+            />
+          )
+        }
         apply={task(
           "export_selected",
           `Apply (${state.readiness.unapplied.length.toLocaleString()})`,

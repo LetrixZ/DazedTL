@@ -1,5 +1,5 @@
 {
-  "version": "6125986c78881641",
+  "version": "5491536b36f9c626",
   "methods": {
     "workspace_snapshot": {
       "refresh": false,
@@ -11,6 +11,10 @@
     },
     "assistant_task_dismiss": {
       "refresh": true,
+      "duringClose": false
+    },
+    "guided_task": {
+      "refresh": false,
       "duringClose": false
     },
     "open_project": {
@@ -341,6 +345,34 @@
       "refresh": false,
       "duringClose": false
     },
+    "translation_brief": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_next": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_release_request": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_orchestrate": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_phase_brief": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_phase_finish": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_phase_release": {
+      "refresh": false,
+      "duringClose": false
+    },
     "translation_requests": {
       "refresh": false,
       "duringClose": false
@@ -362,6 +394,14 @@
       "duringClose": false
     },
     "translation_hook_probes": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_launch_check": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "translation_screen_proof": {
       "refresh": false,
       "duringClose": false
     },
@@ -459,6 +499,10 @@
     },
     "project_checkpoint": {
       "refresh": true,
+      "duringClose": false
+    },
+    "project_launch_picture": {
+      "refresh": false,
       "duringClose": false
     },
     "project_release_form": {

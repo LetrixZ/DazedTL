@@ -19,12 +19,15 @@ from util import rpgmaker_qa as qa
 from util.dazedwrap import text_cells
 from util.languages import ENGLISH, reading
 from util.original_values import Originals
+from util.playtest import boxes as text_boxes
 from util.playtest import fixes
+from util.playtest import run as playtest_run
 from util.playtest.checks import static_checks
 from util.playtest.run import (
     battlers,
     block_index,
     compare,
+    layout,
     layout_fit,
     layout_probes,
     merge,
@@ -1030,4 +1033,192 @@ art = temporary / "battlers"
 (art / "img" / "sv_enemies").mkdir(parents=True)
 (art / "img" / "sv_enemies" / "Slime.rpgmvp").write_bytes(b"")
 assert battlers(art) == {"enemies": [], "sv_enemies": ["Slime"]}, battlers(art)
+
+# Every text box: the layout check showed three, so a plugin's help window
+# narrower than the item screen's cut its descriptions unseen. Each box the
+# window measured reads in characters at its entry's width; the narrowest
+# box of an entry is its budget; a narrower box and one nothing could show
+# are named with why.
+help_box = {
+    "scene": "Scene_Item",
+    "window": "Window_Help",
+    "area": "listWidth",
+    "room": 774,
+    "sample": 813,
+    "font": "GameFont 28",
+    "shown": True,
+    "why": "new",
+    "capture": "001-box",
+    "line": {"text": "Restores 50 HP.", "pixels": 182, "spare": 592},
+}
+runtime = {
+    "stops": [
+        {"id": "boxes-map", "status": "done"},
+        {"id": "boxes-screens", "status": "done", "stopped": ["Scene_Broken"]},
+    ],
+    "crashes": [{"stop": "boxes-screens", "note": "The game stopped: no quest."}],
+    "boxes": [
+        {**help_box, "id": "Scene_Item/Window_Help/listWidth"},
+        {**help_box, "id": "Scene_Codex/Window_CodexHelp/listWidth", "room": 366},
+        {
+            "id": "Scene_Options/Window_Options",
+            "scene": "Scene_Options",
+            "window": "Window_Options",
+            "room": 232,
+            "sample": 1164,
+            "shown": True,
+            "why": "new",
+            "line": {"text": "Command Remember", "pixels": 247, "spare": -15},
+        },
+        {
+            "id": "Scene_Battle",
+            "scene": "Scene_Battle",
+            "seen": False,
+            "why": "No troop.",
+        },
+    ],
+}
+plan = {
+    "names": [{"speaker": "Chief"}],
+    "areas": ["listWidth", "noteWidth"],
+    "sample": {"": {"cells": 100}, "listWidth": {"cells": 70}},
+}
+found = text_boxes.report(
+    runtime,
+    plan,
+    {"listWidth": 70, "noteWidth": 75},
+    text_boxes.Record(None),
+    3,
+    {"001-box": Path("/check/captures/001-box.jpg")},
+    Path("/check"),
+)
+rows = {row["id"]: row for row in found["boxes"]}
+assert found["budgets"]["listWidth"] == {
+    "box": "Scene_Codex/Window_CodexHelp/listWidth",
+    "characters": 31,
+    "suggested": 28,
+    "boxes": 2,
+}, found["budgets"]
+assert found["budgets"]["noteWidth"]["seen"] is False, found["budgets"]
+narrower = {key: row.get("narrower") for key, row in rows.items()}
+assert {
+    key: {name: value[name] for name in value if name != "note"}
+    for key, value in narrower.items()
+    if value
+} == {
+    "Scene_Item/Window_Help/listWidth": {"characters": 66, "width": 70},
+    "Scene_Codex/Window_CodexHelp/listWidth": {"characters": 31, "width": 70},
+    "Scene_Options/Window_Options": {"room": 232, "pixels": 247},
+}, narrower
+# Kept relative to the report, as a moved workspace keeps it.
+assert rows["Scene_Item/Window_Help/listWidth"]["capture"] == "captures/001-box.jpg"
+unseen = {key: row["why"] for key, row in rows.items() if row.get("seen") is False}
+assert unseen == {
+    "Scene_Battle": "No troop.",
+    "Scene_Broken": "The game stopped: no quest.",
+    "Scene_Map/names": "The game's messages name speakers, and the check found no "
+    "name box that shows them.",
+}, unseen
+# A probe of a budget's own box counts the room inside the window's padding,
+# so its smaller suggestion is the budget's; one below the smallest Line
+# width says so.
+held = [{**rows["Scene_Item/Window_Help/listWidth"], "characters": 19}]
+assert (
+    text_boxes.budgets(
+        held, ["listWidth"], 3, probes={"Scene_Item/Window_Help/listWidth": 15}
+    )["listWidth"]["suggested"]
+    == 15
+)
+assert "start at 20" in text_boxes.budgets(held, ["listWidth"], 3)["listWidth"]["note"]
+# A survey the time cap stopped, after the item screen: it says so, lists no
+# box past it as fitting, and its record answers no later ask.
+stopped = {
+    **runtime,
+    "stops": [
+        {"id": "boxes-map", "status": "done"},
+        {
+            "id": "boxes-screens",
+            "status": "failed",
+            "note": "The playtest ran out of time.",
+        },
+    ],
+    "crashes": [],
+}
+cut = text_boxes.report(
+    stopped, plan, {"listWidth": 70}, text_boxes.Record(None), 3, {}, Path("/check")
+)
+assert cut["unfinished"] and "ran out of time" in cut["budgets"]["listWidth"]["note"], (
+    cut
+)
+assert any(
+    row["id"] == "boxes-screens" and row["seen"] is False for row in cut["boxes"]
+), cut["boxes"]
+
+# Asked again with nothing changed, the check opens no box; once the game
+# changes, it plays again with the record's proof, which the window compares
+# each box with before it shows it (harness/page.js `due`).
+plays = []
+
+
+def fake_tour(data, out, stops, minutes, log, stopped, standard, boxes):
+    plays.append(boxes["proven"])
+    (out / "captures").mkdir(parents=True, exist_ok=True)
+    (out / "captures" / "001-box.jpg").write_bytes(b"jpeg")
+    box = {**help_box, "id": "Scene_Item/Window_Help/listWidth"}
+    if len(plays) > 1:
+        box = {**box, "shown": False}
+        del box["capture"]
+    return {
+        # The first play runs out of time on the screens.
+        "stops": [
+            {
+                "id": stop["id"],
+                "status": "failed"
+                if len(plays) == 1 and stop["id"] == "boxes-screens"
+                else "done",
+            }
+            for stop in stops
+        ],
+        "layout": [],
+        "boxes": [box],
+        "captures": [{"name": "001-box", "file": "captures/001-box.jpg"}],
+    }
+
+
+record = temporary / "workspace" / "layout-boxes.json"
+asked = read_widths({"width": 55, "listWidth": 70})
+real_tour = playtest_run.tour
+playtest_run.tour = fake_tour
+try:
+    checks = [
+        layout(
+            game,
+            data,
+            temporary / f"layout-{number}",
+            asked,
+            lambda _: None,
+            record=record,
+        )
+        for number in range(3)
+    ]
+    write(data / "Items.json", [None, entry(1, name="Potion", description="Heals.")])
+    checks.append(
+        layout(game, data, temporary / "layout-3", asked, lambda _: None, record=record)
+    )
+finally:
+    playtest_run.tour = real_tour
+assert len(plays) == 3 and plays[0] == {}, plays
+assert plays[1]["Scene_Item/Window_Help/listWidth"]["room"] == 774, plays
+assert [(check["shown"], check["skipped"]) for check in checks] == [
+    (1, 0),
+    (0, 1),
+    (0, 1),
+    (0, 1),
+], checks
+assert checks[0]["unfinished"] and not checks[1].get("answered"), checks[:2]
+assert checks[2]["answered"] and "Nothing changed" in checks[2]["boxes"][0]["why"]
+# A box skipped as proven keeps the record's capture, copied into its report,
+# which keeps it when a later check replaces the record's.
+kept = temporary / "layout-3" / checks[3]["boxes"][0]["capture"]
+assert kept.parent == temporary / "layout-3" / "captures" and kept.is_file(), kept
 print("ok")

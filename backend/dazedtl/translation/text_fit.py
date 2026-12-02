@@ -78,6 +78,8 @@ class TextFit:
         from .operations import scoped_running
 
         backend = self.guided.backend
+        # The fit is work the user's change queued, so it asks as a starter
+        # does: a launch check's look gives way to it (translation/jobs).
         if scoped_running(backend.running, project_id, native["id"]) or scoped_running(
             self.guided.translation.jobs.running, project_id
         ):

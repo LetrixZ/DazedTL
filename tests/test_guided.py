@@ -25,6 +25,7 @@ from dazedtl.translation import (
     derived,
     event_text,
     header_review,
+    launch_gate,
     preparation,
     speaker_setup,
 )
@@ -32,10 +33,12 @@ from dazedtl.translation.file_preview import text_fields
 from dazedtl.translation.files import digest, evidence, read_json
 from dazedtl.translation.guided import Guided, retained_position
 from dazedtl.translation.guided_inputs import GuidedInputs
+from dazedtl.translation.helper_command import helper_command
 from dazedtl.translation.release import packing_state
 from dazedtl.translation.repricing import current_rules
 from pydantic import TypeAdapter
 
+from tests import budget_share
 from tests.engine import engine_module, replaced_modules
 from tests.fonts import truetype
 from tests.game_writes import game_write
@@ -455,7 +458,9 @@ class GuidedTests(unittest.TestCase):
         self.backend.guided_run_context = lambda _pair: {"system.md": "fixture-context"}
         self.translation = SimpleNamespace(
             workspace=self.root / "profile",
-            jobs=SimpleNamespace(running=lambda: False),
+            jobs=SimpleNamespace(
+                running=Mock(return_value=False), busy=lambda **_: False
+            ),
             engine=SimpleNamespace(
                 # The Batch route the settings send a run on.
                 batch_supported=lambda _configuration: self.route,
@@ -2938,11 +2943,16 @@ class GuidedTests(unittest.TestCase):
             "manual_job": self.pending,
             "engine_schema": schema,
         }
-        self.backend.workflows.skill = lambda *_, thorough: (
-            "Investigate this game in three passes."
-            if thorough
-            else "Investigate this game."
-        )
+
+        def skill(*_, thorough, first_look, **__):
+            self.first_look = first_look
+            return (
+                "Investigate this game in three passes."
+                if thorough
+                else "Investigate this game."
+            )
+
+        self.backend.workflows.skill = skill
 
         def apply(_identity, revision, options, key, receipt):
             self.assertEqual(
@@ -2976,6 +2986,32 @@ class GuidedTests(unittest.TestCase):
             for field in schema
         }
         return report
+
+    def test_guided_setup_looks_at_the_game_in_assistant_leds_words(self):
+        # No Guided task could call the launch check, so nothing saw a Guided
+        # game start before its patch was released.
+        command = helper_command(
+            self.translation.workspace, self.identity, "launch-check"
+        )
+        named = f"LAUNCH stands for `{command}`"
+        self.speaker_report()
+        self.assertIn(named, self.first_look)
+        self.assertIn(launch_gate.first_look("LAUNCH"), self.first_look)
+
+    def test_both_width_tasks_check_every_text_box_in_assistant_leds_words(self):
+        # The layout check showed three text boxes, so the widths both tasks
+        # set missed a game's narrower ones; both read every box by the text
+        # Assistant-led's fitting step gives (playtest.layout_check).
+        from dazedtl.translation.playtest import layout_check
+
+        playtest = helper_command(self.translation.workspace, self.identity, "playtest")
+        self.speaker_report()
+        self.backend.workflows.skill = lambda *_, **__: "Investigate this game."
+        for name in ("setup", "wrap"):
+            self.assertIn(
+                layout_check(playtest, "English", "`reason`"),
+                self.guided.skill(self.identity, name)["text"],
+            )
 
     def test_speaker_findings_require_current_complete_evidence_and_never_start_paid_work(
         self,
@@ -3279,6 +3315,9 @@ class GuidedTests(unittest.TestCase):
                 self.assertEqual(read.call_count, 1)
                 self.assertEqual(guard.call_count, 1)
                 self.assertEqual(len(self.started), 1)
+                # Translate asks no gate, yet a look at the game gives way to
+                # it, as the one that says a job is running stops it first.
+                self.translation.jobs.running.assert_called_with(self.identity)
 
     def test_submission_preview_rejects_other_owner_changed_inputs_and_repeated_use(
         self,
@@ -4639,7 +4678,7 @@ class GuidedTests(unittest.TestCase):
             self.assertEqual(sorted(counting), sorted(phases))
             store = derived.store(self.folder)
             for process in list(store.processes):
-                process.wait(timeout=8)
+                process.wait(timeout=budget_share(0.8))
             # The follower saves what its reader sent once it ends.
             deadline = time.monotonic() + 2
             while store.reading and time.monotonic() < deadline:

@@ -41,6 +41,7 @@ import {
   latestApiRun,
 } from "./apiRun";
 import { ProgressPanel } from "./ProgressPanel";
+import { operating } from "./launchLooks";
 import { ImageManager } from "../images/ImageManager";
 import { ImageTextEditor } from "../images/ImageTextEditor";
 import { StatusIcon } from "../../ui/StatusIcon";
@@ -263,11 +264,7 @@ function Workspace({
   // An API run can wait hours at the provider, and the prompt hands its
   // results back to the assistant; only an operation changing the game holds
   // the prompt.
-  const operating = state.jobs.some(
-    (job) =>
-      job.kind === "operation" && ["running", "waiting"].includes(job.status),
-  );
-  const copyDisabled = operating || action.busy || draft.committing;
+  const copyDisabled = operating(state.jobs) || action.busy || draft.committing;
   const run = latestApiRun(attemptJobs(state));
   // The page's main action ends every tab's footer. A second copy, such as
   // the API run's reminder, reports under its own key beside itself.

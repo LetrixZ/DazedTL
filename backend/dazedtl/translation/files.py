@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 from dazedtl import system
+from dazedtl.freshness import Digests
 from dazedtl.storage import write_json
 
 
@@ -257,6 +258,56 @@ def read_evidence(path):
     return after, fingerprint
 
 
+def bound(root, paths):
+    """What a record keeps of the game files it stands for: each file's
+    size, time and SHA-256, which `unchanged` reads again."""
+    files = {}
+    for relative in dict.fromkeys(paths):
+        stat, sha256 = read_evidence(project_path(root, relative))
+        files[relative] = [stat.st_size, stat.st_mtime_ns, sha256]
+    return files
+
+
+# Files written again since a record was made of them are read to compare
+# them; each is read again only once it changes.
+_rewritten = Digests()
+
+
+def holds(root, path, saved):
+    """Whether a game file holds what it held when *saved* was recorded of it:
+    its size, time and SHA-256.
+
+    Its size and time say so without reading it. A file written again with
+    the same bytes, as a checkpoint restore that went back to the same files
+    writes it, still holds it: its digest tells. A record from before digests
+    were kept cannot tell, so the file reads changed.
+    """
+    if not isinstance(saved, list) or len(saved) not in (2, 3):
+        return False
+    size, modified, *fingerprint = saved
+    # Polls ask this of every file of a patch or an export, whose paths were
+    # checked as they were saved, so only one that changed is looked up as a
+    # path.
+    info = os.lstat(os.path.join(root, path))
+    if stat.S_ISREG(info.st_mode) and (info.st_size, info.st_mtime_ns) == (
+        size,
+        modified,
+    ):
+        return True
+    target = project_path(root, path)
+    info = target.stat()
+    return (
+        bool(fingerprint)
+        and info.st_size == size
+        and fingerprint == [_rewritten.file(target, info)]
+    )
+
+
+def unchanged(root, files):
+    """Whether each bound file holds what it held."""
+    return all(holds(root, path, saved) for path, saved in files.items())
+
+
 def verify_evidence(root, expected, step="Compile and review a new request plan."):
     """Refuses work bound to files *expected* hashes once one changed,
     naming the files and the *step* that binds the work to them again."""
@@ -313,3 +364,29 @@ def write_project_json(root, relative, value):
     path = project_path(root, relative, exists=False)
     write_json(path, value)
     return path
+
+
+def size(count, of=None):
+    """How many bytes *count* is, as "300.5 MB"; with *of*, how much of that
+    total it is, both in the total's unit, as "14.7 of 104.9 MB". Such an
+    amount in GB or more has two decimals, as "1.23 of 2.20 GB", so while a
+    file is written it moves about as often as one in MB does, instead of
+    once every 100 MB."""
+    total, scale = count if of is None else of, 1
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if total < 1000 or unit == "TB":
+            break
+        total /= 1000
+        scale *= 1000
+    decimals = 2 if of is not None and scale >= 1_000_000_000 else 1
+
+    def shown(value):
+        if unit == "bytes":
+            return f"{value:,.0f}"
+        return f"{value / scale:.{decimals}f}"
+
+    return (
+        f"{shown(count)} {unit}"
+        if of is None
+        else f"{shown(count)} of {shown(of)} {unit}"
+    )

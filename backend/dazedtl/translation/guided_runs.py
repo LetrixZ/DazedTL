@@ -355,7 +355,7 @@ class GuidedRuns:
             or latest.get(APPROVAL)
             or latest.get("status") in {"ready", "running", "waiting"}
             or scoped_running(self.guided.backend.running, project_id, native["id"])
-            or scoped_running(self.guided.translation.jobs.running, project_id)
+            or self.guided.translation.jobs.busy(project_id, looks=True)
         ):
             return
         path = self.guided.path(project_id, "published-names")

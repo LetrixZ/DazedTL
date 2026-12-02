@@ -11,6 +11,10 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from dazedtl.translation.assistant_tasks import KINDS as TASKS
+from dazedtl.translation.claims import POLICY as HAND_OUT
+from dazedtl.translation.launch_gate import STEPS as LAUNCH_STEPS
+from dazedtl.translation.len_steps import BRIEFED as PHASES
 from dazedtl.translation.organize import EXAMPLE as UNITS_EXAMPLE
 from dazedtl.translation.service import OPERATIONS
 
@@ -167,6 +171,21 @@ def wait_playtest(workspace, params, result, minutes):
     return call(workspace, "translation_playtest", status) if settled else result
 
 
+def launched(workspace, project_id, operation):
+    """Waits while the launch check starts the game and reads its window,
+    then replies with what it saw, or for a look that was stopped with why
+    it saw nothing; a check that could not run fails the command."""
+    params = {"project_id": project_id, "run_id": operation["id"]}
+    while operation["status"] in {"ready", "running", "waiting"}:
+        time.sleep(1)
+        operation = call(workspace, "translation_run", params)
+    if operation["status"] == "stopped" and operation["result"]:
+        return operation["result"]
+    if operation["status"] != "complete":
+        raise ValueError(operation["message"])
+    return operation["result"]
+
+
 def wait_capture(workspace, params, result, minutes):
     """Waits while the game shows the shortened labels, then returns how each
     one shows on its screen."""
@@ -192,6 +211,72 @@ def main():
     parser.add_argument("--project", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("state")
+    orchestrate = commands.add_parser(
+        "orchestrate",
+        help="Assistant-led: what comes next in the job, for the session its starting "
+        "prompt is pasted into, with the one-line prompt of each worker to start",
+    )
+    orchestrate.add_argument(
+        "--answer",
+        metavar="TEXT",
+        help="One line: the user's answer to what a phase's worker needed, which "
+        "the phase's next brief carries",
+    )
+    finish = commands.add_parser(
+        "finish",
+        help="Assistant-led: a phase's last command, saying it is done, or with "
+        "--blocked what it needs from the user",
+    )
+    finish.add_argument("--phase", choices=PHASES, required=True)
+    finish.add_argument(
+        "--worker",
+        metavar="NAME",
+        help="The worker finishing the phase it holds; without it, the session "
+        "finishes a phase it does itself",
+    )
+    finish.add_argument(
+        "--blocked",
+        metavar="NEED",
+        help="One line: what the phase needs from the user to go on",
+    )
+    task = commands.add_parser(
+        "task",
+        help="Guided: a copied task's text for the worker named or with --alone for "
+        "this session itself, its end report with --finish, its holder freed with "
+        "--release, or where it stands and what comes next",
+    )
+    task.add_argument("--kind", choices=TASKS, required=True)
+    task_caller = task.add_mutually_exclusive_group()
+    task_caller.add_argument("--worker", metavar="NAME")
+    task_caller.add_argument(
+        "--alone",
+        metavar="WHY",
+        help="One line: the user's words telling you to work alone, or why you can't "
+        "start subagents",
+    )
+    task_step = task.add_mutually_exclusive_group()
+    task_step.add_argument(
+        "--finish",
+        action="store_true",
+        help="The task's last command: its worker, or this session working alone, "
+        "says it is done, or with --blocked what it needs from the user",
+    )
+    task_step.add_argument(
+        "--release",
+        action="store_true",
+        help="Free the task from the worker holding it",
+    )
+    task_step.add_argument(
+        "--answer",
+        metavar="TEXT",
+        help="One line: the user's answer to what the task's worker needed, which "
+        "its next worker's text carries",
+    )
+    task.add_argument(
+        "--blocked",
+        metavar="NEED",
+        help="With --finish: one line, what the task needs from the user to go on",
+    )
     images = commands.add_parser(
         "images",
         help="Read the selected project's indexed images, scoped handoffs and saved reports; "
@@ -338,8 +423,10 @@ def main():
         type=Path,
         metavar="WIDTHS",
         help="Show English at the widths in a JSON file, such as "
-        '{"width": 55, "faceWidth": 50, "listWidth": 70, "messageRows": 4}, in the '
-        "game's message and help windows, and capture each; it keeps its own report",
+        '{"width": 55, "faceWidth": 50, "listWidth": 70, "noteWidth": 70, "messageRows": 4}, '
+        "in the game's message and help windows, then find every text box the game draws "
+        "text in, each with its own width, and capture each; asked again while nothing "
+        "changed it starts nothing, and it keeps its own report",
     )
     playtest.add_argument(
         "--stops",
@@ -407,7 +494,7 @@ def main():
     )
     hook_probes = commands.add_parser(
         "hook-probes",
-        help="For a patch carrying a BepInEx plugin: write each exported line as the game shows it, placeholders filled, for the plugin's self-test to answer; --check judges its answers, which packaging waits for",
+        help="For a patch carrying a BepInEx plugin: write each exported line as the game shows it, placeholders filled, for the plugin's self-test to answer; --check judges its answers and reports the lines that are not clean, which nothing waits for",
     )
     hook_probes.add_argument(
         "--check",
@@ -417,6 +504,119 @@ def main():
     hook_probes.add_argument(
         "--keep",
         help="With --check: the Japanese punctuation this game's English keeps on purpose, such as ＜＞, which its notes record",
+    )
+    launch_check = commands.add_parser(
+        "launch-check",
+        help="Start the game the way a double-click does on this computer, read its window's title and how much of its picture is drawn, and close it again; prints what it saw, with the picture saved in the game folder for you to look at. "
+        "Asking again for a --step while what it looked at is unchanged starts nothing and prints the last look's record, which costs nothing, "
+        "and DazedTL starts the game at most twice for a step until that changes. "
+        "A look gives way to other work started in DazedTL and then prints Not looked with the reason, which counts as no look",
+    )
+    launch_check.add_argument(
+        "--exe",
+        help="The program the game's player starts, as a path inside the game folder, where DazedTL cannot tell which one it is",
+    )
+    launch_check.add_argument(
+        "--step",
+        choices=LAUNCH_STEPS,
+        help="Check the game at one of the points of its work: untouched, before any other work; canary, the first "
+        "translated text installed, before bulk translation; final, the finished build. It reports a fact and holds "
+        "nothing back",
+    )
+    launch_check.add_argument(
+        "--text",
+        action="append",
+        metavar="TEXT",
+        help="With --step canary or final: a translated text the game shows once it is open, to look for in the "
+        "picture; repeat for each. A later check of the step keeps the texts it had",
+    )
+    launch_check.add_argument(
+        "--again",
+        action="store_true",
+        help="With --step: start the game although the step's record would answer, as when its picture caught a game still loading; "
+        "it counts toward the step's two looks, which a new build, changed files or an official update of the game start again",
+    )
+    launch_check.add_argument(
+        "--looked",
+        action="extend",
+        nargs="*",
+        metavar="TEXT",
+        help="With --step: start nothing, and record each text you read in the picture its last check saved, or none "
+        "when you looked and read none",
+    )
+    launch_check.add_argument(
+        "--problem",
+        metavar="SENTENCE",
+        help="With --step final: start nothing, and tell the user of a problem with the game you could not fix, in one "
+        "plain sentence saying what is wrong and what would fix it. DazedTL shows it beside the build, blocking nothing, "
+        'until the patch\'s files change; --problem "" takes it back once it is fixed',
+    )
+    launch_check.add_argument(
+        "--report",
+        action="store_true",
+        help="Start nothing: print the last check, whether the patch's files are still the ones it saw, and where the steps stand",
+    )
+    screen_proof = commands.add_parser(
+        "screen-proof",
+        help="Prove the game's screens on a copy of it, started only on a hidden display or desktop, never the game itself: "
+        "begin copies the game into DazedTL's workspace with the driver kept for it (--original: the recorded untouched game of "
+        "this version); look starts a copy for a point and keeps what its driver wrote, each unique text box pictured once and "
+        "at most 50 pictures for this version of the game; status reads the one record; save keeps a copy's driver files for "
+        "later copies; notes reads or keeps an engine's recipe draft; end deletes the copies. A look is no launch-check look, "
+        "and every refusal is a named skip, never a pass",
+    )
+    screen_proof.add_argument(
+        "action", choices=("begin", "look", "status", "save", "notes", "end")
+    )
+    screen_proof.add_argument(
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help="With save: the copy's files to keep, as paths inside it; with notes: the engine",
+    )
+    screen_proof.add_argument(
+        "--original",
+        action="store_true",
+        help="With begin: copy the recorded untouched game of this version instead of the game as it is",
+    )
+    screen_proof.add_argument(
+        "--exe",
+        help="With begin: the program the game's player starts, as a path inside the game folder, where DazedTL cannot tell",
+    )
+    screen_proof.add_argument(
+        "--copy",
+        choices=("build", "original"),
+        help="With look and save: which copy (build unless named)",
+    )
+    screen_proof.add_argument(
+        "--point",
+        choices=("measure", "check", "prove", "change"),
+        help="With look: the point it is made for; a build gets measure 2, check 2, prove 6 and change 2 looks, and one "
+        "measuring look while no look has measured it",
+    )
+    screen_proof.add_argument(
+        "--until",
+        metavar="FILE",
+        help="With look: keep the game running, within 180 seconds, until the driver writes this file, a path inside the copy",
+    )
+    screen_proof.add_argument(
+        "--driver",
+        choices=("works", "skipped"),
+        help="With status: keep that the driver works for this game, or with --why that it is set aside and why",
+    )
+    screen_proof.add_argument(
+        "--saves",
+        choices=("inside", "outside"),
+        help="With status and --why: keep where the engine saves, as its section of the skill says; a copy that cannot get "
+        "a home of its own is looked at only for an engine that saves inside its folder",
+    )
+    screen_proof.add_argument("--why", help="With --driver or --saves: one sentence")
+    screen_proof.add_argument(
+        "--save",
+        type=Path,
+        dest="draft",
+        metavar="FILE",
+        help="With notes: keep this file as the engine's recipe draft on this computer",
     )
     speakers = commands.add_parser(
         "speakers",
@@ -489,12 +689,21 @@ def main():
         help="Only after auditing that the units cover every line in scope",
     )
     organize.add_argument(
+        "--hand-out",
+        choices=(HAND_OUT,),
+        help="Hand an Assistant only run's requests to workers, each a subagent the "
+        "session that organizes it starts; your prompt says when to give it",
+    )
+    organize.add_argument(
         "--resend-cold",
         action="store_true",
         help="Translate again the lines whose translation came from a request sent without the lines before it in its group, as organizes before DazedTL added that context sent them; a corrected or imported line keeps its translation, and later organizes keep the new ones",
     )
     for name in (
         "run",
+        "brief",
+        "next",
+        "release",
         "stop",
         "start",
         "request",
@@ -511,9 +720,17 @@ def main():
                 "start": "Resume a run the user approved in DazedTL",
                 "results": "Write the run's accepted translations by line ID to a file for injection; replies with counts only",
                 "decline": "Assistant only: set aside a request you won't translate so another model can finish it",
+                "brief": "Assistant-led: with --phase, a phase's steps for its worker; with --run, an Assistant "
+                "only run's worker rules, what its requests share and its first request; under the worker's "
+                "name, or with --alone for this session itself",
+                "next": "Assistant only: the next request of a worker's run",
+                "release": "Assistant-led: hand a request a worker holds back to the run at once, or with "
+                "--phase free a phase from the worker holding it",
             }.get(name),
         )
-        child.add_argument("--run", required=True)
+        child.add_argument("--run", required=name not in {"brief", "release"})
+        if name in {"brief", "release"}:
+            child.add_argument("--phase", choices=PHASES)
         if name == "run":
             child.add_argument(
                 "--wait",
@@ -536,8 +753,36 @@ def main():
                 help="A request of this run, or an earlier one whose lines organize kept for it, as its progress export row names it",
             )
             child.add_argument("--output", type=Path)
-        if name in {"accept", "decline", "review", "resolve-uncertain"}:
-            child.add_argument("--batch", required=True)
+        if name == "brief":
+            caller = child.add_mutually_exclusive_group()
+            caller.add_argument("--worker", metavar="NAME")
+            caller.add_argument(
+                "--alone",
+                metavar="WHY",
+                help="One line: the user's words telling you to work alone, or why you can't start subagents",
+            )
+            child.add_argument(
+                "--helper",
+                metavar="LABEL",
+                help="With --run and --worker: the AI helper this worker runs on, when not the one of the session that started it",
+            )
+        if name == "next":
+            child.add_argument("--worker", metavar="NAME", required=True)
+        if name in {"accept", "decline"}:
+            child.add_argument(
+                "--worker",
+                metavar="NAME",
+                help="The worker saving or declining a request it holds",
+            )
+        if name == "accept":
+            child.add_argument(
+                "--next",
+                action="store_true",
+                dest="then_next",
+                help="With --worker: print the worker's next request",
+            )
+        if name in {"accept", "decline", "review", "resolve-uncertain", "release"}:
+            child.add_argument("--batch", required=name != "release")
         if name == "decline":
             child.add_argument(
                 "--reason",
@@ -600,6 +845,103 @@ def main():
                     params["root"] = args.root
             if args.command == "window-title" and args.title is not None:
                 params["title"] = args.title
+            if args.command == "launch-check":
+                looked = args.looked is not None
+                told = args.problem is not None
+                if sum((args.report, looked, told)) > 1:
+                    parser.error("--report, --looked and --problem go one at a time")
+                if (args.report or looked or told) and (
+                    args.exe or args.text or args.again
+                ):
+                    parser.error(
+                        "--exe, --text and --again start a check, which --report, "
+                        "--looked and --problem do not"
+                    )
+                if told and args.step != "final":
+                    parser.error("--problem goes with --step final")
+                if args.again and not args.step:
+                    parser.error("--again goes with --step")
+                if args.report and args.step:
+                    parser.error("--report prints every step")
+                if (args.text or looked) and not args.step:
+                    parser.error("--text and --looked go with --step")
+                if args.report:
+                    params["report"] = True
+                else:
+                    for key, value in (
+                        ("executable", args.exe),
+                        ("step", args.step),
+                        ("texts", args.text),
+                        ("looked", args.looked),
+                        ("again", args.again or None),
+                        ("problem", args.problem),
+                    ):
+                        if value is not None:
+                            params[key] = value
+            if args.command == "screen-proof":
+                action = args.action
+                allowed = {
+                    "begin": {"--original", "--exe"},
+                    "look": {"--copy", "--point", "--until"},
+                    "status": {"--driver", "--saves", "--why"},
+                    "save": {"--copy"},
+                    "notes": {"--save"},
+                    "end": set(),
+                }[action]
+                stray = [
+                    name
+                    for name, value in (
+                        ("--original", args.original),
+                        ("--exe", args.exe),
+                        ("--copy", args.copy),
+                        ("--point", args.point),
+                        ("--until", args.until),
+                        ("--driver", args.driver),
+                        ("--saves", args.saves),
+                        ("--why", args.why),
+                        ("--save", args.draft),
+                    )
+                    if value not in (None, False) and name not in allowed
+                ]
+                if stray:
+                    parser.error(
+                        f"{' and '.join(stray)} "
+                        + ("does" if len(stray) == 1 else "do")
+                        + f" not go with {action}"
+                    )
+                if action == "look" and not args.point:
+                    parser.error("look needs --point")
+                if action == "save" and not args.names:
+                    parser.error("save needs the copy's files to keep")
+                if action == "notes" and len(args.names) != 1:
+                    parser.error("notes needs the engine's name")
+                if action not in {"save", "notes"} and args.names:
+                    parser.error(f"{action} takes no names")
+                if (args.driver == "skipped" or args.saves) and not args.why:
+                    parser.error(
+                        '--driver skipped and --saves need --why "<one sentence>"'
+                    )
+                if args.why and not (args.driver or args.saves):
+                    parser.error("--why goes with --driver or --saves")
+                params["step"] = action
+                for key, value in (
+                    ("original", args.original or None),
+                    ("executable", args.exe),
+                    ("copy", args.copy),
+                    ("point", args.point),
+                    ("until", args.until),
+                    ("driver", args.driver),
+                    ("saves", args.saves),
+                    ("why", args.why),
+                ):
+                    if value is not None:
+                        params[key] = value
+                if action == "save":
+                    params["files"] = args.names
+                if action == "notes":
+                    params["engine"] = args.names[0]
+                    if args.draft is not None:
+                        params["text"] = args.draft.read_text(encoding="utf-8-sig")
             if args.command == "hook-probes" and args.keep and not args.check:
                 parser.error("--keep goes with --check")
             if args.command == "hook-probes" and args.check:
@@ -689,7 +1031,76 @@ def main():
                 params["complete"] = args.complete
                 if args.resend_cold:
                     params["resend_cold"] = True
-            if args.command in {"accept", "decline", "review", "resolve-uncertain"}:
+                if args.hand_out:
+                    params["hand_out"] = args.hand_out
+            if args.command in {"brief", "release"} and (args.run is None) == (
+                args.phase is None
+            ):
+                parser.error(f"{args.command} needs --run or --phase")
+            if args.command == "release":
+                method = "translation_release_request"
+                if args.phase:
+                    if args.batch is not None:
+                        parser.error("--batch goes with --run")
+                    method = "translation_phase_release"
+                    params["phase"] = args.phase
+                elif args.batch is None:
+                    parser.error("release --run needs --batch")
+            if args.command == "brief":
+                if args.phase:
+                    method = "translation_phase_brief"
+                    params["phase"] = args.phase
+                    if args.helper is not None:
+                        parser.error("--helper goes with --run")
+                elif args.worker is None and args.alone is None:
+                    parser.error("brief needs --worker NAME")
+                if args.helper is not None and args.worker is None:
+                    parser.error("--helper goes with --worker")
+                for key in ("worker", "helper", "alone"):
+                    if getattr(args, key) is not None:
+                        params[key] = getattr(args, key)
+            if args.command == "orchestrate" and args.answer is not None:
+                params["answer"] = args.answer
+            if args.command == "task":
+                method = "guided_task"
+                if args.blocked is not None and not args.finish:
+                    parser.error("--blocked goes with --finish")
+                if (args.release or args.answer is not None) and (
+                    args.worker is not None or args.alone is not None
+                ):
+                    parser.error("--release and --answer are the orchestrator's own")
+                if args.finish and args.alone is not None:
+                    parser.error(
+                        "finish a task you do alone with --finish and no --alone"
+                    )
+                params["kind"] = args.kind
+                for key in ("worker", "alone", "blocked", "answer"):
+                    if getattr(args, key) is not None:
+                        params[key] = getattr(args, key)
+                for key in ("finish", "release"):
+                    if getattr(args, key):
+                        params[key] = True
+            if args.command == "finish":
+                method = "translation_phase_finish"
+                params["phase"] = args.phase
+                for key in ("worker", "blocked"):
+                    if getattr(args, key) is not None:
+                        params[key] = getattr(args, key)
+            if args.command == "next":
+                params["worker"] = args.worker
+            if args.command in {"accept", "decline"} and args.worker is not None:
+                params["worker"] = args.worker
+            if args.command == "accept" and args.then_next:
+                if args.worker is None:
+                    parser.error("--next goes with --worker")
+                params["then_next"] = True
+            if args.command in {
+                "accept",
+                "decline",
+                "review",
+                "resolve-uncertain",
+                "release",
+            } and not getattr(args, "phase", None):
                 params["batch_id"] = args.batch
             if args.command == "decline":
                 params["reason"] = args.reason
@@ -737,6 +1148,19 @@ def main():
             result = call(args.workspace, method, params)
             if args.command in {"compile", "organize"}:
                 result = prepared(args.workspace, args.project, result)
+            if args.command == "launch-check":
+                if "operation" in result:
+                    result = launched(args.workspace, args.project, result["operation"])
+                elif "record" in result:
+                    result = result["record"]
+                elif args.looked is not None:
+                    result = result["looked"]
+            if args.command == "screen-proof":
+                result = (
+                    launched(args.workspace, args.project, result["operation"])
+                    if "operation" in result
+                    else result["answer"]
+                )
             if args.command == "run" and args.wait > 0:
                 result = wait(args.workspace, params, result, args.wait)
             if args.command == "qa" and not args.check:

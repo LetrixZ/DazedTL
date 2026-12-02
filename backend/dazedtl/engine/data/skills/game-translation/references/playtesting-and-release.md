@@ -7,11 +7,67 @@ does not leak your workspace.
 
 ---
 
+## See the game run at three points
+
+Sacrificial Saint Charlotte was translated whole, packaged and reported working, and its user's double-click showed a Japanese title, Japanese menus and a black picture.
+Its canary and final build had been proved by a simulated start, which skips the launcher and the patch's hook, and the look at the game had been left for later.
+DazedTL now starts the game itself, as its user's double-click does, and reads that game's window alone.
+
+| Point | Command | What you look for |
+| --- | --- | --- |
+| The untouched game, before any other work | `launch-check --step untouched` | It opens, stays open and draws. |
+| The canary, installed, before bulk translation | `launch-check --step canary --text ...` | The same, and the strings you named, in the picture. |
+| The finished build, before `operation package` | `launch-check --step final --text ...` | As the canary; a look is of the files as they were, so look again at changed ones. |
+
+Each look ends in one fact, with what was started, where, and a sentence on what its window showed:
+
+- **Could not look**: the reason is this computer, such as a screen that is off or locked, a game already open or nothing here that opens such a file, and nothing was started or seen of the start.
+  It says nothing about the game, so never report it as the game failing.
+- **Started, no picture**: the game's program came up, and nothing showed or pictured its window, for the reason the summary gives; `start` says what the start showed, which is all this look saw.
+  Report those facts as that, and go on; like a look that could not look, it spends none of a step's two looks.
+  A game that closed by itself before any picture is judged as one whose window drew and then closed.
+- **Did not start**: the reason is the game's own file or its start.
+- **No window**: none came in time, or the game closed before one did.
+- **Blank picture**: the window's picture is blank or mostly blank.
+- **A window drew, then closed**: the game closed by itself, so no reading of its picture is taken.
+- **A window drew**: it drew and stayed; nobody has read the translation in it.
+- **Translation seen** and **Translation not shown**: at least one of the strings you named was read in the picture, or none was.
+
+Beside any of them, `start` gives what the start itself showed, picture or not: whether the game's program came up (`ran`), the `seconds` it ran, and how it `ended`: `asked`, it closed when DazedTL asked it to; `forced`, DazedTL ended it; or `itself`, with the exit `code` where it is known.
+The window, when one came, is in `window`, and the summary says the same in words.
+Where the patch's BepInEx plugin has a probe list written, `probes` says whether its self-test wrote answers during this start and for how many probes; `hook-probes --check` still judges them.
+
+What you do with it:
+
+- Each look saves the window's picture: open it, look at it, and record what you read with `launch-check --step <step> --looked "<text>"`, once per text, or `--looked` alone when you read none.
+  Name only what the picture shows, whatever the title says: it counts for nothing.
+- Judge the fact yourself: the build, this computer, a launcher, a slow start, or a screen with no text.
+  A window may be a launcher or an error message, so the fact alone never says the game works.
+- Fix what is the build's and look again.
+  DazedTL starts the game at most twice for a step while what it looks at is unchanged, `--again` included, and after that prints the last look's record instead; a new build, changed files or an official update of the game start the count again.
+  What you could not fix or see you tell the user plainly, the untouched game's before any other work, and go on: no look holds back translation or packaging.
+  Never report more than the look did.
+- The user sees nothing of a look in DazedTL unless you tell them.
+  For a problem with the finished build you could not fix, or a look neither way could make when that matters for the build, run `launch-check --step final --problem "<sentence>"` with one plain sentence for the user saying what is wrong and what would fix it.
+  DazedTL shows it beside the build, blocking nothing, until the patch's files change; once it is fixed, `--problem ""` takes it back.
+- Asking again for a step while what it looked at is unchanged starts nothing and costs nothing: a look in which a window drew and stayed answers from its record, under `recorded` with when it was made.
+  Use `--again` only when something the files don't show changed, such as a picture that caught the game still loading.
+- A look runs only while nothing else does in DazedTL, and gives way to whatever you or the user start there: it is stopped, the game it started is closed, and the other work goes ahead.
+  A stopped look prints **Not looked** with the reason; it says nothing about the game and counts as no look, so ask again when you still need it.
+  Asked for while other work runs, such as an API run, `launch-check` prints that it did not look; leave that work running and ask again once it has ended.
+- On KDE Plasma a look tries a hidden display of its own first, and on Windows a hidden desktop, which nobody sees, then the real screen while it is on and unlocked; `where` names the way its fact comes from, and `tried` what each way returned.
+  Leave a blank picture or a missing window seen only on a hidden display or a hidden desktop alone until the real screen shows the same, and when neither way could look, report each way's reason.
+- A later look the same way as the untouched game's adds `compared`: its window's size, its seconds and whether its picture is the same, as plain facts for you to judge; after an official update there is nothing to compare with.
+- Nothing stands in for a look: no simulated start, no start of the engine or player without the game's own launcher, no capture of your own, no note in `status.md`.
+
+Proving that the text fits its boxes on screen is `screen-proof.md`'s, on a copy of the game, for the screen-proof points DazedTL is adding to the working steps; run it only where a step names it, and it never stands in for these looks.
+
 ## Run a CANARY before a single line is translated
 
 Ship six obviously-English strings - the window title, the game title, two or
-three system buttons, one map name - build the patch, install it, launch, and
-look. Then uninstall.
+three system buttons, one map name - build the patch, install it, run
+`launch-check --step canary` with the ones the game shows as soon as it is open,
+and read the picture it saves. Then uninstall.
 
 The point is to prove the DELIVERY path while the text is still 100% Japanese,
 so a failure is unambiguous. Run it after a real translation instead and a
@@ -19,15 +75,12 @@ Japanese screen could be the loader hook, the archive scramble, the injector,
 the file naming, or the translation itself, and telling those apart costs hours.
 Doing it first costs ten minutes and it does not need the API at all.
 
-**Pick canary strings that are visible without playing**, so the check is
-mechanical rather than a screenshot you squint at. A window title is ideal:
-`Get-Process <player> | Select MainWindowTitle` answers it from a script.
-
-If you cannot capture or see the game window, the mechanical checks are the
-canary: the strings read back from the installed files, survive the engine's
-round trip, and show in a scripted window-title read where the engine allows.
-Record the visual look as pending in `status.md` and continue; do not stop the
-run or ask the user to look.
+**Pick canary strings that are visible without playing**, so the check needs no
+input: the launch check saves the title screen for you to read. Text the
+untouched game already shows proves nothing, and the window's title, which some
+patches set apart from the text, shows none of them.
+The strings must also read back from the installed files and survive the
+engine's round trip, beside the launch check and never in its place.
 
 It earns its place on the first run. On a Bakin game the canary changed
 `GameSettings.meta.title` and the title bar stayed Japanese - because the window
@@ -392,6 +445,7 @@ a Git pointer is not a usable drop-in file. Use repository-local settings and
 the established binary policy without changing global Git configuration.
 
 The window title is `<English title> v<game version> | TL: <translator>`, which the project helper's `window-title` prints exactly from Settings and the game's registered version; it belongs in the field or runtime call that sets the visible caption.
+It leaves ` v<game version>` out while no version is registered, or only the label [project-lifecycle.md](project-lifecycle.md) gives a game that states none.
 Preserve separate internal project IDs and save-directory names, then read the exact title from the running process.
 A title change does not imply a logo redraw.
 See [engine-gamemaker.md](engine-gamemaker.md) for the measured case.

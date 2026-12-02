@@ -8,9 +8,9 @@
   Run sessions in parallel only for areas that share no files, and never collect several feature branches to merge together at release time.
 - Put problems you notice outside the task under New in the bug list (`~/DazedTranslations/DazedTL-bugs.md`) instead of fixing them; the `dazedtl-triage` skill works through it.
 - Run every session and subagent you start or propose on Fable 5.2 or Opus 5.5 as the `scope` skill picks, never Sonnet or Haiku, and pass its effort explicitly by how hard the task is: `xhigh` for highly complex tasks and the queue coordinator; `high` for most tasks; `medium` for easier ones, such as a known one-area fix, a merge or a push; `low` for trivial mechanical ones.
-  Keep at most two delegated sessions or subagents running at once, and start a follow-up without asking only when it is mandatory: a real bug a user can hit that gives wrong output or text, costs money, loses or corrupts saved data, leaks a credential, or fails a run.
+  Keep at most three delegated sessions or subagents running at once, and start a follow-up without asking only when it is mandatory: a real bug a user can hit that gives wrong output or text, costs money, loses or corrupts saved data, leaks a credential, or fails a run.
   Put every other follow-up under New in the bug list for triage instead of queuing it.
-  A landing's evaluator (dazedtl-land skill, Evaluate step) takes its author's place in the two-agent count while its author waits, and counts as one when its author is not delegated.
+  A landing's evaluator (dazedtl-land skill, Evaluate step) takes its author's place in the three-agent count while its author waits, and counts as one when its author is not delegated.
   A session that starts others runs at the highest effort and model it hands out, since `start_session` cannot start one above its starter's.
 - Before fixing a bug, read the git history of the code involved.
   At a behavior's third fix, propose a rework only if a study shows it does more good than harm (`dazedtl-triage` skill); patch the bug meanwhile, even while a rework is held.
@@ -35,7 +35,7 @@
 
 - Run `node scripts/test.mjs` for foundation or shared behavior changes, and `node scripts/build.mjs` for any code change; it runs the formatting, lint and type checks.
   [Checks](docs/development.md#checks) lists what each covers, focused test commands, and the formatter.
-- Run the [live test](docs/development.md#live-test) for platform-specific changes; [platformPaths](scripts/land-lock.mjs) marks their paths (add any it lacks), and land.mjs lands them only once CI passes on Windows and Linux.
+- Run the [live test](docs/development.md#live-test) for platform-specific changes; [platformPaths](scripts/land-lock.mjs) marks their paths (add any it lacks), and land.mjs lands them only once CI's landingJobs pass on Windows and Linux.
 - Test every new feature end to end on Linux, as a user would, before reporting it done.
 - Reproduce bugs and test features end to end from a [test scenario](docs/development.md#test-scenarios).
   When none fits, add a scenario, game variant or stand-in mode there instead of building a private kit of games, profiles, providers or drivers.

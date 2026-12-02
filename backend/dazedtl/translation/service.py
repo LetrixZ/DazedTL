@@ -1,5 +1,6 @@
 """One project service shared by the Electron UI and the external agent helper."""
 
+import contextlib
 import json
 import re
 import threading
@@ -16,11 +17,8 @@ from util.target_text import dialogue_typography
 from dazedtl.actions import history_label
 from dazedtl.compatibility import estimate_prices
 from dazedtl.compatibility.estimate_prices import usage_cost
-from dazedtl.compatibility.translation import (
-    gameupdate_engine_names,
-    gameupdate_offered,
-)
-from dazedtl.freshness import Basis, Change, compare
+from dazedtl.compatibility.translation import gameupdate_offered
+from dazedtl.freshness import Basis, Change, Digests, compare
 from dazedtl.languages import pair_note
 from dazedtl.settings import language_pair
 from dazedtl.settings.execution import (
@@ -38,23 +36,28 @@ from . import (
     backups,
     census,
     checkpoint_records,
+    claims,
     delivery,
     exchange,
     hook_probes,
+    launch_check,
+    launch_gate,
+    len_steps,
     manual,
     name_codes,
     organize,
     originals,
+    phases,
     progress_report,
     repricing,
     run_compiler,
+    screen_proof,
     skill_users,
     tool_feedback,
     unit_results,
     units_qa,
 )
 from .assistant_release import AssistantRelease, PackageRefusal
-from .census import HELP_SEGMENT
 from .compilation import verify_compilation
 from .files import (
     digest,
@@ -83,8 +86,8 @@ from .operations import (
     require_baseline,
     require_run_baseline,
     runtime_manifest,
+    translation_files,
 )
-from .playtest import game_fixes, layout_check
 from .project import (
     ADDED,
     MANUAL,
@@ -102,12 +105,10 @@ from .requests import (
     repriceable,
     sent_text,
 )
-from .result_checks import CHECK_STEP
 from .results import (
     QUOTES,
     TYPOGRAPHY,
     Results,
-    exported,
     left_lines,
     review_digest,
     run_quotes,
@@ -218,6 +219,9 @@ OPERATIONS = {
         history_label("git_setup"),
         {"version", "original", "untranslated", "manifest"},
     ),
+    # Corrects the label git_setup or a game update recorded, as when a game
+    # that stated no version got the placeholder and the user then gave it.
+    "relabel_version": ("Correct the recorded game version", {"version"}),
     "line_widths": ("Save the game's Line widths", {"widths"}),
     "write_rpgmaker": (
         "Write source-preserving game JSON",
@@ -256,6 +260,24 @@ QA_OPERATIONS = {
     "text_qa": ("Prepare text QA", {"focus", "everything"}),
 }
 
+# The methods whose Release shows the finished build's launch check.
+LAUNCH_METHODS = ("len", "guided")
+
+# The launch check's own step, which only its launch-check command starts
+# (launch_check), never the helper's operation command.
+LAUNCH_OPERATIONS = {
+    launch_check.ACTION: (
+        launch_check.LABEL,
+        {"executable", "step", "texts"},
+    ),
+    # A screen proof's begin and look, which only its screen-proof command
+    # starts (screen_proof).
+    launch_check.SCREEN_PROOF: (
+        screen_proof.LABEL,
+        {"step", "kind", "executable", "point", "until"},
+    ),
+}
+
 # The Image Manager's progress as Len image records, which the app writes.
 IMAGE_UNITS = WORK + "/work/image-units.json"
 
@@ -288,15 +310,36 @@ class Translation:
         self.settings = settings
         self.engine = engine
         self.jobs = jobs or Jobs(workspace, settings.adapter.allow_providers)
+        # What screen proofs a crash left in the workspace goes as DazedTL
+        # starts (screen_proof `sweep`), beside it, since a whole copy takes
+        # a while; a failure there keeps nothing back.
+        threading.Thread(
+            target=self._sweep,
+            args=(screen_proof.now(),),
+            name="screen-proof sweep",
+            daemon=True,
+        ).start()
         self.contacts = {}
         self.contact_lock = threading.Lock()
         # The API server installs handlers for the retained legacy run actions.
         self.legacy_actions: dict[str, Callable[..., Any]] = {}
         # And the Image Manager's progress for Assistant-led image records.
         self.image_units: Callable[[str], dict | None] | None = None
+        # And where Text QA's review stands, which orchestrate reads.
+        self.review_state: Callable[[str], dict | None] | None = None
+        # And, from Guided, the files a Guided project's patch holds
+        # (GuidedRelease.release_paths), which its launch check stands for.
+        self.guided_patch: Callable[[str, Path], list[str]] | None = None
         self.game_update = GameUpdate(self)
         self.window_titles = WindowTitle(self)
         self.releases = AssistantRelease(self)
+        # Each patch's plugin files as its manifest lists them, which polls
+        # ask for; DazedTL's own files beside them are no plugin's.
+        self.plugins = Digests(limit=64)
+
+    def _sweep(self, started):
+        with contextlib.suppress(OSError, ValueError):
+            screen_proof.sweep(self.workspace, started)
 
     def project(self, identity):
         record = self.projects.get(identity)
@@ -544,6 +587,25 @@ class Translation:
         record, project = self.project(project_id)
         selected = self.options(project)
         warnings = []
+        # A relabel of the game's version whose worker ended midway is
+        # finished or undone before anything reads its commits or records.
+        if checkpoint_records.unsettled(project.root) and not self.jobs.busy(
+            project_id, looks=True
+        ):
+            try:
+                checkpoint_records.settle(
+                    checkpoint_records.Records(
+                        project.root,
+                        self.workspace,
+                        project_id,
+                        checkpoint_records.publications(self.settings.adapter, record),
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                warnings.append(
+                    "Correcting the game's recorded version did not finish. "
+                    "Run operation relabel_version again."
+                )
         try:
             progress = self.engine.progress(project.root, selected["options"])
         except ValueError, OSError, TypeError, KeyError:
@@ -604,6 +666,14 @@ class Translation:
             "release": self.releases.view(project_id, project.root, saved_lifecycle)
             if record.get("method") == "len"
             else None,
+            # Manual has no Release, and its user tests the game themselves.
+            "launch": self.launch_steps(project_id)
+            if record.get("method") in LAUNCH_METHODS
+            else None,
+            # Guided writes the game's own files, so nothing is looked up.
+            "probes": self.probes(project_id)
+            if record.get("method") == "len"
+            else None,
             "originalsRecorded": originals.available(
                 self.workspace, project_id, project.root, saved_lifecycle
             ),
@@ -613,7 +683,8 @@ class Translation:
                 project.root,
                 record.get("method"),
             ),
-            "active": self.jobs.running(project_id),
+            # A look holds nothing, so no screen waits for it (jobs).
+            "active": self.jobs.busy(project_id),
             "warnings": warnings,
             "checkoutIssue": refused,
             "statusText": status.read_text(encoding="utf-8")[:250_000]
@@ -679,8 +750,11 @@ class Translation:
         }
 
     def handoff(self, project_id, update=None):
-        """Prepares the game and saves its prompt; `update` is the version an
-        applied official update brought, whose task it then is."""
+        """Prepares the game and saves its prompt, the orchestrator's
+        (len_steps); `update` is the version an applied official update
+        brought, whose task it then is. The user's own copy in DazedTL starts
+        the count of a phase's restarts again, and an assistant's call to the
+        helper that builds the prompt never does (phases)."""
         # An API run can wait hours at the provider, and its frozen requests
         # depend on the guidance preparing rewrites. Meanwhile the prompt is
         # built on the inputs already prepared, so the assistant can resume.
@@ -694,161 +768,48 @@ class Translation:
         _record, project = self.project(project_id)
         # Set up starts: the game keeps the language pair Settings name.
         language_pair.record(self.settings, project.root)
-        languages = language_pair.pair(self.settings, project.root)
         mode = self.default_mode()
         selected = project.read(mode)
         if not selected["initialized"]:
             self.idle(project_id)
             project.save(selected["revision"], selected["options"], mode)
-        # The prompt names the mode the run takes.
-        selected = {**project.read()["options"], "mode": self.run_mode(project)}
-        setup = self.engine.prepare(
-            project.root,
-            selected,
-            language=languages["target"],
-            refresh=not frozen,
-        )
-        handoff = task_opening(project.root) + self.starting_prompt(
-            project_id, project, selected, setup, languages, update
-        )
+        inputs = self._steps(project_id, project, update, refresh=not frozen)
+        handoff = task_opening(project.root) + len_steps.prompt(inputs)
         write_bytes(
             handoff_path := project_path(
                 project.root, WORK + "/handoff.md", exists=False
             ),
             handoff.encode("utf-8"),
         )
+        phases.copied(
+            self.workspace, project_id, update, by_user=not assistant_request.get()
+        )
         return {"handoff": handoff, "path": str(handoff_path)}
 
-    def starting_prompt(
-        self, project_id, project, selected, setup, languages, update=None
-    ):
-        """Len's pipeline as numbered steps, which the starting prompt and
-        the task after an official update share; `update` is the version that
-        update applied."""
-        source, target = languages["source"], languages["target"]
-        command = helper_command(self.workspace, project_id)
-        mode = {
-            "agent": "Assistant only (you translate every line in this session; DazedTL makes no translation API calls)",
-            "live": "Live API (DazedTL sends one request at a time through the user's API connection)",
-            "batch": "API Batch (DazedTL submits provider Batch jobs through the user's API connection)",
-        }[selected["mode"]]
-        investigation = (
-            "Investigation: done before this update. Add to the glossary and game.md only what the new text needs."
-            if update is not None
-            else "Investigation: thorough. Run setup.md's Three-pass discovery as written."
-            if selected["thorough_investigation"]
-            else "Investigation: standard. setup.md describes One-pass discovery; follow it, and don't run the three blind passes some skill references describe."
+    def _steps(self, project_id, project, update, *, refresh=False):
+        """What the prompt and the phases' briefs are built from: the
+        project's options with the mode its run takes, the skill's and
+        setup.md's paths, which preparing the game with *refresh* writes
+        again, and the language pair."""
+        languages = language_pair.pair(self.settings, project.root)
+        # The prompt names the mode the run takes.
+        selected = {**project.read()["options"], "mode": self.run_mode(project)}
+        setup = self.engine.prepare(
+            project.root,
+            selected,
+            language=languages["target"],
+            refresh=refresh,
         )
-        instructions = selected["instructions"].strip() or "(none)"
-        images = (
-            "\n9. Images: only extract them. Run images --status, then images --scan (with --root <folder> when the game keeps its images in archives you decoded with Len's tools), until the game's images are indexed. "
-            "Do not run images --investigate, --translate or --apply, and do not classify or translate images yourself: the user does that in DazedTL's Images tab. "
-            "Leave image records out of your progress reports; images is a phase of its own."
-            if selected["images_extract_only"] and selected["include_images"]
-            else "\n9. Images: translate them through DazedTL's Images steps rather than Len's manual image pipeline; "
-            "images --status says which step comes next, and the steps resume where they stopped. "
-            "images --scan indexes the game's images, decrypting encrypted ones. "
-            "When images --status finds no folder of loose images because the game keeps them in archives, decode those archives with Len's tools into a folder in the game, "
-            "the folder census --decoded reads if you decoded the text there too, and run images --scan --root <folder>; the other steps then read and write that folder. "
-            "images --investigate saves a task file and the report path it expects: follow the task to find the images with text players read, then save the report. "
-            "Your recommendations become the list. images --translate makes editable copies of the listed images and saves the translation task, "
-            "which carries the image skill and the local inpainting tools; follow it and save its report. "
-            "Change only the text and the pixels it covers. Report an image you can't or won't edit as skipped, with the reason; it stays out of the patch. "
-            "images --apply puts the translated, reviewed images into the game, encrypted as the game expects, and its checkpoint takes the files it changed into the patch. "
-            "If they went into a decoded folder the game doesn't read loose, pack only the applied images with Len's tools into a small patch archive the game loads over its own, "
-            "such as KiriKiri's patch.xp3 (Len's image reference says how), and add it to the runtime manifest; "
-            "rebuild the game's own archive only when the game loads no patch archive. "
-            "Repeat until images --status reports done. The app records image progress from these steps, so leave image records out of your progress reports; images is a phase of its own. "
-            "Keep each decoded image in its own format and name, since images --apply writes it back that way. "
-            "Only if images --scan can't read the game's images even after you decode them, follow Len's image reference and report images in your progress records."
-            if selected["include_images"]
-            else ""
+        return len_steps.Inputs(
+            command=helper_command(self.workspace, project_id),
+            game=str(project.root),
+            options=selected,
+            skill=setup["skill"],
+            setup=setup["setup"],
+            source=languages["source"],
+            target=languages["target"],
+            update=update,
         )
-        injection, qa, feedback = ("10", "11", "12") if images else ("9", "10", "11")
-        # Text QA's review as the Options choose it, for the engines it reads.
-        if review_focus(selected):
-            playtest_text = "leave `text-qa` problems, its findings in translated text, to text QA, which reviews them"
-            others = "For other engines, Text QA's review reads the units you organized, with the English your run's export holds, and the project's Options choose what it reads: after injection, run qa --prepare and follow the README of the task it names until qa reports the task complete, then run qa --apply --wait 60, which saves the findings as correction receipts of your translation while the user answers QA's open questions in DazedTL; then get the run's results again with results --run and write them into the game with your injector and a checkpoint, as qa's next step says. DazedTL shows QA's stage and counts on Progress from its task, so report the qa phase without QA counts. On those engines, before qa --prepare, also run Text QA's text-only checks."
-            text_qa = "For RPG Maker MV/MZ and VX Ace, text QA is DazedTL's own, and the project's Options choose what its review reads: after injection and any playtest, run qa --prepare and follow the README of the task it names until qa reports the task complete, shortening the plugin labels qa lists as squeezed on the game's screens and translating the never-translated text it counts as untranslated through your extraction and injection steps, as its next step says, then run qa --apply --wait 60, which applies the findings through DazedTL as their own checkpoint. The user answers QA's open questions in DazedTL while apply waits. For MV/MZ, run playtest --run --wait 20 again after QA's apply and fix what it finds the same way; text problems it counts as waiting go to QA's next round, which qa --prepare starts, so review and apply that round and play again, as playtest's next step says. DazedTL keeps the qa phase open until the playtest settles; then report its problems and coverage. DazedTL shows QA's stage and counts on Progress from its task, so report the qa phase without QA counts."
-        else:
-            playtest_text = "correct `text-qa` problems, its findings in translated text, yourself with correction receipts and write them into the game again"
-            others = "On every engine, run only Text QA's mechanical checks after injection and any playtest."
-            text_qa = "The project's Options turn Text QA's review off, so never run qa --prepare. For MV/MZ, run playtest --run --wait 20 again after your corrections and fix what it finds the same way. DazedTL keeps the qa phase open until the playtest settles; then report its problems and coverage."
-        from util.game_settings import ACE_WRAP_WIDTHS as stock
-
-        ace_widths = (
-            f"{stock['width']} characters, {stock['faceWidth']} beside a face and "
-            f"{stock['messageRows']} rows, which DazedTL uses until you save widths"
-        )
-        # One paragraph of the numbered steps, as the shared text is wrapped
-        # for Guided's prompt.
-        layout = " ".join(layout_check("playtest", target, "status.md").splitlines())
-        fixes = game_fixes(
-            "playtest",
-            "DazedTL then saves the fixes in a checkpoint; every later checkpoint "
-            "and the patch carry them.",
-        )
-        if update is None:
-            opening = "Translate this game and deliver a verified local patch using Len's maintained game-translation skills."
-            resume, first = "", "preparation"
-        else:
-            approval = (
-                "Translate those yourself as step 6 says."
-                if selected["mode"] == "agent"
-                else "DazedTL prices those in the selected mode, and only the user approves the estimate, with the button on DazedTL's Progress tab, as step 7 says."
-            )
-            opening = f"Official update {json.dumps(update, ensure_ascii=False)} is applied to this game. Translate the text it added or changed and deliver a verified local patch again using Len's maintained game-translation skills."
-            resume = f"""
-
-Game update: preparation is done and the update keeps it, so after step 1's state read continue from step 4, without recording the original, setting up Git, running the canary or investigating again. Run census again, since the scope is now the new version's text. Reuse your extractor and injector in .dazedtl/len-method/work, adapting them to anything the update changed, extract the updated game's units with current source mappings and run organize --complete: requests whose lines and context are unchanged keep their translations, so only new and changed requests are left. {approval} Then {"translate its images as step 9 says, " if images else ""}inject, run QA and the playtest, package the patch and give tool feedback, as steps {injection} to {feedback} say."""
-            first = "extraction"
-        return f"""{pair_note(source, target)}{opening}
-
-Game: {json.dumps(str(project.root), ensure_ascii=False)}
-Skill: {json.dumps(setup["skill"], ensure_ascii=False)}
-Setup instructions: {json.dumps(setup["setup"], ensure_ascii=False)}
-Selected execution mode: {mode}
-Image translation: {"extracted only; the user investigates and translates them in the Images tab" if selected["images_extract_only"] and selected["include_images"] else "included" if selected["include_images"] else "excluded; report remaining baked text separately"}
-{investigation}{resume}
-
-Work autonomously from start to finish. Ask the user only when the work cannot continue without them: approving API spending, a missing or failing API connection in an API mode, access that is denied, or a decision only the user can make that no source evidence settles. Never ask for routine confirmations, permission to continue, or checks you could make or record yourself. When a check needs something you cannot do, such as capturing the game window, use the mechanical alternative, record the remaining check as pending in status.md and continue. Finish all independent work before asking, and report only such a question as the progress blocker, with the exact answer you need as next_action.
-
-The user's assistant plan pays for this session, so keep it economical. Read the skill and the detected engine's reference first; read each other reference when its phase begins, and only the sections the current step needs: project-lifecycle before backup and Git, glossary-and-prompts before guidance, text-fitting before injection, playtesting-and-release before the canary and QA, and version-updates only for an official game update. Prefer scripts and the helper over reading or pasting large files, and don't reread files already in context.
-
-Work in the numbered order below. Send your first progress report, with {first} active, right after the first state read and before any other work; then report each phase when you enter it: preparation is steps 1-3 and the delivery canary, extraction is steps 4-5, translation is steps 6-8, {"images is step 9, " if images else ""}injection is step {injection}, qa is step {qa}'s checks, and patch is packaging. Mark a phase complete once its work is saved.
-
-Retain engine-specific methodology and existing valid work. Use the shared glossary, game.md, quirks.md, custom skills, and registered reference games. Preserve uncertainty, speaker identities, scene boundaries, protected controls, and source-supported character voice.
-
-This project uses the new DazedTL app as its state and execution owner. Keep the app open. Use this helper for project operations instead of the legacy Len CLI commands named in historical references:
-
-{command} state
-{command} --help
-
-{LOOPBACK_NOTE} If permission is denied or unavailable, report that restriction as the blocker.
-
-After a connection failure, inspect state and the relevant run before retrying any state-changing command; a lost response does not prove the action failed. Never blindly repeat a paid submission or project operation. The helper prints structured JSON; never copy API keys or the local connection token into game files, prompts, or arguments. If the app remains unreachable with permitted access, save local work and resume with the same prompt once the app is available. The app does not run the coding assistant itself.
-
-1. Inspect saved state, artifacts, existing Git branches and runs. Identify the engine using identify --engine <name> --evidence <project-relative investigation report>. Reuse valid work. When resuming, check the game files against Git and any saved hashes before trusting earlier notes, since a crash can undo a finished step such as a canary restore; restore and recheck anything changed, and record only checks whose output you saw. Do not re-submit in-flight work or regenerate reviewed translations merely because a session resumed. If state includes a legacyRun, recover it with legacy --action resume/export; only the user approves its submissions, in DazedTL. Preserve and review its exported results before importing matching receipts into the new request store.
-2. Before modifying runtime game files yourself, run operation record_original and wait for its saved job to complete. DazedTL keeps the original game's files in the game's own Git repository, under refs/dazedtl/originals, and records them itself before its first write to the game. Do not create full workspace copies, timestamped checkpoint directories or ZIPs inside .dazedtl. Keep existing older backups in .dazedtl/backups; never manually edit or prune them. Investigate the engine and adapt Len's tools in .dazedtl/len-method/work. RPG Maker uses operation rpgmaker_prepare, which also installs or takes out GameUpdate, Forge and TL Inspector as the project's options choose. For VX Ace it first converts Data into ace_json, the files you translate and write, and sets an archive beside Game.exe aside in .dazedtl/ace, since the game reads nothing else while it is there. For {gameupdate_engine_names("and")}, run operation gameupdate, which installs GameUpdate so players can update the patch, or takes it out when the options leave it out; GameUpdate copies the patch over the game and takes out a WOLF game's Data.wolf, so ship WOLF data loose in Data, never a repacked Data.wolf. Other engines keep their native preparation and byte-preservation rules.
-3. Prepare a complete runtime patch-file manifest and establish Git through operation git_setup, supplying the actual game version, manifest, and untranslated-source attestation after inspecting the game. Existing baselines and branches must be reused. Never place {target} on original. DazedTL records the prepared game's files in Git too, for source mappings. Do not invent a source release number; use initial-unversioned when no official label exists. Then prove the delivery path with the skill's canary before bulk translation: write a few visible strings through the real injection path, verify that they read back from the installed files and survive the engine's round trip, read the window title with a script where the engine allows, and restore the game byte for byte, checked against hashes saved before the canary. Looking at the running game is optional; if you cannot capture it, record the visual check as pending and continue.
-4. Complete the shared setup investigation. Keep glossary, context and voice guidance in their shared files; preserve user edits. Record what runtime substitutions stand for, such as \\N[1] or \\V[3] or the engine's equivalents, in game.md, which every request carries. Then run census, which counts every piece of {source} text in the original game itself, and wait for its run. What it counts is the scope: every map, event, scene, database entry, script and plugin the game loads, including ones that look unused; it leaves out plugins the game's plugin list turns off or lists again. Never leave text out because of its content; scope is not yours to decide. If census lists archives it can't read, decode them with Len's tools into a folder in the game and run census --decoded <folder>.
-5. Write Len's extractor for this engine as code and save everything in scope as source units in the format units-format prints: one unit per message the player reads at once, with lines the engine stores separately, such as RPG Maker's consecutive 401 commands, joined by newlines; IDs your injector maps back, scene and group keys in play order, each line's kind, the speaker the engine's own evidence names (nameplates, face or speaker codes) or null, and literal protected tokens and layout bounds. Make each scene one whole event or conversation as the player plays it, such as an event page or a dialogue controller, never one of its blocks, and its group the file or area it plays in, since organize keeps a scene's lines together. Accept also refuses a line that changes its source's backslash control codes, such as \\C[2], or the scopes they open and close, as Guided does, whether a unit lists them or not, and one that changes a name in a code's argument, such as \\fn[...] or \\SE[...]; only a ruby may be translated or left out. Never inherit the previous speaker or infer identity or gender from speech style; unknown speakers are valid. Apart from requests you translate or review yourself, move game text only with scripts: never paste, retype, summarize or quote {source} or translated game text in your replies or in files you write by hand. Run organize --input <project-relative units file>, adding --complete once the units cover the census, as API estimates require. It groups the lines into requests, compiles the run and replies with counts; when it names text that isn't extracted, fix the extractor and organize again, using the locations in census-uncovered.json. Extract too the lines its coverage counts as unsent, which hold Japanese punctuation but no letters, such as 「……」 or ！？, and which census-uncovered.json lists under unsent until units hold them; DazedTL writes them itself without a request, as Guided does. Text players never see, such as file names, internal names, comments, script code and another language's translation table, can be set aside only by rules in .dazedtl/len-method/work/scope-rules.json: version 1, rules of kind, field and reason (asset_name, identifier, comment, script_code, not_displayed or other_language), each optionally limited to files matching a path pattern (file) or to exact runs (values), such as a script format's {source} command words. Dialogue, choices and names in formats DazedTL reads itself can't be set aside, nor can comment lines a game's plugins show players, such as RPG Maker choice help (field {HELP_SEGMENT}): extract each comment's lines as one unit and leave the marker line above them as the game wrote it, since the plugin finds them by it. Keep the units file unchanged while its run is in use. Each request carries up to 8 lines played just before it in its scene and group as context, never across a field table, so units need no scene or line notes.
-6. Assistant only: read request --run <id> --index <n>, translate with your own session using every context field, perform the source-checked dialogue pass, and save a JSON receipt with request_sha256 and translations. Use accept --run <id> --batch <id> --input <project-relative receipt>. If you won't translate a request, run decline --run <id> --batch <id> --reason <one line without game text> instead of softening, shortening or leaving out lines, and go on with the next; declining is the only way not to translate something, and its lines stay in scope. When only declined requests remain, don't report them as a blocker: Progress shows them to the user, who has another model translate them. Report next_action as waiting for the declined lines, finish all independent work, then wait with run --run <id> --wait <minutes> until they are saved. DazedTL makes no translation API calls in this mode unless the user approves one for declined lines. Follow the user's delegation instructions.
-7. Live API or API Batch: if no API connection is saved, finish all independent work first, then ask the user to add one in DazedTL's Settings. Inspect the run and its quote with run --run <id>; don't read requests merely to check them. Only the user approves spending, with the button on DazedTL's Progress tab, which starts the run; you can't start a run they haven't approved there. Tell them the estimate is ready there and report that as the progress blocker, finish all independent work, then wait with run --run <id> --wait <minutes> until it starts. Each new organize or compile replaces the estimate waiting for approval, so prepare one only when its inputs or the API settings changed. DazedTL runs the job; while it works, continue independent work such as images and fitting or injection tools. To wait, use run --run <id> --wait <minutes>, which returns when the run finishes or changes state, with a command timeout longer than the wait, instead of polling repeatedly. Resume saved jobs the user approved with start --run <id>. If the connection cannot run Batch, or a Batch run fails, prepare a Live quote for the remaining work and ask the user to approve it; never replace Batch with Live silently. Reconcile uncertain submissions before any retry; use attach-batch only with the matching provider job ID. Prepare a new remaining-work quote for failed requests. Do not ask the user to return to the app or copy another prompt at routine phase boundaries.
-8. Save translation records and report progress after each saved milestone, before waits, and at least every ten minutes. Use progress --input <project-relative report> for the maintained Len progress format. Routine progress reporting is lightweight. DazedTL saves your changes to the game in its Git history itself, as checkpoints: each operation that writes the game, each progress report for the phase you were in and each run's end. Don't commit them yourself. Keep detailed evidence in status.md. Translation counts, source-checked review, images, injection, runtime QA and packaging are separate. Check every accepted line mechanically with scripts: IDs, protected tokens, layout bounds and untranslated text. Review accepted requests with review only after actually checking them, and any qa_notes they carry, against the {source}; review the ones you are willing to read, record the rest as not reviewed in status.md, and go on. Preserve intentional ambiguity in the translation; retain any unresolved blocker in status.md. Fingerprints are evidence, not counters to fabricate. For a correction, include the current result_sha256 as replaces_sha256 in the receipt and use accept again. It archives the previous result and invalidates affected review/QA; ordinary retries cannot overwrite accepted translations.{images}
-{injection}. Get the translations with results --run <id>, which writes them by line ID to a file, and inject from that file with scripts. For RPG Maker, first measure the game's message and help windows as text-fitting describes (width, faceWidth, listWidth, noteWidth, messageRows), then confirm the widths you find on screen. {layout} Note and plugin windows still need your own check. For VX Ace, which that check can't play, confirm them by running the game yourself, since its scripts often change the stock windows' {ace_widths}. Then write all five confirmed widths as JSON and save that file's project-relative path as widths with operation line_widths, which also fits text you wrote earlier to them, and put each message's lines in the commands that held its {source}, stage translated JSON and use operation write_rpgmaker with matching source, translated and output paths (or with backup_id, a commit of refs/dazedtl/originals or a backup from backups, naming the saved original the source path is read from). This preserves _original, refuses unsafe structural remapping and fits the text to the saved Line widths, laying each message out over its own commands, so don't wrap it yourself; shorten the text its result lists under misfits, which a window of fixed height cuts off, join the words of each plugin command or note tag it lists under split_commands as the helper's word-spacing describes, and write that file again. After an official source update, use rebase_rpgmaker with the current expected_original_commit when old metadata needs rebasing; it requires source bytes matching that exact original-branch file. Ordinary corrections keep their existing {source}. Other engines retain native source/injection sidecars, fit using the actual engine/renderer and use their own verified reconstruction tools. Record unresolved extraction explicitly.
-{qa}. Inject and verify the actual installed game. Keep the runtime manifest complete: every file the patch changes or adds, which checkpoints take into the patch; DazedTL adds its own, such as GameUpdate's, itself. Complete targeted structural, source/live and runtime QA; unavailable checks remain pending. For RPG Maker MV/MZ, the release playtest is DazedTL's too: after injection, run playtest --run --wait 20, which checks the game's files and plays it in a hidden window without writing to it, and read the report playtest --report names. Each problem names its fix: translate `plugin-files` and `translate` problems, {source} a plugin or the game's data still holds, through your extraction and injection steps; {playtest_text}; and a `game` problem is {fixes} Run it again with --stops FILE for places its report lists as not reached when you know the event or map that leads there. Report anything still out of reach as a coverage gap; never ask the user to play. {text_qa} {others} {CHECK_STEP} Use operation package for a local Git patch after QA is complete; it needs organize --complete after the latest census, with every unit it accepted in your text export. Public publishing, uploads, remotes and pushes remain separate requests.
-{feedback}. Tool feedback is the translation's last step: once the patch is packaged, run {command} feedback and follow what it prints. If you must stop before packaging for a reason no answer from the user can fix, give it then.
-
-For official updates, use stage_update with the new official folder/version to record its files in the game's Git and create a working copy. A folder holding fewer than half of the game's files is staged as a patch, whose files are copied over the game while every file it leaves out stays; pass patch true or false to override that, and check the returned layout for the folder that lined up with the game. It applies shared preparation to MV/MZ; complete the relevant skill's decryption, conversion or other prerequisites for other engines in the returned copy. Preview that prepared original with version_preview, inspect its saved result, then version_apply with that preview_id. Preserve conflict recovery and continue/abort through the helper. After a completed update, version_handoff returns the task that finishes it. Extract the updated game's units with current source mappings and organize them again; requests whose lines and context are unchanged keep their translations, and positional offsets alone are not stable across releases.
-
-Use backups to list backups saved before the original game's files were kept in Git, including older profile backups. operation restore_backup accepts backup_id and an absolute destination for a new folder outside the game; it verifies all restored bytes and never overwrites an existing folder.
-
-Finish the local delivery. Stop early only for a question from the list above, recorded as the blocker with the exact next action; continue automatically across every routine phase.
-
-Additional project instructions:
-{instructions}
-"""
 
     def job_views(self, jobs, mode, root, method=None):
         """Saved runs as pages show them. An estimate waiting for approval
@@ -1060,8 +1021,7 @@ Additional project instructions:
     def hook_probes(self, project_id, check=False, keep=""):
         """Writes the probe list a runtime hook's self-test answers, or with
         *check* judges its answers, *keep* naming the Japanese marks the
-        game's English keeps on purpose, which a patch carrying a BepInEx
-        plugin waits for (hook_probes)."""
+        game's English keeps on purpose (hook_probes)."""
         _record, project = self.project(project_id)
         manifest = runtime_manifest(project.root, self.patch_manifest(project_id))
         paths = self.engine.runtime_paths(manifest)
@@ -1076,6 +1036,274 @@ Additional project instructions:
                 self.workspace, project_id, project.root, paths, held, keep
             )
         return hook_probes.write(project.root, paths, held)
+
+    def probes(self, project_id):
+        """What the probes of a patch's runtime hook were last judged
+        (hook_probes), None for a patch without one or one no manifest that
+        packaging could read lists."""
+        from util.version_update.git_workflow import GitWorkflowError
+
+        _record, project = self.project(project_id)
+        relative = lifecycle(self.workspace, project_id).get("runtime_manifest")
+        try:
+            path = project_path(project.root, relative or "")
+            paths = self.plugins.remember(
+                str(path),
+                path.lstat(),
+                lambda: hook_probes.looked_up(
+                    self.engine.runtime_paths(runtime_manifest(project.root, relative))
+                ),
+            )
+        except OSError, ValueError, GitWorkflowError:
+            return None
+        return hook_probes.view(self.workspace, project_id, project.root, paths)
+
+    def launch_check(
+        self,
+        project_id,
+        executable=None,
+        report=False,
+        step=None,
+        texts=None,
+        looked=None,
+        again=False,
+        problem=None,
+    ):
+        """The launch check (launch_check): starts the game as its user does,
+        in an operation worker, and returns that operation; *executable*
+        names the program to start where the game folder leaves a choice.
+        With *step* it is one of the points of the project's work it is run
+        for (launch_gate), with *texts* to look for, or *looked* keeps what the
+        assistant read in the step's last picture, or *problem* keeps the
+        assistant's report of a problem with the finished build it could not
+        fix, "" to take it back (launch_gate.report). The assistant's ask for
+        a step whose record answers starts nothing and returns that `record`
+        (launch_gate.asked), unless *again* forces a look within the limit.
+        A look asked for while another look or other work runs starts nothing
+        and stops nothing. With *report* it starts nothing and returns the last
+        check's record, None when there is none, and where the steps stand."""
+        _record, project = self.project(project_id)
+        root = project.root
+        if again not in (True, False):
+            raise ValueError("Say whether to look again with true or false.")
+        if report:
+            if (
+                executable
+                or step
+                or texts
+                or looked is not None
+                or again
+                or problem is not None
+            ):
+                raise ValueError("A report starts no check.")
+            return {
+                "check": launch_check.read(root, self.launch_paths(project_id)),
+                "launch": self.launch_steps(project_id),
+            }
+        if step is not None and step not in launch_gate.STEPS:
+            raise ValueError("Choose the launch check's step.")
+        if step is None and (texts or looked is not None or again):
+            raise ValueError("Name the launch check's step.")
+        if problem is not None:
+            if step != launch_gate.FINAL:
+                raise ValueError(
+                    "Report a problem with the finished build, --step final."
+                )
+            if executable or texts or again or looked is not None:
+                raise ValueError("Reporting a problem starts no check.")
+            self.launch_idle(project_id)
+            return {
+                "problem": launch_gate.report(
+                    self.workspace,
+                    project_id,
+                    root,
+                    problem,
+                    self.launch_paths(project_id),
+                )
+            }
+        if looked is not None:
+            if executable or texts or again:
+                raise ValueError("Reading a picture starts no check.")
+            self.launch_idle(project_id)
+            return {
+                "looked": launch_gate.look(
+                    self.workspace, project_id, root, step, looked
+                )
+            }
+        if executable is not None and not isinstance(executable, str):
+            raise ValueError("Name the program as a path inside the game folder.")
+        if self.jobs.busy(project_id, "operation", looks=True):
+            # A look stops nothing: neither the look at work, which would
+            # start over on every ask, nor an operation changing the game.
+            raise ValueError(
+                launch_gate.NOT_STARTED
+                if self.jobs.busy(project_id, "operation")
+                else launch_gate.LOOKING
+            )
+        arguments = {"executable": launch_check.choose(root, executable)}
+        if step:
+            texts = launch_gate.named(
+                self.workspace,
+                project_id,
+                step,
+                texts,
+                language_pair.pair(self.settings, root),
+            )
+            arguments.update(step=step, texts="\n".join(texts))
+        if step == launch_gate.FINAL:
+            # What packaging brings up to date itself, before the check sees it.
+            self.window_titles.sync(project_id)
+            self.game_update.sync(project_id)
+        if step:
+            recorded = launch_gate.asked(
+                self.workspace,
+                project_id,
+                root,
+                step,
+                texts or [],
+                arguments["executable"],
+                self.launch_paths(project_id),
+                again,
+            )
+            if recorded is not None:
+                return {"record": recorded}
+        if self.jobs.busy(project_id) or self.settings.adapter.running():
+            # A run at its provider lets a record answer, and starts no game.
+            raise ValueError(launch_gate.NOT_STARTED)
+        return {
+            "operation": self._operation(
+                project_id,
+                launch_check.ACTION,
+                arguments,
+                LAUNCH_OPERATIONS[launch_check.ACTION],
+                # Which files the look stands for is the method's, which only
+                # this side knows.
+                {"paths": self.launch_paths(project_id)},
+            )
+        }
+
+    def launch_idle(self, project_id):
+        """Refuses to change the steps' record while an operation of the
+        project may write it; no run does, and a look gives way first."""
+        if self.jobs.running(project_id, "operation"):
+            raise ValueError("Wait for this project's current operation to finish.")
+
+    def screen_proof(
+        self,
+        project_id,
+        step,
+        original=False,
+        executable=None,
+        copy=None,
+        point=None,
+        until=None,
+        driver=None,
+        saves=None,
+        why=None,
+        files=None,
+        engine=None,
+        text=None,
+    ):
+        """A screen proof (screen_proof) by its *step*: `begin` copies the
+        game, the *original* when asked, and `look` starts the *copy* for a
+        *point*, each in an operation of the look kind, which gives way to
+        any other work, and no screen shows; `end` deletes the copies once a
+        look at work has given way; `status` reads the record and keeps the
+        *driver*'s state or where the engine *saves*, with *why*; `save`
+        keeps the copy's driver *files*; `notes` reads an *engine*'s recipe
+        draft, or keeps *text* as it. A look past its budget starts nothing
+        and returns its named skip as the `answer`."""
+        _record, project = self.project(project_id)
+        root = project.root
+        if type(original) is not bool:
+            raise ValueError("Say whether to copy the original with true or false.")
+        kind = copy or ("original" if original else "build")
+        if step == "status":
+            return {
+                "answer": screen_proof.status(
+                    root,
+                    workspace=self.workspace,
+                    project_id=project_id,
+                    driver=driver,
+                    saves=saves,
+                    why=why,
+                )
+            }
+        if step == "save":
+            if not isinstance(files, list) or not all(
+                isinstance(name, str) for name in files
+            ):
+                raise ValueError("Name the copy's files to keep.")
+            return {
+                "answer": screen_proof.save(
+                    self.workspace, project_id, root, kind, files
+                )
+            }
+        if step == "notes":
+            return {"answer": screen_proof.notes(self.workspace, engine, text)}
+        if step == "end":
+            # A look at work gives way first, closing the game it started.
+            self.jobs.running(project_id)
+            return {"answer": screen_proof.end(self.workspace, project_id, root)}
+        if step not in ("begin", "look"):
+            raise ValueError("Choose begin, look, status, save, notes or end.")
+        if kind not in screen_proof.KINDS:
+            raise ValueError("Name the copy: build or original.")
+        arguments = {"step": step, "kind": kind}
+        if step == "look":
+            skipped = screen_proof.refusal(
+                self.workspace, project_id, root, kind, point, until
+            )
+            if skipped:
+                return {"answer": skipped}
+            # refusal took only one of LOOKS.
+            arguments["point"] = str(point)
+            if until:
+                arguments["until"] = until
+        elif executable is not None:
+            if not isinstance(executable, str):
+                raise ValueError("Name the program as a path inside the game folder.")
+            arguments["executable"] = executable
+        if self.jobs.busy(project_id, looks=True) or self.settings.adapter.running():
+            # Like a launch check, it stops nothing and waits for nothing.
+            raise ValueError(
+                "DazedTL started nothing: other work or another look runs in this "
+                "project now, and a screen proof starts only while nothing else "
+                "does. Ask again once it has ended; until then the point is skipped."
+            )
+        return {
+            "operation": self._operation(
+                project_id,
+                launch_check.SCREEN_PROOF,
+                arguments,
+                LAUNCH_OPERATIONS[launch_check.SCREEN_PROOF],
+                {"paths": self.launch_paths(project_id)},
+            )
+        }
+
+    def launch_paths(self, project_id):
+        """The patch's files, which a launch check stands for: a Guided
+        project's as its Release builds the patch, any other's as its
+        runtime manifest lists them."""
+        record, project = self.project(project_id)
+        if record.get("method") == "guided" and self.guided_patch:
+            return self.guided_patch(project_id, project.root)
+        return translation_files(
+            self.engine,
+            project.root,
+            project.read()["options"],
+            lifecycle(self.workspace, project_id).get("runtime_manifest"),
+        )
+
+    def launch_steps(self, project_id):
+        """Where the launch check's steps stand (launch_gate)."""
+        _record, project = self.project(project_id)
+        return launch_gate.view(self.workspace, project_id, project.root)
+
+    def launch_picture(self, project_id, step):
+        """The picture of a launch check step's last check, for Progress."""
+        _record, project = self.project(project_id)
+        return launch_gate.picture(self.workspace, project_id, project.root, step)
 
     def window_title(self, project_id, title=None):
         """The exact window title the assistant gives the game as a delivery
@@ -1160,6 +1388,7 @@ Additional project instructions:
         finishes=None,
         method=None,
         resend_cold=False,
+        hand_out=None,
     ):
         """Starts the operation that compiles a run. Only drafts, ownership
         and the settings the run freezes are read here: compiling, pricing and
@@ -1169,7 +1398,8 @@ Additional project instructions:
         does a Manual project's (*method* MANUAL), which runs in it whatever
         mode Assistant-led saved. An organize with *resend_cold* sends again
         the lines a request sent without the lines before them
-        (unit_results.COLD)."""
+        (unit_results.COLD), and one with *hand_out* hands an Assistant only
+        run's requests to workers (claims)."""
         if self.jobs.running(project_id, "operation"):
             # An assistant whose command timed out may organize again.
             preparing = next(
@@ -1261,6 +1491,10 @@ Additional project instructions:
                 # Lines a request sent without the lines before them are
                 # packed again; an organize frozen without it keeps them.
                 frozen["resend"] = unit_results.COLD
+            # An Assistant only run's requests go to workers only when the
+            # organize command says so, as the orchestrator's prompt's do; a
+            # run frozen without the policy is the session's.
+            frozen.update(claims.frozen(cfg["mode"], hand_out))
         job = self.jobs.store.create(
             project_id,
             {
@@ -1307,16 +1541,21 @@ Additional project instructions:
             batch_provider = self.engine.batch_supported(cfg)
         return cfg, batch_provider
 
-    def organize(self, project_id, input_path, complete=False, resend_cold=False):
+    def organize(
+        self, project_id, input_path, complete=False, resend_cold=False, hand_out=None
+    ):
         """Starts compiling a run from the lines Len's extractor saved, so the
         assistant never reads or rewrites the game's text to group it; the
         helper waits for the run. With *resend_cold*, the lines a request
         sent without the lines before them are translated again with them
-        (unit_results.cold)."""
+        (unit_results.cold); with *hand_out*, the policy the orchestrator's
+        prompt names, an Assistant only run's requests go to workers
+        (claims)."""
         if type(complete) is not bool:
             raise ValueError("Say whether the line inventory is complete.")
         if type(resend_cold) is not bool:
             raise ValueError("Say whether to send cold lines again.")
+        claims.frozen("agent", hand_out)
         _record, project = self.project(project_id)
         if project.read()["options"]["mode"] != "agent" and not complete:
             raise ValueError(
@@ -1327,6 +1566,7 @@ Additional project instructions:
             "organize",
             {"input_path": input_path, "complete": complete},
             resend_cold=resend_cold,
+            hand_out=hand_out,
         )
 
     def organize_manual(self, project_id, input_path, mode):
@@ -1397,7 +1637,7 @@ Additional project instructions:
         """The checks a finished translation's patch passes that this one
         doesn't, each a PackageRefusal, in the order the assistant meets them:
         QA complete with current evidence, the audited scope translated, the
-        whole census extracted, the game's tools as Options choose, and QA's
+        whole census extracted, the game's tools as Options choose and QA's
         record of the runtime files. Refuses only a patch that can't exist."""
         _record, project = self.project(project_id)
         selected = project.read()["options"]
@@ -1469,10 +1709,10 @@ Additional project instructions:
 
         try:
             document = runtime_manifest(project.root, manifest)
-            paths = self.engine.runtime_paths(document)
+            self.engine.runtime_paths(document)
         except OSError, ValueError, GitWorkflowError:
             # Packaging, which reads the manifest, says what is wrong with it.
-            paths, document = [], None
+            document = None
         if document is not None and (
             left := self._left_out(project_id, project.root, document)
         ):
@@ -1489,10 +1729,6 @@ Additional project instructions:
                     "Your assistant puts every file it translated in the patch first.",
                 )
             )
-        if refusal := hook_probes.require(
-            self.workspace, project_id, project.root, paths
-        ):
-            unmet.append(PackageRefusal(*refusal))
         return unmet
 
     def _left_out(self, project_id, root, manifest):
@@ -1579,12 +1815,169 @@ Additional project instructions:
             verify_compilation(self.engine, self.workspace, project_id, plan, index)
 
     def run(self, project_id, run_id):
+        """The run as its view, and for an Assistant only run who the caller
+        is and its next move (claims)."""
         self.jobs.reconcile()
         job = self.jobs.store.record(run_id, project_id)
         waiting = job["status"] == "ready" and job["quote"] is not None
         return self.jobs.store.view(
             job, self.jobs.store.newest_estimate(project_id) if waiting else ""
+        ) | claims.report(
+            self.jobs.store, job, helper_command(self.workspace, project_id)
         )
+
+    def brief(self, project_id, run_id, worker=None, helper=None, alone=None):
+        """The helper's `brief --run`: a worker's rules, what every request of
+        its run shares and its first request, or with *alone* the rules the
+        session translates the run by itself (claims)."""
+        job = self.jobs.store.record(run_id, project_id)
+        return claims.brief(
+            self.jobs.store,
+            job,
+            lambda: self.jobs.store.load(run_id, project_id)[1],
+            helper_command(self.workspace, project_id),
+            worker=worker,
+            helper=helper,
+            alone=alone,
+        )
+
+    def orchestrate(self, project_id, answer=None):
+        """The helper's `orchestrate`: the phase of the project's job that
+        comes next and what its orchestrator does, with each worker to start
+        (phases), from what the app's records say: the progress report, the
+        newest translation run and Text QA's review. *answer* is the user's
+        answer to the question a phase stopped on."""
+        _record, project = self.project(project_id)
+        selected = {**project.read()["options"], "mode": self.run_mode(project)}
+        try:
+            progress = self.engine.progress(project.root, selected)
+        except ValueError, OSError, TypeError, KeyError:
+            progress = {}
+        return phases.next_move(
+            self.workspace,
+            project_id,
+            phases.Facts(
+                selected,
+                progress.get("phases"),
+                self.translation_facts(project_id, project),
+                lambda: self.review_state(project_id) if self.review_state else None,
+            ),
+            helper_command(self.workspace, project_id),
+            answer,
+        )
+
+    def phase_brief(self, project_id, phase, worker=None, alone=None):
+        """The helper's `brief --phase`: *phase*'s steps for the worker named
+        *worker*, which becomes its holder, or for the session that does it
+        *alone*; with neither, the thorough investigation the orchestrator
+        coordinates (phases, len_steps)."""
+        _record, project = self.project(project_id)
+        inputs = self._steps(
+            project_id, project, phases.update(self.workspace, project_id)
+        )
+        answer = phases.take(
+            self.workspace,
+            project_id,
+            phase,
+            inputs.options,
+            worker=worker,
+            alone=alone,
+        )
+        if phase == "extraction":
+            found = self.translation_facts(project_id, project)
+            if found["state"] == "stale":
+                inputs = replace(inputs, stale=found)
+        text = len_steps.brief(inputs, phase, worker=worker, alone=alone, answer=answer)
+        command = helper_command(self.workspace, project_id)
+        if worker is not None:
+            role, ending = (
+                "worker",
+                f"`{command} finish --phase {phase} --worker {worker}`",
+            )
+        else:
+            role, ending = "orchestrator", f"`{command} finish --phase {phase}`"
+        return {
+            "role": role,
+            "phase": phase,
+            **({"worker": worker} if worker is not None else {}),
+            "brief": task_opening(project.root) + text,
+            "next": f"Do {phase} as the brief says, then run {ending}.",
+        }
+
+    def phase_finish(self, project_id, phase, worker=None, blocked=None):
+        """The helper's `finish --phase`: *phase*'s end report (phases)."""
+        _record, project = self.project(project_id)
+        return phases.finish(
+            self.workspace,
+            project_id,
+            phase,
+            project.read()["options"],
+            worker=worker,
+            blocked=blocked,
+        )
+
+    def phase_release(self, project_id, phase):
+        """The helper's `release --phase`: frees *phase* from its holder."""
+        self.project(project_id)
+        return phases.release(self.workspace, project_id, phase)
+
+    def translation_facts(self, project_id, project):
+        """What orchestrate reads of the project's newest translation run:
+        done once every request is saved, or an API run complete; missing
+        before one is organized; stale when it was organized in another mode
+        than the project's, or, in Assistant only, without handing its
+        requests to workers, as by a prompt before the orchestrator's, so
+        the extraction phase organizes it again; else working."""
+        job = next(
+            (
+                job
+                for job in self.jobs.store.list(project_id)
+                if job["kind"] == "translation" and not job.get("finishes")
+            ),
+            None,
+        )
+        if job is None:
+            return {"state": "missing"}
+        job = self.jobs.store.settled(job)
+        found = {"run": job["id"], "mode": job["mode"]}
+        if (
+            all(row["state"] == "accepted" for row in job["states"].values())
+            if job["mode"] == "agent"
+            else job["status"] == "complete"
+        ):
+            return found | {"state": "done"}
+        if job["mode"] != self.run_mode(project):
+            return found | {
+                "state": "stale",
+                "why": "in another mode than the project's",
+            }
+        if job["mode"] == "agent" and not claims.handed(job):
+            return found | {
+                "state": "stale",
+                "why": "without handing its requests to workers",
+            }
+        return found | {"state": "working"}
+
+    def next_request(self, project_id, run_id, worker):
+        """The helper's `next --run --worker`: the worker's next request."""
+        job = self.jobs.store.record(run_id, project_id)
+        if not claims.handed(job):
+            raise ValueError(f"Run {run_id} is not handed to workers.")
+        return claims.claim(
+            self.jobs.store,
+            job,
+            lambda: self.jobs.store.load(run_id, project_id)[1],
+            helper_command(self.workspace, project_id),
+            worker,
+        )
+
+    def release_request(self, project_id, run_id, batch_id):
+        """The helper's `release --run --batch`: a request a worker holds goes
+        back to the run's queue at once."""
+        claims.release(
+            self.jobs.store, self.jobs.store.record(run_id, project_id), batch_id
+        )
+        return self.run(project_id, run_id)
 
     def request(self, project_id, run_id, index=None, request_sha256=None):
         """One request of the run by its index, or by its request_sha256,
@@ -1701,7 +2094,7 @@ Additional project instructions:
                 left = left_lines(request, value)
                 translations.update(
                     (identity, text)
-                    for identity, text in exported(
+                    for identity, text in saved.exported(
                         request, value, quotes, typography=typography
                     ).items()
                     if identity not in left
@@ -1851,7 +2244,33 @@ Additional project instructions:
         self.jobs.store.stop(run_id, project_id)
         return self.run(project_id, run_id)
 
-    def accept(self, project_id, run_id, batch_id, input_path):
+    def accept(
+        self, project_id, run_id, batch_id, input_path, worker=None, then_next=False
+    ):
+        """Saves an assistant's receipt for a request of the run. In a run
+        handed to workers, a first translation comes only from the *worker*
+        holding the request, whose reply, with *then_next*, prints its next
+        request (claims)."""
+        if then_next and worker is None:
+            raise ValueError("Name the worker whose next request to print.")
+        with claims.locked(run_id):
+            job = self._accept(project_id, run_id, batch_id, input_path, worker)
+        command = helper_command(self.workspace, project_id)
+        if worker is None:
+            return self.jobs.store.view(job) | claims.report(
+                self.jobs.store, job, command
+            )
+        return claims.after_saving(
+            self.jobs.store,
+            job,
+            lambda: self.jobs.store.load(run_id, project_id)[1],
+            command,
+            batch_id,
+            worker,
+            then_next,
+        )
+
+    def _accept(self, project_id, run_id, batch_id, input_path, worker):
         job, plan = self.jobs.store.load(run_id, project_id)
         # A Batch run stopped only by failed translations (FIXABLE) takes a
         # failed request's result while it waits on its sent chunks; its
@@ -1896,8 +2315,11 @@ Additional project instructions:
             and reused.get(fingerprint, {}).get("id") == batch_id
             and (index is None or plan["requests"][index]["fingerprint"] != fingerprint)
         ):
+            provenance.update(
+                claims.saving(self.jobs.store, job, batch_id, worker, first=False)
+            )
             self.correct_reused(project_id, job, plan, receipt, provenance)
-            return self.jobs.store.view(job)
+            return job
         if index is None:
             raise ValueError(
                 "The receipt must bind translations to this request_sha256."
@@ -1924,6 +2346,16 @@ Additional project instructions:
             raise ValueError(
                 "The receipt must bind translations to this request_sha256."
             )
+        # Who may save it, and what its provenance names (claims).
+        provenance.update(
+            claims.saving(
+                self.jobs.store,
+                job,
+                batch_id,
+                worker,
+                first="replaces_sha256" not in receipt and not results.get(request),
+            )
+        )
         if "replaces_sha256" in receipt:
             results.correct(
                 request,
@@ -1933,9 +2365,9 @@ Additional project instructions:
             )
         else:
             results.accept(request, receipt["translations"], provenance)
-        job["states"][batch_id] = {"state": "accepted", "message": ""}
+        job["states"][batch_id] = claims.saved(job, batch_id, worker)
         if beside:
-            return self.jobs.store.view(job)
+            return job
         finished = all(row["state"] == "accepted" for row in job["states"].values())
         if finished:
             job.update(status="complete", message=finished_message(job))
@@ -1948,8 +2380,9 @@ Additional project instructions:
         ):
             # Its last failed translation is fixed: it sends the rest, as its
             # approval allows (Runner.fixed).
-            return self.jobs.start(run_id, project_id)
-        return self.jobs.store.view(job)
+            self.jobs.start(run_id, project_id)
+            job, _plan = self.jobs.store.load(run_id, project_id)
+        return job
 
     def receipt_saved(self, project_id, plan, finished):
         """Brings Progress up to a saved receipt, and checkpoints the game
@@ -2025,7 +2458,6 @@ Additional project instructions:
         it."""
         from .results import (
             _within,
-            exported_line,
             exported_translations,
             line_problems,
             translated,
@@ -2101,14 +2533,14 @@ Additional project instructions:
             value = results.get(request)
             if not value:
                 raise LookupError(next(iter(lines)))
-            shown = exported(request, value, quotes, typography=typography)
+            shown = results.exported(request, value, quotes, typography=typography)
             for identity, (expected, _text) in lines.items():
                 # The English given is the export's, or a correction saved
                 # before, which the export writes in its own form, such as
                 # straight quotes for a reviewer's curly ones.
                 if shown.get(identity) not in {
                     expected,
-                    exported_line(
+                    results.exported_line(
                         request, identity, expected, quotes, typography=typography
                     ),
                 }:
@@ -2198,10 +2630,15 @@ Additional project instructions:
         job = self.declined_record(project_id, run_id)
         return job, self.jobs.store.load(run_id, project_id)[1]
 
-    def decline(self, project_id, run_id, batch_id, reason):
+    def decline(self, project_id, run_id, batch_id, reason, worker=None):
         """Sets aside a request the assistant won't translate, so it carries
-        on and another model can finish it."""
+        on and another model can finish it; in a run handed to workers, the
+        request its *worker* holds, or one no worker holds (claims)."""
         self.idle(project_id)
+        with claims.locked(run_id):
+            return self._decline(project_id, run_id, batch_id, reason, worker)
+
+    def _decline(self, project_id, run_id, batch_id, reason, worker):
         job, plan = self.declined_run(project_id, run_id)
         if (
             not isinstance(reason, str)
@@ -2218,6 +2655,18 @@ Additional project instructions:
         # A saved result that holds a refusal note is none (Results.get).
         if Results(plan["source"]).get(request):
             raise ValueError("This request already has a saved translation.")
+        if claims.handed(job):
+            reply = claims.decline(
+                self.jobs.store,
+                job,
+                helper_command(self.workspace, project_id),
+                batch_id,
+                worker,
+                reason.strip(),
+            )
+            return self.run(project_id, run_id) if reply is None else reply
+        if worker is not None:
+            raise ValueError(f"Run {run_id} is not handed to workers.")
         job["states"][batch_id] = {"state": "declined", "message": reason.strip()}
         job["message"] = declined_message(job)
         self.jobs.store.save(job)
@@ -2241,8 +2690,29 @@ Additional project instructions:
 
     def translator_prompt(self, project_id, run_id):
         """A prompt for another assistant that translates only the declined
-        requests, through the same helper and receipts."""
+        requests, through the same helper and receipts: in a run handed to
+        workers, a worker's line naming another AI helper, which the
+        declined requests go to (claims)."""
         job, plan = self.declined_run(project_id, run_id)
+        # A run its session translates alone takes this prompt as before.
+        if claims.handed(job) and not job.get("alone"):
+            if not any(row["state"] == "declined" for row in job["states"].values()):
+                raise ValueError("No declined requests remain in this run.")
+            _record, project = self.project(project_id)
+            name = claims.translator(self.jobs.store, job)
+            handoff = (
+                claims.worker_prompt(
+                    helper_command(self.workspace, project_id), run_id, name, name
+                )
+                + "\n\n"
+                + LOOPBACK_NOTE
+                + "\n"
+            )
+            path = project_path(
+                project.root, WORK + "/translator-handoff.md", exists=False
+            )
+            write_bytes(path, handoff.encode("utf-8"))
+            return {"handoff": handoff, "path": str(path)}
         declined = [
             (index, row["id"])
             for index, row in enumerate(plan["requests"])
@@ -2410,7 +2880,9 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
         _record, project = self.project(project_id)
         if input_path is None:
             return tool_feedback.show(
-                project.root, helper_command(self.workspace, project_id, "feedback")
+                project.root,
+                helper_command(self.workspace, project_id, "feedback"),
+                claims.feedback(self.jobs.store, project_id),
             )
         return tool_feedback.save(project.root, input_path, self.secrets())
 
@@ -2500,6 +2972,7 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
         required = {
             "restore_backup": {"backup_id", "destination"},
             "git_setup": {"version"},
+            "relabel_version": {"version"},
             "line_widths": {"widths"},
             "write_rpgmaker": {"source", "translated", "output"},
             "rebase_rpgmaker": {
@@ -2573,9 +3046,10 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
             ):
                 raise ValueError("Review a completed official-update preview first.")
             arguments = {**preview["arguments"], "preview": previous["result"]}
-        if action in {"version_apply", "version_continue"}:
+        if action in {"version_apply", "version_continue", "relabel_version"}:
             # A VX Ace game's data is packed once its update completes, which
-            # saves the packing receipt there.
+            # saves the packing receipt there; a relabel's records follow
+            # there too.
             folder = checkpoint_records.publications(
                 self.settings.adapter, self.projects.get(project_id)
             )

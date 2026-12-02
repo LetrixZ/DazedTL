@@ -44,6 +44,8 @@ import { assistantRunState, phaseStates } from "./assistantPhases";
 import { CancelBatchRunDialog } from "./CancelBatchRun";
 import { DeclinedLines } from "./DeclinedLines";
 import { batchCancellation } from "../guided/batchView";
+import { GameProblem } from "./GameProblem";
+import { launchLook } from "./launchLooks";
 import { modeLabels } from "./OptionsPanel";
 import { OpenReleaseFolder, patchWaiting } from "./ReleaseTab";
 import { ReleaseArtifactRow } from "../guided/Release";
@@ -115,11 +117,14 @@ export function ProgressPanel({
     !untold &&
     !estimateOutdated(run) &&
     now - new Date(activity!).getTime() > QUIET_MINUTES * 60_000;
+  const problem = state.launch?.problem;
   // Declined lines report their own estimate beside its button.
   const operation = attempt.find(
     (job) =>
       job.kind === "operation" &&
       job.action !== "start_over" &&
+      // No screen shows a look at the game.
+      !launchLook(job) &&
       !job.finishes &&
       job.id !== redo?.id &&
       ["running", "waiting"].includes(job.status),
@@ -231,6 +236,9 @@ export function ProgressPanel({
               </span>
             )}
           </p>
+        )}
+        {problem && (
+          <GameProblem projectId={state.projectId} problem={problem} />
         )}
         {(patch || feedback) && (
           <ActionList>

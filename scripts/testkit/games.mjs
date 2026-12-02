@@ -2,9 +2,10 @@
 // tests/fixtures plus variants laid over it, each adding what one kind of
 // bug needs. A variant is a folder in tests/fixtures/game-variants whose
 // files are copied over the game; its variant.json may add plugins to
-// js/plugins.js, values to System.json, maps to MapInfos.json, events to
+// js/plugins.js, values to System.json, fields to database entries
+// (`database`: file, entry ID, fields), maps to MapInfos.json, events to
 // Map001 and commands to the village chief's event there, add random
-// pictures or PNG images, start an empty Git repository, and set the stand-in provider's
+// pictures, a few of them large, or PNG images, start an empty Git repository, and set the stand-in provider's
 // mode, such as lines it refuses. makeRelease builds the developer's next
 // version of a game.
 import crypto from "node:crypto";
@@ -28,6 +29,8 @@ const bases = {
     "A TyranoScript game, its runtime a stand-in: data/scenario/first.ks holds a few lines of dialogue, two naming its forest and one an inn's price.",
   kirikiri:
     "A KiriKiri game, its runtime a stand-in: an unencrypted data.xp3 holds scenario/first.ks, the TyranoScript game's lines, a title screen with lettering as a BMP, a lettered menu as a TLG and a CG as a PNG.",
+  bakin:
+    "An RPG Developer Bakin game, its pack and runtime stand-ins, for the steps that only recognize the game, such as operation gameupdate after fresh.",
   unity:
     "A Unity game, its runtime a stand-in: Fixture_Data/StreamingAssets/lines.json holds its dialogue by ID, among it Labyrinth City Asylum's quest reward line, which the game fills with string.Format, and a line of punctuation alone.",
 };
@@ -321,6 +324,16 @@ export function addVariant(game, name) {
       JSON.stringify({ ...readJson(file), ...variant.system }),
     );
   }
+  if (variant.database) {
+    // Fields of database entries, by file and entry ID, such as a note.
+    for (const [name, entries] of Object.entries(variant.database)) {
+      const file = path.join(game, "data", name);
+      const rows = readJson(file);
+      for (const [id, fields] of Object.entries(entries))
+        Object.assign(rows[Number(id)], fields);
+      fs.writeFileSync(file, JSON.stringify(rows));
+    }
+  }
   if (variant.events) {
     // New events on Map001, numbered after its own.
     const file = path.join(game, "data/Map001.json");
@@ -345,12 +358,19 @@ export function addVariant(game, name) {
     // Random bytes, which no compression shrinks, as images and audio are.
     const folder = path.join(game, "img/pictures");
     fs.mkdirSync(folder, { recursive: true });
-    const { files, megabytes } = variant.assets;
+    const { files, megabytes, large } = variant.assets;
     const size = Math.floor((megabytes * 1024 * 1024) / files);
+    // `large.files` of the pictures, spread evenly among the others, are
+    // `large.megabytes` each instead.
+    const every = large ? Math.floor(files / (large.files + 1)) : 0;
     for (let index = 0; index < files; index += 1)
       fs.writeFileSync(
         path.join(folder, `picture${String(index).padStart(5, "0")}.png`),
-        crypto.randomBytes(size),
+        crypto.randomBytes(
+          every && (index + 1) % every === 0 && index + 1 <= every * large.files
+            ? large.megabytes * 1024 * 1024
+            : size,
+        ),
       );
   }
   if (variant.images) {
@@ -479,6 +499,14 @@ export async function makeGame(names, game, change) {
     fs.writeFileSync(path.join(game, "Fixture.exe"), "Fixture.exe stand-in");
     return {};
   }
+  if (base === "bakin") {
+    if (rest.length) throw new Error("No variant applies to the Bakin game.");
+    if (change) throw new Error("The Bakin game has no database to edit.");
+    fs.mkdirSync(path.join(game, "data"), { recursive: true });
+    for (const name of ["data/data.rbpack", "data/bakinengine.dll", "Game.exe"])
+      fs.writeFileSync(path.join(game, name), `${name} stand-in`);
+    return {};
+  }
   if (base === "kirikiri") {
     if (rest.length)
       throw new Error("No variant applies to the KiriKiri game.");
@@ -545,8 +573,9 @@ export async function makeGame(names, game, change) {
       path.join(game, "package.json"),
       JSON.stringify({ ...manifest, name: "", main: "www/index.html" }),
     );
+    // A playable game has no MZ project file left.
     for (const name of ["package.json", "game.rmmzproject"])
-      fs.rmSync(path.join(www, name));
+      fs.rmSync(path.join(www, name), { force: true });
     return mode;
   }
   fs.cpSync(path.join(fixtures, "mz-game"), game, { recursive: true });

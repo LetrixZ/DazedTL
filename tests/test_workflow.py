@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from dazedtl.api.contracts.translation import HookProbeStatus
 from dazedtl.api.contracts.validation import check_response
 from dazedtl.api.server import assistant_dispatch
 from dazedtl.compatibility import estimate_prices, original_files
@@ -25,13 +26,17 @@ from dazedtl.storage import WorkspaceLock, write_json
 from dazedtl.translation import (
     delivery,
     hook_probes,
+    launch_gate,
+    len_steps,
     name_codes,
     organize,
+    phases,
     progress_report,
     publication,
     tool_feedback,
     unit_results,
 )
+from dazedtl.translation import service as service_module
 from dazedtl.translation.assistant_release import PackageRefusal
 from dazedtl.translation.compilation import compile_requests
 from dazedtl.translation.files import digest, evidence, read_json
@@ -47,6 +52,7 @@ from dazedtl.translation.operations import (
     require_baseline,
     take_census,
 )
+from dazedtl.translation.playtest import layout_check
 from dazedtl.translation.project import DEFAULTS, WORK, ProjectWorkspace, scope
 from dazedtl.translation.release import current
 from dazedtl.translation.requests import (
@@ -312,6 +318,58 @@ class WorkflowTests(unittest.TestCase):
                 ],
             },
         )
+
+    def test_a_relabel_ended_midway_is_settled_as_the_project_is_read(self):
+        # A worker ended between a version relabel's writes leaves the game's
+        # branches and the project's records out of step; the next read of
+        # the project settles it, never under a worker still at it.
+        from dazedtl.translation import checkpoint_records
+
+        settle = Mock(return_value="finished")
+        busy = [True]
+        self.service.jobs.busy = lambda *_args, **_options: busy[0]
+        with (
+            patch.object(checkpoint_records, "unsettled", return_value=True),
+            patch.object(checkpoint_records, "settle", settle),
+        ):
+            self.service.state(self.identity)
+            settle.assert_not_called()
+            busy[0] = False
+            self.assertEqual(self.service.state(self.identity)["warnings"], [])
+            records = settle.call_args.args[0]
+            self.assertEqual(
+                (records.root, records.workspace, records.project_id),
+                (self.game.resolve(), self.service.workspace, self.identity),
+            )
+            # One that can't be settled says what to do, and the project
+            # still opens.
+            settle.side_effect = RuntimeError("Git could not move the branch")
+            [warning] = self.service.state(self.identity)["warnings"]
+            self.assertIn("operation relabel_version", warning)
+
+    def sight(self, answer):
+        """A look that answers *answer*, with a picture where it saw one."""
+
+        def look(_program, _root, capture, **_options):
+            if answer["outcome"] == "seen":
+                capture.write_bytes(b"picture")
+            return dict(answer)
+
+        return look
+
+    def launched(self, answer, step, *texts):
+        """Runs the launch check for *step* as its worker would, its look
+        answering *answer*."""
+
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+        job = self.service.launch_check(self.identity, step=step, texts=list(texts))
+        job = job["operation"]
+        plan = self.service.jobs.store.load(job["id"], self.identity)[1]
+        with patch("dazedtl.game_launch.look", self.sight(answer)):
+            return execute(
+                self.engine, self.profile, job, plan, lambda: False, lambda _text: None
+            )
 
     def kept_report(self):
         """The last report the app published."""
@@ -1655,6 +1713,466 @@ class WorkflowTests(unittest.TestCase):
         ):
             self.service.validate_current(self.identity, frozen, index=0)
 
+    def test_a_paid_run_never_waits_for_a_launch_check(self):
+        # The user: translation should not be held back by this check.
+        self.projects.choose_method(self.identity, "len")
+        selected = self.project.read()
+        self.service.save(
+            self.identity, selected["revision"], {**selected["options"], "mode": "live"}
+        )
+        blank = {
+            "outcome": "seen",
+            "summary": "Game.exe showed a window; its picture is mostly blank.",
+            "window": {"caption": "生贄聖女", "width": 4, "height": 4, "seconds": 1.0},
+            "picture": {"drawn": 0.03, "blank": True, "width": 4, "height": 4},
+        }
+        locked = {
+            "outcome": "cannot-look",
+            "summary": "The screen is off or locked.",
+            "hidden": True,
+        }
+        seen = []
+        for check in (None, blank, locked):
+            run = self.prepared(self.service.compile(self.identity, self.plan_path))
+            if check:
+                self.launched(check, "untouched")
+                self.launched(check, "canary", "New Game")
+            # The provider is off in tests, which is all that stops it.
+            with self.assertRaisesRegex(ValueError, "Provider execution is disabled"):
+                self.service.start(self.identity, run["id"], run["approval_token"])
+            store = self.service.jobs.store
+            self.assertTrue(store.authorized(store.record(run["id"])))
+            # What each look saw shows as that fact.
+            launch = self.service.state(self.identity)["launch"]
+            check_response("translation_launch_check", {"launch": launch})
+            seen.append([(row["step"], row["state"]) for row in launch["steps"]])
+        self.assertEqual(
+            seen,
+            [
+                [("final", "not-looked")],
+                [("untouched", "blank"), ("canary", "blank"), ("final", "not-looked")],
+                [
+                    ("untouched", "could-not-look"),
+                    ("canary", "could-not-look"),
+                    ("final", "not-looked"),
+                ],
+            ],
+        )
+
+    def test_a_reported_problem_reaches_both_methods_and_not_manuals(self):
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+        # Manual has no Release, and its user tests the game themselves.
+        for method in (None, "manual"):
+            if method:
+                self.projects.choose_method(self.identity, method)
+            self.assertIsNone(self.service.state(self.identity)["launch"])
+        # Guided reads the same record as Assistant-led, and shows nothing of
+        # a look until the assistant reports a problem.
+        self.projects.choose_method(self.identity, "guided")
+        self.service.guided_patch = lambda _project_id, _source: ["source.json"]
+        launch = self.service.state(self.identity)["launch"]
+        self.assertEqual(launch["steps"][-1]["status"], "Not looked")
+        self.assertIsNone(launch["problem"])
+        said = "The title menu is still in Japanese; translate its plugin."
+        reply = self.service.launch_check(self.identity, step="final", problem=said)
+        check_response("translation_launch_check", reply)
+        self.assertEqual(reply["problem"]["text"], said)
+        for method in ("guided", "len"):
+            self.projects.choose_method(self.identity, method)
+            launch = self.service.state(self.identity)["launch"]
+            check_response("translation_launch_check", {"launch": launch})
+            self.assertEqual(launch["problem"]["text"], said, method)
+        # Only the finished build's problem reaches a screen, and a report
+        # starts no look.
+        for wrong in (
+            {"step": "canary", "problem": said},
+            {"problem": said},
+            {"step": "final", "problem": said, "again": True},
+            {"step": "final", "problem": said, "texts": ["New Game"]},
+            {"report": True, "problem": said},
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                self.service.launch_check(self.identity, **wrong)
+        # Guided's Text QA task tells its assistant the same, in the same
+        # words as Assistant-led's prompt, and has nobody wait for a look.
+        command = helper_command(self.profile, self.identity, "launch-check")
+        section = launch_gate.final_section(
+            command, helper_command(self.profile, self.identity, "screen-proof")
+        )
+        self.assertIn(f"LAUNCH stands for `{command}`", section)
+        self.assertIn(launch_gate.told("LAUNCH"), section)
+        checks = self.service.phase_brief(self.identity, "checks", worker="checks-1")
+        self.assertIn(launch_gate.told("launch-check"), checks["brief"])
+        self.waits_for_no_look(section)
+        # Taken back, it is gone from both screens; an operation of this
+        # project, which may write the record, holds the report up.
+        with (
+            patch.object(self.service.jobs, "running", return_value=True),
+            self.assertRaisesRegex(ValueError, "current operation to finish"),
+        ):
+            self.service.launch_check(self.identity, step="final", problem="")
+        self.service.launch_check(self.identity, step="final", problem="")
+        self.assertIsNone(self.service.state(self.identity)["launch"]["problem"])
+
+    def test_guided_looks_at_the_files_its_release_puts_in_the_patch(self):
+        # Guided's finished build's look stands for the files Guided's own
+        # patch holds, not those of a runtime manifest.
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        write_json(self.game / "guided.json", {"line": "Yes."})
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+        self.projects.choose_method(self.identity, "guided")
+        self.service.guided_patch = lambda _project_id, _source: ["guided.json"]
+        drawn = {
+            "outcome": "seen",
+            "summary": "Game.exe showed a window.",
+            "window": {"caption": "聖女", "width": 4, "height": 4, "seconds": 1.0},
+            "picture": {"drawn": 0.9, "blank": False, "width": 4, "height": 4},
+        }
+        job = self.service.launch_check(
+            self.identity, step="final", texts=["New Game"]
+        )["operation"]
+        plan = self.service.jobs.store.load(job["id"], self.identity)[1]
+        self.assertEqual(plan["paths"], ["guided.json"])
+        with patch("dazedtl.game_launch.look", self.sight(drawn)):
+            execute(self.engine, self.profile, job, plan, lambda: False, lambda _: None)
+
+        def final():
+            return self.service.state(self.identity)["launch"]["steps"][-1]
+
+        self.assertEqual(final()["status"], "A window drew")
+        write_json(self.game / "source.json", {"line": "Only Assistant-led's."})
+        self.assertEqual(final()["status"], "A window drew")
+        write_json(self.game / "guided.json", {"line": "Changed."})
+        self.assertEqual(final()["status"], "Not looked")
+
+    def test_the_helper_runs_a_launch_check_for_its_step(self):
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+
+        def helper(name="translation_launch_check", **params):
+            def dispatch(_name, values):
+                return self.service.launch_check(self.identity, **values)
+
+            app = SimpleNamespace(
+                closing=False, translation=SimpleNamespace(contacted=lambda _id: None)
+            )
+            answer = assistant_dispatch(app, dispatch)(name, params)
+            check_response(name, answer)
+            return answer
+
+        for params, refused in (
+            ({"step": "canary"}, "Name the text the game shows"),
+            ({"step": "canary", "texts": ["はい。"]}, "is not translated"),
+            ({"step": "other"}, "Choose the launch check's step"),
+            ({"texts": ["Yes."]}, "Name the launch check's step"),
+            ({"step": "canary", "looked": ["Yes."]}, "no picture of the canary"),
+            ({"report": True, "step": "canary"}, "starts no check"),
+            ({"again": True}, "Name the launch check's step"),
+            ({"step": "canary", "looked": [], "again": True}, "starts no check"),
+        ):
+            with (
+                self.subTest(params=params),
+                self.assertRaisesRegex(ValueError, refused),
+            ):
+                helper(**params)
+        seen = {
+            "outcome": "seen",
+            "summary": "Game.exe showed a window.",
+            "window": {"caption": "Yes.", "width": 4, "height": 4, "seconds": 1.0},
+            "picture": {"drawn": 0.9, "blank": False, "width": 4, "height": 4},
+        }
+
+        result = self.launched(seen, "canary", "Yes.", "New Game")
+        self.assertEqual(
+            (result["state"], result["unread"], result["window"]["caption"]),
+            ("drew", ["Yes.", "New Game"], "Yes."),
+        )
+        looked = helper(step="canary", looked=[])["looked"]
+        self.assertEqual(looked["status"], "Translation not shown")
+        looked = helper(step="canary", looked=["New Game", "Continue"])["looked"]
+        self.assertEqual((looked["state"], looked["unread"]), ("seen", ["Yes."]))
+        report = helper(report=True)
+        self.assertEqual(report["check"]["outcome"], "seen")
+        self.assertEqual(
+            [(row["step"], row["state"]) for row in report["launch"]["steps"]],
+            [("canary", "seen"), ("final", "not-looked")],
+        )
+        # Asked again while its files are unchanged, the record answers and
+        # nothing starts.
+        jobs = len(self.service.jobs.store.list(self.identity))
+        recorded = helper(step="canary")["record"]
+        self.assertEqual(
+            (recorded["state"], recorded["recorded"]["why"]), ("seen", "unchanged")
+        )
+        self.assertEqual(len(self.service.jobs.store.list(self.identity)), jobs)
+        # The finished build is checked as packaging would leave it.
+        with (
+            patch.object(self.service.window_titles, "sync") as title,
+            patch.object(self.service.game_update, "sync") as update,
+        ):
+            helper(step="final", texts=["Yes."])
+        title.assert_called_once_with(self.identity)
+        update.assert_called_once_with(self.identity)
+
+    def working(self, identity, gives_way=False):
+        """Puts the saved job at work, its worker stood in for; one that
+        *gives_way* ends once it is asked to stop, as a look's does once the
+        game it started is closed."""
+        store = self.service.jobs.store
+        job = store.record(identity)
+        job.update(status="running")
+        store.save(job)
+
+        class Worker:
+            code = None
+
+            def poll(self):
+                if self.code is None and gives_way and store.stopped(identity):
+                    self.code = 0
+                return self.code
+
+        self.service.jobs.processes[identity] = Worker()
+        return identity
+
+    def looking(self, step="final"):
+        """A launch check's look at work for the project, as the assistant's
+        launch-check starts it."""
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+        look = self.service.launch_check(self.identity, step=step, texts=["New Game"])[
+            "operation"
+        ]
+        return self.working(look["id"], gives_way=True)
+
+    def test_a_running_look_gives_way_to_every_action_that_needs_an_idle_project(self):
+        # A look held the project as any operation does, so for as long as
+        # it ran, half a minute or more, each of these was refused.
+        from unittest.mock import MagicMock
+
+        from dazedtl.images.native_translation import ImageNativeTranslation
+        from dazedtl.translation import context_setup
+        from dazedtl.translation.guided import Guided
+        from dazedtl.translation.guided_context import GuidedContext
+        from dazedtl.translation.text_fit import TextFit
+
+        self.projects.choose_method(self.identity, "len")
+        jobs, store = self.service.jobs, self.service.jobs.store
+        backend = SimpleNamespace(
+            running=lambda: False, operations=SimpleNamespace(running=lambda: False)
+        )
+        guided = SimpleNamespace(
+            backend=backend, translation=self.service, projects=self.projects
+        )
+        images = SimpleNamespace(
+            backend=backend,
+            core=SimpleNamespace(translation=self.service, projects=self.projects),
+        )
+        queued = self.root / "fit.json"
+        fit = SimpleNamespace(
+            _path=lambda _id: queued,
+            waiting=lambda _id: "",
+            guided=SimpleNamespace(
+                backend=SimpleNamespace(
+                    running=lambda: False,
+                    workflows=SimpleNamespace(folder=lambda _id: self.root),
+                    operations=SimpleNamespace(start=lambda _plan: {"id": "fit"}),
+                    guided_guard=lambda *_: None,
+                ),
+                translation=self.service,
+            ),
+        )
+
+        def fitted():
+            write_json(queued, {"version": 1, "areas": []})
+            started = TextFit.advance(fit, self.identity, {"id": "native"}, ["a.json"])
+            self.assertEqual(started, {"id": "fit"})
+
+        context = MagicMock()
+        context.guided.record.return_value = (
+            None,
+            {"id": "native", "revision": 1, "widths": {}},
+        )
+        context.guided.layout_failures = {}
+        context.guided.path.side_effect = lambda _id, name: self.root / f"none-{name}"
+        context.guided.backend.running.return_value = False
+        context.guided.translation = self.service
+        saved = context.guided.backend.workflows.apply_layout_settings
+
+        def measured():
+            with (
+                patch.object(context_setup, "inspect", return_value={}),
+                patch.object(context_setup, "optional_record", return_value=None),
+                patch.object(
+                    context_setup, "layout_update", return_value={"reportId": "r"}
+                ),
+            ):
+                GuidedContext.context_status(context, self.identity)
+            saved.assert_called_once()
+
+        starts = {
+            "a change of the project's inputs": lambda: self.service.idle(
+                self.identity
+            ),
+            "the assistant's operation": lambda: self.service.operation(
+                self.identity, "census", {}
+            ),
+            "the starting prompt": lambda: self.service.handoff(self.identity),
+            "the assistant's report": lambda: self.service.idle(
+                self.identity, "operation"
+            ),
+            "what the assistant read in a picture": lambda: self.service.launch_idle(
+                self.identity
+            ),
+            "the assistant's problem report": lambda: self.service.launch_check(
+                self.identity, step="final", problem="It closes."
+            ),
+            "a saved phased run": lambda: self.assertRaisesRegex(
+                ValueError,
+                "available saved phased run",
+                self.service.legacy,
+                self.identity,
+                "resume",
+            ),
+            "GameUpdate's choice": lambda: self.service.game_update.act(
+                self.identity, "keep"
+            ),
+            "a Guided action": lambda: Guided.idle(guided),
+            "a Guided apply beside frozen workers": lambda: Guided.idle(
+                guided, isolated_workers=True
+            ),
+            "an image translation": lambda: ImageNativeTranslation._idle(
+                images, self.identity
+            ),
+            "a move of the game's folder": lambda: self.assertFalse(jobs.running()),
+            # Work the user's own change queued, which a poll starts.
+            "a queued fit": fitted,
+            "a measured layout": measured,
+        }
+        for name, start in starts.items():
+            with self.subTest(start=name):
+                look = self.looking()
+                # No screen shows the project busy, and watching stops nothing.
+                self.assertFalse(self.service.state(self.identity)["active"])
+                self.assertFalse(store.stopped(look))
+                start()
+                self.assertEqual(jobs.processes, {})
+                kept = store.record(look)
+                self.assertEqual(
+                    (kept["status"], kept["result"]["stopped"]), ("stopped", "yielded")
+                )
+        # Work nobody asked for waits for a look instead: neither sync writes.
+        look = self.looking()
+        with (
+            patch.object(self.engine, "game_update") as synced,
+            patch("dazedtl.translation.window_title.refresh") as titled,
+        ):
+            self.service.game_update.sync(self.identity)
+            self.service.window_titles.sync(self.identity)
+        synced.assert_not_called()
+        titled.assert_not_called()
+        self.assertFalse(store.stopped(look))
+        row = self.service.state(self.identity)["launch"]["steps"][-1]
+        self.assertEqual(row["status"], "Not looked")
+        self.assertIn("other work started in DazedTL", row["summary"])
+
+    def test_a_look_asked_for_while_other_work_runs_starts_nothing_and_stops_none(self):
+        jobs, store = self.service.jobs, self.service.jobs.store
+        seen = {
+            "outcome": "seen",
+            "summary": "Game.exe showed a window.",
+            "window": {"caption": "Game", "width": 4, "height": 4, "seconds": 1.0},
+            "picture": {"drawn": 0.9, "blank": False, "width": 4, "height": 4},
+        }
+        self.launched(seen, "canary", "New Game")
+
+        def assistant(**params):
+            app = SimpleNamespace(
+                closing=False, translation=SimpleNamespace(contacted=lambda _id: None)
+            )
+            return assistant_dispatch(
+                app,
+                lambda _name, values: self.service.launch_check(
+                    self.identity, **values
+                ),
+            )("translation_launch_check", params)
+
+        def refused(words, **params):
+            count = len(store.list(self.identity))
+            for ask in (assistant, partial(self.service.launch_check, self.identity)):
+                with self.assertRaisesRegex(ValueError, words):
+                    ask(**params)
+            self.assertEqual(len(store.list(self.identity)), count)
+
+        # One game, one look: a second ask does not start the look over.
+        look = self.looking()
+        refused("is looking at this game now", step="final")
+        refused("is looking at this game now")
+        self.assertFalse(store.stopped(look))
+        jobs.processes.clear()
+        # An operation changing the game, and a run at its provider, are
+        # never stopped for a look, which says that it did not look.
+        census = self.service.operation(self.identity, "census", {})
+        run = self.prepared(self.service.compile(self.identity, self.plan_path))
+        for held in (census["id"], run["id"]):
+            with self.subTest(held=store.record(held)["kind"]):
+                jobs.processes.clear()
+                self.working(held)
+                refused(
+                    "did not look: other work is running",
+                    step="final",
+                    texts=["New Game"],
+                )
+                refused(
+                    "did not look: other work is running", step="canary", again=True
+                )
+                self.assertFalse(store.stopped(held))
+                self.assertEqual(store.record(held)["status"], "running")
+        # While a run waits at its provider, a step's record still answers.
+        self.assertEqual(
+            assistant(step="canary")["record"]["recorded"]["why"], "unchanged"
+        )
+        # Another game's Guided run starts no look either.
+        jobs.processes.clear()
+        with patch.object(self.settings.adapter, "running", lambda: True):
+            refused(
+                "did not look: other work is running", step="final", texts=["New Game"]
+            )
+
+    def test_a_stopped_looks_operation_says_why_in_place_of_what_it_saw(self):
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+        self.projects.choose_method(self.identity, "len")
+        store = self.service.jobs.store
+
+        def stopped(why, **params):
+            job = self.service.launch_check(self.identity, **params)["operation"]
+            plan = store.load(job["id"], self.identity)[1]
+            if why:
+                store.stop(job["id"], self.identity, why)
+            with (
+                patch("dazedtl.game_launch.look", side_effect=InterruptedError),
+                self.assertRaises(launch_gate.Stopped) as stop,
+            ):
+                execute(
+                    self.engine, self.profile, job, plan, lambda: True, lambda _t: None
+                )
+            self.assertEqual(str(stop.exception), stop.exception.result["summary"])
+            return stop.exception.result
+
+        said = stopped("yielded", step="final", texts=["New Game"])
+        self.assertEqual(
+            (said["step"], said["status"], said["stopped"]),
+            ("final", "Not looked", "yielded"),
+        )
+        self.assertIn("was closed first", said["summary"])
+        row = self.service.state(self.identity)["launch"]["steps"][-1]
+        self.assertEqual(
+            (row["status"], row["summary"]), ("Not looked", said["summary"])
+        )
+        # A worker that stops with nobody asking lost its app.
+        said = stopped(None)
+        self.assertEqual((said.get("step"), said["stopped"]), (None, "closed"))
+
     def test_changed_inputs_cannot_approve_or_bless_old_results(self):
         selected = self.project.read()
         self.service.save(
@@ -2327,7 +2845,7 @@ class WorkflowTests(unittest.TestCase):
         ):
             self.service.operation(self.identity, "package", {})
 
-    def test_a_runtime_hooks_patch_waits_for_its_self_test(self):
+    def test_a_runtime_hooks_patch_packages_whatever_its_self_test_found(self):
         # Labyrinth City Asylum's game filled its quest reward line with
         # string.Format; its plugin held the line as a whole-string key, so
         # the dialogue box showed Japanese while a lookup of the unfilled
@@ -2373,16 +2891,28 @@ class WorkflowTests(unittest.TestCase):
         }
         delivery.record(self.game, manifest, runtime)
         self.enterContext(patch.object(self.service, "require_inventory"))
-        self.enterContext(
+        built = self.enterContext(
             patch.object(
                 self.service.game_update, "sync", side_effect=RuntimeError("built")
             )
         )
 
-        def package():
-            with self.assertRaises(ValueError) as refused:
+        def found():
+            """What the probes are at; packaging goes ahead and Release's
+            review lists nothing, whatever that is (the user: "we should not
+            block the user just because it is not checked")."""
+            built.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "built"):
                 self.service.operation(self.identity, "package", {})
-            return str(refused.exception)
+            built.assert_called_once()
+            self.assertEqual(self.service.unfinished_reasons(self.identity), [])
+            state = self.service.state(self.identity)
+            fact = state["probes"]
+            if fact:
+                self.assertEqual(set(fact), set(HookProbeStatus.__annotations__))
+            kept = hook_probes.packaged(self.profile, self.identity, self.game, paths)
+            self.assertEqual(kept and kept["state"], fact and fact["state"])
+            return fact and fact["state"]
 
         def self_test(at):
             # The plugin's self-test, as the template's: each probe through
@@ -2406,16 +2936,13 @@ class WorkflowTests(unittest.TestCase):
             results.write_text("\n".join(lines) + "\n", encoding="utf-8")
             os.utime(results, ns=(at, at))
 
-        # A project translated before this rule packages as it did.
-        with self.assertRaisesRegex(RuntimeError, "built"):
-            self.service.operation(self.identity, "package", {})
-        # New translations start the rule, which waits for the self-test.
-        hook_probes.required_from_now(self.profile, self.identity)
-        self.assertIn("run hook-probes", package())
-        self.assertEqual(
-            self.service.unfinished_reasons(self.identity),
-            ["Your assistant checks in the game that every line shows English first."],
-        )
+        # Guided writes the game's own files, so nothing is looked up.
+        self.assertIsNone(self.service.state(self.identity)["probes"])
+        self.projects.choose_method(self.identity, "len")
+        # A project translated before there were probes says nothing of them.
+        self.assertIsNone(found())
+        hook_probes.expected_from_now(self.profile, self.identity)
+        self.assertEqual(found(), "not-run")
         written = self.service.hook_probes(self.identity)
         probe = json.loads((self.game / hook_probes.PROBES).read_text(encoding="utf-8"))
         self.assertEqual(
@@ -2424,6 +2951,11 @@ class WorkflowTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "No self-test answers yet"):
             self.service.hook_probes(self.identity, check=True)
+        self.assertEqual(found(), "unjudged")
+        self.assertEqual(
+            self.service.state(self.identity)["probes"]["reason"],
+            "The game has not answered yet.",
+        )
         # The whole-string key misses the filled line.
         later = (self.game / runtime[1]).stat().st_mtime_ns + 1
         self_test(later)
@@ -2432,18 +2964,24 @@ class WorkflowTests(unittest.TestCase):
             (checked["unclean"], checked["problems"][0]["problem"]),
             (1, "the game finds no English for it"),
         )
-        self.assertIn(
-            "level97/reward “クエストクリア！ 報酬{0}ゴールドをもらった。”", package()
-        )
+        self.assertIn("report plainly any line you could not fix", checked["next"])
+        self.assertEqual(found(), "unclean")
+        fact = self.service.state(self.identity)["probes"]
         self.assertEqual(
-            self.service.unfinished_reasons(self.identity),
-            [
-                (
-                    "The game would show 1 line without clean English, such as "
-                    "“クエストクリア！ 報酬{0}ゴールドをもらった。”. Your assistant fixes it first."
-                )
-            ],
+            (fact["status"], fact["problems"]),
+            (
+                "1 of 1 line not translated cleanly, such as “クエストクリア！ 報酬{0}ゴールドをもらった。”",
+                checked["problems"],
+            ),
         )
+        # A check that can't judge the answers leaves what stands.
+        answers = self.game / hook_probes.RESULTS
+        read = answers.read_bytes()
+        answers.write_bytes(b"{")
+        with self.assertRaisesRegex(ValueError, "can't be read"):
+            self.service.hook_probes(self.identity, check=True)
+        self.assertEqual(found(), "unclean")
+        answers.write_bytes(read)
         # Stored as a pattern, its English holds the amount: the old answers
         # are out of date, and new ones from before the store changed refuse.
         # Its English keeps the ＜＞ the game draws around telepathy, which
@@ -2453,9 +2991,10 @@ class WorkflowTests(unittest.TestCase):
             store, {"exact": {}, "patterns": {reward.replace("\r", ""): english}}
         )
         delivery.record(self.game, manifest, runtime)
-        self.assertIn("changed since hook-probes --check", package())
+        self.assertEqual(found(), "outdated")
         with self.assertRaisesRegex(ValueError, "changed after the self-test ran"):
             self.service.hook_probes(self.identity, check=True)
+        self.assertEqual(found(), "unjudged")
         self_test((self.game / runtime[1]).stat().st_mtime_ns + 1)
         self.assertEqual(
             self.service.hook_probes(self.identity, check=True)["problems"][0][
@@ -2467,11 +3006,15 @@ class WorkflowTests(unittest.TestCase):
             self.service.hook_probes(self.identity, check=True, keep="＜＞ア")
         kept = self.service.hook_probes(self.identity, check=True, keep="＜＞＜")
         self.assertEqual((kept["kept"], kept["unclean"]), ("＜＞", 0))
-        with self.assertRaisesRegex(RuntimeError, "built"):
-            self.service.operation(self.identity, "package", {})
-        # Judged again without them, the line holds the patch again.
+        self.assertEqual(found(), "clean")
+        fact = self.service.state(self.identity)["probes"]
+        self.assertEqual(
+            (fact["status"], fact["kept"], fact["problems"]),
+            ("The one line translated cleanly", "＜＞", []),
+        )
+        # Judged again without them, the line is not clean again.
         self.service.hook_probes(self.identity, check=True)
-        self.assertIn("still shows ＜＞", package())
+        self.assertEqual(found(), "unclean")
         self.service.hook_probes(self.identity, check=True, keep="＜＞")
         # A new export is another probe list, and answers that leave its new
         # line out refuse that line.
@@ -2485,7 +3028,7 @@ class WorkflowTests(unittest.TestCase):
             }
         )
         write_json(self.game / part, rows)
-        self.assertIn("changed since hook-probes --check", package())
+        self.assertEqual(found(), "outdated")
         with self.assertRaisesRegex(ValueError, "written for an earlier export"):
             self.service.hook_probes(self.identity, check=True)
         self.service.hook_probes(self.identity)
@@ -2511,19 +3054,33 @@ class WorkflowTests(unittest.TestCase):
             ],
         )
 
-        # A manifest the engine refuses leaves the refusal to packaging.
+        self.assertEqual(found(), "unclean")
+        # The record of another DazedTL or of no check is no result.
+        record = self.profile / "translation/projects" / self.identity
+        record /= hook_probes.EVIDENCE
+        receipt = read_json(record)
+        write_json(record, {**receipt, "unclean": 0, "problems": []})
+        self.assertEqual(found(), "unjudged")
+        write_json(record, receipt)
+        self.assertEqual(found(), "unclean")
+
+        # A manifest the engine refuses fails nothing here: packaging, which
+        # reads it, says what is wrong with it.
         def rejected(_manifest):
             raise GitWorkflowError("The manifest names a path outside the game.")
 
         self.engine.runtime_paths = rejected
+        write_json(self.game / manifest, [*runtime, "source.json"])
+        self.assertIsNone(self.service.state(self.identity)["probes"])
         self.service.unfinished(self.identity)
         # A patch without a BepInEx plugin looks nothing up at run time.
         self.engine.runtime_paths = lambda _manifest: paths
         paths[:] = ["source.json"]
         with self.assertRaisesRegex(ValueError, "carries no BepInEx plugin"):
             self.service.hook_probes(self.identity)
-        with self.assertRaisesRegex(RuntimeError, "built"):
-            self.service.operation(self.identity, "package", {})
+        write_json(self.game / manifest, ["source.json"])
+        delivery.record(self.game, manifest, ["source.json"])
+        self.assertIsNone(found())
 
     def test_an_api_run_answers_its_approval_and_keeps_later_questions(self):
         quirks = self.game / ".dazedtl/skills/quirks.md"
@@ -2615,11 +3172,11 @@ class WorkflowTests(unittest.TestCase):
             },
         )
         # New translations reopen the phases after them, and from then on a
-        # patch carrying a runtime hook waits for its self-test; a project
-        # translated before this rule, whose export a refresh leaves as it
-        # is, packages as before.
+        # patch carrying a runtime hook says when its probes were not run; a
+        # project translated before, whose export a refresh leaves as it is,
+        # says nothing.
         required = self.profile / "translation/projects" / self.identity
-        required /= hook_probes.REQUIRED
+        required /= hook_probes.EXPECTED
         required.unlink()
         progress_report.refresh(self.profile, self.identity, self.engine, plan)
         self.assertFalse(required.exists())
@@ -2649,13 +3206,23 @@ class WorkflowTests(unittest.TestCase):
             self.service.validate_current(self.identity, plan, compiled=False)
 
     def test_starting_prompt_runs_text_qa_review_as_options_choose(self):
-        # Projects keep Text QA's full review unless Options turn it off.
+        # Projects keep Text QA's full review unless Options turn it off; the
+        # orchestrator coordinates it, and the checks worker does the rest.
         handoff = self.service.prepare(self.identity)["handoff"]
-        self.assertIn("run qa --prepare and follow the README", handoff)
+        self.assertIn("run qa --prepare when qa --status names it", handoff)
+        self.assertIn("follow the README of the task it names", handoff)
         # On every engine: one Text QA doesn't read is reviewed by its units,
-        # its findings saved as receipts the assistant writes into the game.
-        self.assertIn("Text QA's review reads the units you organized", handoff)
+        # its findings saved as receipts the injection worker writes in.
+        self.assertIn(
+            "Text QA's review reads the units your workers organized", handoff
+        )
         self.assertIn("saves the findings as correction receipts", handoff)
+        checks = self.service.phase_brief(self.identity, "checks", worker="checks-1")
+        self.assertNotIn("never run qa --prepare", checks["brief"])
+        injection = self.service.phase_brief(
+            self.identity, "injection", worker="injection-1"
+        )["brief"]
+        self.assertIn("its apply saves its findings as correction receipts", injection)
         selected = self.project.read()
         self.service.save(
             self.identity,
@@ -2663,17 +3230,145 @@ class WorkflowTests(unittest.TestCase):
             {**selected["options"], "text_qa": "checks"},
         )
         handoff = self.service.prepare(self.identity)["handoff"]
-        self.assertIn("turn Text QA's review off, so never run qa --prepare", handoff)
-        self.assertNotIn("run qa --prepare and follow", handoff)
+        self.assertNotIn("qa --prepare", handoff)
         self.assertNotIn("correction receipts of your translation", handoff)
-        self.assertEqual(
-            handoff.split("never run qa --prepare")[1].count(CHECK_STEP), 1
+        brief = self.service.phase_brief(self.identity, "checks", worker="checks-1")[
+            "brief"
+        ]
+        self.assertIn("turn Text QA's review off, so never run qa --prepare", brief)
+        self.assertNotIn("follow the README", brief)
+        self.assertEqual(brief.split("never run qa --prepare")[1].count(CHECK_STEP), 1)
+        self.assertEqual(brief.count(CHECK_STEP), 1)
+
+    def waits_for_no_look(self, text):
+        """Fails on a sentence that has anyone wait for a launch check or a
+        plugin's probes, takes a window's title for a named word or calls one
+        passed."""
+        checks = (
+            r"(?i)launch[- ]check|finished build|--step final"
+            r"|hook-probes|self-test|coverage probe|BepInEx plugin"
         )
-        self.assertEqual(handoff.count(CHECK_STEP), 1)
+        self.assertNotRegex(
+            text,
+            r"(?i)(packaging|its patch|BepInEx plugin),?( also)? (waits|refuses)"
+            r"|(which|needs no) packaging|holds the patch",
+        )
+        for sentence in re.split(r"(?<=[.:|])\s", text):
+            if re.search(checks, sentence):
+                self.assertNotRegex(
+                    sentence,
+                    r"(?i)(packag\w+|patch) waits|waits until|until it passes"
+                    r"|--wait|refuses until|progress blocker|the user('s own)? answer"
+                    r"|doesn't pass|does not pass|in the window's title",
+                )
+
+    def test_prompts_have_the_game_looked_at_at_three_points(self):
+        # The prompt let an assistant record the look at the running game as
+        # pending, and a Bakin patch that never showed in it was packaged.
+        options = {**self.project.read()["options"], "mode": "batch"}
+
+        def texts(update):
+            inputs = len_steps.Inputs(
+                command="helper",
+                game="game",
+                options=options,
+                skill="SKILL.md",
+                setup="setup.md",
+                source="Japanese",
+                target="English",
+                update=update,
+            )
+            return len_steps.prompt(inputs), {
+                phase: len_steps.brief(inputs, phase, worker=f"{phase}-1")
+                for phase in len_steps.BRIEFED
+            }
+
+        for update in (None, "1.1"):
+            prompt, briefs = texts(update)
+            # The fitting step reads every text box by Guided's own text.
+            fitting = " ".join(
+                layout_check("playtest", "English", "status.md").splitlines()
+            )
+            self.assertIn(fitting, briefs["injection"])
+            first = briefs["preparation"]
+            self.assertIn("launch-check --step untouched", first)
+            self.assertIn("plainly before any other work", first)
+            self.assertIn("no simulated start", first)
+            self.assertIn("launch-check --step canary", first)
+            self.assertIn("title is reported and shows none of them", first)
+            # Asking again costs nothing while nothing changed.
+            self.assertIn("answers from its record", first)
+            self.assertIn("--again", first)
+            self.assertIn("at most twice", first)
+            # The orchestrator's API rules name no look.
+            self.assertNotIn("launch check", prompt)
+            self.assertNotIn("launch-check", prompt)
+            # Nothing waits for a look (the user: "we should not block the
+            # user just because it is not checked"); packaging comes after the
+            # checks' look, whatever it reported.
+            final = briefs["checks"]
+            self.assertIn("launch-check --step final", final)
+            self.assertNotIn("Use operation package", final)
+            self.assertIn("whatever the look or the probes reported", briefs["patch"])
+            self.assertLess(phases.ORDER.index("checks"), phases.ORDER.index("patch"))
+            # A bad answer of the plugin's self-test is acted on and reported.
+            for words in (
+                "When the patch carries a BepInEx plugin",
+                "run hook-probes --check. Fix every line it names",
+                "start the game and check again",
+                "each line you couldn't fix, and why when it couldn't be judged",
+            ):
+                self.assertIn(words, final)
+                self.assertLess(
+                    final.index(words), final.index("launch-check --step final")
+                )
+            for text in (prompt, *briefs.values()):
+                self.waits_for_no_look(text)
+        # An update's task takes no look at the untouched game and no canary,
+        # and looks at the updated build again, probes first.
+        prompt, briefs = texts("1.1")
+        self.assertIn("orchestrate starts at extraction", prompt)
+        self.assertNotIn("preparation", phases.scope(options, "1.1"))
+        self.assertIn("this phase takes 2 and 3 again", briefs["checks"])
+        # Nor do the skill the prompt names, the helper and the documents.
+        root = Path(service_module.__file__).parents[3]
+        for name in (
+            "scripts/project.py",
+            "docs/architecture.md",
+            "docs/translation-contract.md",
+            "docs/user-guide.md",
+            "release/notes.md",
+        ):
+            self.waits_for_no_look((root / name).read_text(encoding="utf-8"))
+        skill = Path(service_module.__file__).parents[1] / (
+            "engine/data/skills/game-translation"
+        )
+        for name in (
+            "SKILL.md",
+            "references/playtesting-and-release.md",
+            "references/project-lifecycle.md",
+            "references/engine-unity-mono.md",
+            "references/engine-unity-il2cpp.md",
+            "tools/Unity BepInEx Translation Plugin Template/SheepClickerTL/CoverageSelfTest.cs",
+            "tools/Reference Pipelines/Unity Mono (NTR Soccer)/mod/NTRSoccerEnglish/CoverageSelfTest.cs",
+        ):
+            text = (skill / name).read_text(encoding="utf-8")
+            self.waits_for_no_look(text)
+            if name.endswith(".md") and "playtesting" not in name:
+                # Each place that names the probes has the assistant fix what
+                # is not clean and report the rest.
+                self.assertIn("hook-probes --check", text)
+                self.assertRegex(text, r"you could not (fix|\W+ as)|what you could not")
+            for paragraph in re.split(r"\n\s*\n|\n(?=[-\d])", text):
+                if re.search(
+                    r"canary|launch-check|visual check", paragraph, re.IGNORECASE
+                ):
+                    for sentence in re.split(r"(?<=[.:])\s", paragraph):
+                        self.assertNotRegex(sentence, r"(?i)\boptional\b|stays pending")
 
     def test_starting_prompt_ends_with_tool_feedback_after_packaging(self):
-        # Whether Text QA's review runs or not, tool feedback is the last
-        # numbered step, after packaging, with the project's own helper.
+        # Whether Text QA's review runs or not, tool feedback is the patch
+        # phase's last step, after packaging, with the project's own helper.
         feedback = helper_command(self.service.workspace, self.identity) + " feedback"
         selected = self.project.read()
         for text_qa in ("release", "checks"):
@@ -2683,12 +3378,11 @@ class WorkflowTests(unittest.TestCase):
                 {**selected["options"], "text_qa": text_qa},
             )
             selected = self.project.read()
-            handoff = self.service.prepare(self.identity)["handoff"]
-            steps = handoff.split("\n\nFor official updates,")[0]
+            brief = self.service.phase_brief(self.identity, "patch", worker="patch-1")
+            steps = brief["brief"].split("\n\nSend your first")[0]
+            steps = steps.split("\n\nReport progress with")[0]
             last = steps.rsplit("\n", 1)[1]
-            self.assertRegex(
-                last, r"^1[01]\. Tool feedback is the translation's last step"
-            )
+            self.assertRegex(last, r"^2\. Tool feedback is the translation's last step")
             self.assertIn(f"run {feedback} and follow what it prints", last)
             self.assertIn("Use operation package", steps.rsplit("\n", 2)[1])
 
@@ -3117,6 +3811,8 @@ class WorkflowTests(unittest.TestCase):
         self.engine.read_documents = lambda source, drafted=(): read(source, drafted)
         records = self.profile / "translation/projects" / self.identity
         write_json(records / "assistant.json", {"seen_at": "2026-10-08T00:00:00"})
+        hook_probes.expected_from_now(self.profile, self.identity)
+        write_json(records / hook_probes.EVIDENCE, {"version": 1})
         # The attempt's tool feedback, which the next attempt must not show.
         (self.game / tool_feedback.PATH).write_text(
             "**How it went:** Fine.", encoding="utf-8"
@@ -3173,6 +3869,10 @@ class WorkflowTests(unittest.TestCase):
         for path, text in portable.items():
             self.assertEqual(path.read_text(encoding="utf-8"), text)
         self.assertFalse((records / "assistant.json").exists())
+        # Nothing seen or answered before stands for the game as it is again.
+        self.assertFalse((records / launch_gate.RECORD).exists())
+        self.assertFalse((records / hook_probes.EVIDENCE).exists())
+        self.assertFalse((records / hook_probes.EXPECTED).exists())
         self.assertFalse((self.game / ".dazedtl/backups").exists())
         # A project set up before original files were kept in Git starts
         # over from its backup. Running it again on the original changes no
@@ -3460,14 +4160,20 @@ class WorkflowTests(unittest.TestCase):
         task = self.service.update_task(self.identity)
         self.assertEqual(task["version"], "1.1")
         for step in (
-            "with extraction active",
-            "continue from step 4",
-            "organize --complete",
-            "Progress tab, as step 7 says",
+            "orchestrate starts at extraction",
+            "Progress tab, as the translation rules below say",
             "API Batch",
-            "package the patch and give tool feedback, as steps 9 to 11 say",
         ):
             self.assertIn(step, task["prompt"])
+        extraction = self.service.phase_brief(
+            self.identity, "extraction", worker="extraction-1"
+        )["brief"]
+        for step in (
+            "with extraction active",
+            "Run census again",
+            "--complete --hand-out",
+        ):
+            self.assertIn(step, extraction)
         self.assertEqual(
             self.service.operation(self.identity, "version_handoff", {}), task
         )
@@ -3784,7 +4490,62 @@ class WorkflowTests(unittest.TestCase):
         state = lifecycle(self.profile, self.identity)
         self.assertNotIn("checkpoint", state)
         self.assertNotIn("workspace_backup", state)
+        # The worker refuses no build by its launch check, whatever it saw,
+        # nor by a problem the assistant reported; the patch's record keeps
+        # no look, which no screen shows.
+        (self.game / "Game.exe").write_bytes(b"MZ")
+        drawn = {
+            "outcome": "seen",
+            "summary": "Game.exe showed a window.",
+            "window": {"caption": "Yes.", "width": 4, "height": 4, "seconds": 1.0},
+            "picture": {"drawn": 0.9, "blank": False, "width": 4, "height": 4},
+        }
+        blank = {**drawn, "picture": {**drawn["picture"], "drawn": 0, "blank": True}}
+        locked = {"outcome": "cannot-look", "summary": "Locked.", "hidden": True}
+        for look, read, status in (
+            (None, None, "not-looked"),
+            (locked, None, "could-not-look"),
+            (blank, None, "blank"),
+            ({**drawn, "closed": True}, None, "closed"),
+            (drawn, [], "not-shown"),
+            (drawn, ["Yes."], "seen"),
+        ):
+            if look:
+                with patch("dazedtl.game_launch.look", self.sight(look)):
+                    launch_gate.run(
+                        self.profile,
+                        self.identity,
+                        self.game,
+                        "final",
+                        ["Yes."],
+                        "Game.exe",
+                        ["source.json"],
+                        lambda: False,
+                        lambda _message: None,
+                    )
+            if read is not None:
+                launch_gate.look(self.profile, self.identity, self.game, "final", read)
+            operation("package")
+            state = lifecycle(self.profile, self.identity)
+            self.assertEqual(
+                launch_gate.view(self.profile, self.identity, self.game)["steps"][-1][
+                    "state"
+                ],
+                status,
+            )
+            self.assertNotIn("launch", state["delivery"])
+        launch_gate.report(
+            self.profile, self.identity, self.game, "It closes.", ["source.json"]
+        )
+        self.engine.outside_edits.reset_mock()
         operation("package")
+        # Nor by a plugin's probes; a patch without one keeps none.
+        delivered = lifecycle(self.profile, self.identity)["delivery"]
+        self.assertIsNone(delivered["probes"])
+        self.assertEqual(
+            launch_gate.view(self.profile, self.identity, self.game)["problem"]["text"],
+            "It closes.",
+        )
         # Edits made outside DazedTL get their own checkpoint before the
         # package's.
         self.engine.outside_edits.assert_called_once()

@@ -71,7 +71,9 @@ class GameUpdate:
         )
 
     def busy(self, project_id):
-        """Whether an operation is changing the game or its Git history."""
+        """Whether an operation is changing the game or its Git history, or
+        a launch check's look runs the game: what a sync, which nobody asked
+        for, waits for."""
         from .operations import scoped_running
 
         projects = self.translation.projects
@@ -80,7 +82,9 @@ class GameUpdate:
             if hasattr(projects, "get")
             else None
         )
-        return self.translation.jobs.running(project_id, "operation") or scoped_running(
+        return self.translation.jobs.busy(
+            project_id, "operation", looks=True
+        ) or scoped_running(
             self.translation.settings.adapter.running, project_id, native_id
         )
 
@@ -117,7 +121,11 @@ class GameUpdate:
             raise ValueError("Choose a GameUpdate action.")
         if action == "save" and not isinstance(repo, str):
             raise ValueError("Enter the game's GameUpdate repository.")
-        if self.busy(project_id):
+        if (
+            # The user's own change, which a launch check's look gives way to.
+            self.translation.jobs.running(project_id, "operation")
+            or self.translation.settings.adapter.running()
+        ):
             from dazedtl.compatibility.compare import running
 
             raise ValueError(

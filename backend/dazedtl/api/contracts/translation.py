@@ -117,6 +117,28 @@ class QaRequest(TypedDict):
     notes: int
 
 
+class RunWorker(TypedDict):
+    """A worker of an Assistant only run handed to workers (claims)."""
+
+    worker: str
+    # The AI helper it runs on, whose declines it shares.
+    helper: str
+    # The request it holds, since when, and whether it stopped answering.
+    holds: str | None
+    since: str | None
+    stalled: bool
+    saved: int
+    characters: int
+    run_over: bool
+
+
+class WorkerStart(TypedDict):
+    """A worker the orchestrator starts, with its one-line prompt."""
+
+    worker: str
+    prompt: str
+
+
 class TranslationJob(TypedDict):
     id: str
     project_id: str
@@ -164,6 +186,13 @@ class TranslationJob(TypedDict):
     batches: list[TranslationBatch]
     issues: list[TranslationIssue]
     qa_requests: NotRequired[list[QaRequest]]
+    # Only from the helper's run, accept and decline of an Assistant only
+    # run: who the caller is and its next move, and for the orchestrator of
+    # a run handed to workers its workers and those to start (claims).
+    role: NotRequired[Literal["orchestrator", "translator"]]
+    next: NotRequired[str]
+    workers: NotRequired[list[RunWorker]]
+    start: NotRequired[list[WorkerStart]]
 
 
 class ProgressMetric(TypedDict):
@@ -517,6 +546,11 @@ class TranslationState(ProjectOptions):
     lifecycle: Lifecycle
     # Release's options and ZIPs; None for a Guided project.
     release: AssistantRelease | None
+    # Where the launch check's steps stand; None for another method.
+    launch: LaunchSteps | None
+    # What the probes of a patch's plugin were last judged, for the assistant;
+    # None for a patch without one and for another method.
+    probes: HookProbeStatus | None
     # Whether the game's original files are kept: in its Git repository, or
     # in a backup saved before that.
     originalsRecorded: bool
@@ -714,6 +748,269 @@ class HookProbes(TypedDict):
     problems: NotRequired[list[HookProbeProblem]]
 
 
+class HookProbeStatus(TypedDict):
+    """What hook-probes --check last judged of the patch's plugin, as one
+    fact, and what it says (translation/hook_probes view)."""
+
+    state: Literal["not-run", "outdated", "unjudged", "clean", "unclean"]
+    status: str
+    # Why the answers could not be judged.
+    reason: str
+    checked_at: str | None
+    # The marks the game's English keeps on purpose, as --keep named them.
+    kept: str
+    unclean: int
+    # The first of the unclean lines.
+    problems: list[HookProbeProblem]
+
+
+class LaunchWindow(TypedDict):
+    """The game's window as the launch check found it: its title, its
+    drawing area in pixels and the seconds after the start it appeared."""
+
+    caption: str
+    width: int
+    height: int
+    seconds: float
+
+
+class LaunchPicture(TypedDict):
+    """The window's picture: the share of it that differs from its most
+    common colour, and whether that leaves it mostly blank."""
+
+    drawn: float
+    blank: bool
+    width: int
+    height: int
+
+
+LaunchOutcome = Literal["seen", "no-window", "not-started", "running", "cannot-look"]
+
+
+class LaunchStart(TypedDict):
+    """What a start itself showed, picture or not (game_launch `start`):
+    whether the game's own program came up, the seconds it ran until it
+    ended or the look began to close it, how it ended, and the exit code of
+    what the look started when it ended by itself and that is known."""
+
+    ran: bool
+    seconds: NotRequired[float]
+    ended: Literal["asked", "forced", "itself"]
+    code: NotRequired[int]
+
+
+class LaunchProbes(TypedDict):
+    """Whether a runtime hook's self-test wrote answers during a look's
+    start, and for how many of the listed probes (hook_probes `answering`);
+    `earlier` answers named another probe list, `unread` ones could not be
+    read. Only hook-probes --check judges them."""
+
+    listed: int
+    written: bool
+    answered: int
+    earlier: NotRequired[bool]
+    unread: NotRequired[bool]
+
+
+class LaunchWay(TypedDict):
+    """What one way of looking returned, where a look tried a hidden way and
+    the real screen (game_launch `tried`): its fields are a check's."""
+
+    outcome: LaunchOutcome
+    summary: str
+    screen: str
+    cause: NotRequired[Literal["game", "computer"]]
+    desktop: NotRequired[str]
+    opened: NotRequired[str]
+    started_at: NotRequired[str]
+    window: NotRequired[LaunchWindow]
+    picture: NotRequired[LaunchPicture]
+    took: NotRequired[float]
+    removed: NotRequired[list[str]]
+    closed: NotRequired[bool]
+    hidden: NotRequired[bool]
+    # What its start showed, where it started something.
+    start: NotRequired[LaunchStart]
+    # A real screen not tried, for being locked or off.
+    dark: NotRequired[Literal["locked", "off"]]
+
+
+class LaunchCheck(TypedDict):
+    """What the last launch check saw (translation/launch_check): `outcome`
+    with its sentence, how and when the game was started, the window and
+    picture a `seen` check found, and whether the patch's files are still
+    the ones it saw (`current`)."""
+
+    version: int
+    checked_at: str
+    executable: str
+    outcome: LaunchOutcome
+    # What kept a not-started game from starting: its own file or start, or
+    # this computer, such as one where nothing opens that kind of file.
+    cause: NotRequired[Literal["game", "computer"]]
+    summary: str
+    current: bool
+    # How many files of the translation's patch the check stands for.
+    files: int
+    desktop: NotRequired[str]
+    # The display the look was made on; a check from before it was kept has none.
+    screen: NotRequired[str]
+    opened: NotRequired[str]
+    started_at: NotRequired[str]
+    window: NotRequired[LaunchWindow]
+    picture: NotRequired[LaunchPicture]
+    # The seconds after the start its picture was taken.
+    took: NotRequired[float]
+    # The picture's path inside the game folder.
+    capture: NotRequired[str]
+    # What the game left in the temporary folder, which the check removed.
+    removed: NotRequired[list[str]]
+    # A seen window or game that then went away by itself.
+    closed: NotRequired[bool]
+    # A cannot-look check whose window nothing showed, as behind a locked screen.
+    hidden: NotRequired[bool]
+    # What the start of the way it answers for showed; a check from before it
+    # was kept, or one that started nothing, has none.
+    start: NotRequired[LaunchStart]
+    # A runtime hook's self-test answers on this start, for a patch with one.
+    probes: NotRequired[LaunchProbes]
+    # What each way returned, where a look tried two, and why the real screen
+    # was not tried when that is what the check holds.
+    tried: NotRequired[list[LaunchWay]]
+    dark: NotRequired[Literal["locked", "off"]]
+
+
+LaunchStepName = Literal["untouched", "canary", "final"]
+
+
+# The one fact a step's look ends in (launch_gate STATUS); a step's `status`
+# is its words.
+LaunchState = Literal[
+    "not-looked",
+    "could-not-look",
+    "started",
+    "did-not-start",
+    "no-window",
+    "blank",
+    "closed",
+    "drew",
+    "seen",
+    "not-shown",
+]
+
+
+class LaunchStep(TypedDict):
+    """One of the points of a project's work the launch check is run for
+    (translation/launch_gate), and the fact its look ended in."""
+
+    step: LaunchStepName
+    state: LaunchState
+    status: str
+    summary: str
+    caption: str
+    hidden: bool
+    checked_at: str | None
+    # The program it started, and where, as the look recorded it; empty before
+    # a look, and `where` for one from before its screen was kept.
+    executable: str
+    where: list[str]
+    # Whether its picture is kept, for project_launch_picture.
+    picture: bool
+    # The translated texts to look for, and those not read in its picture.
+    texts: list[str]
+    unread: list[str]
+    # What its look's start showed and a runtime hook's self-test answers on
+    # it; null for a look from before they were kept, or none.
+    start: LaunchStart | None
+    probes: LaunchProbes | None
+
+
+class LaunchProblem(TypedDict):
+    """A problem with the finished build that the assistant reported and
+    could not fix, in its own words, while the patch's files are as they
+    were when it reported it (translation/launch_gate `report`): the one
+    thing the screens show of the launch check."""
+
+    text: str
+    at: str
+    # Whether the finished build's look kept a picture, for
+    # project_launch_picture.
+    picture: bool
+
+
+class LaunchSteps(TypedDict):
+    """The launch check's early steps that were looked at and its final one,
+    for the helper, and the problem the screens show."""
+
+    steps: list[LaunchStep]
+    problem: LaunchProblem | None
+
+
+class LaunchCompared(TypedDict):
+    """Plain facts comparing a look with the untouched game's look on the
+    same way, made at `at`; with `at` null, why there is nothing to compare
+    with. No status depends on them."""
+
+    at: str | None
+    facts: list[str]
+
+
+class LaunchRecorded(TypedDict):
+    """A look's record answering an ask that started no game: what it looked
+    at is `unchanged`, or the step's looks reached their `limit`."""
+
+    at: str | None
+    why: Literal["unchanged", "limit"]
+
+
+class LaunchLooked(TypedDict):
+    """Where a step stands once its picture was read, or as its record
+    answers an ask."""
+
+    step: LaunchStepName
+    state: LaunchState
+    status: str
+    where: list[str]
+    unread: list[str]
+    next: str
+    # What the look's start showed, as its step keeps it.
+    start: NotRequired[LaunchStart]
+    probes: NotRequired[LaunchProbes]
+    compared: NotRequired[LaunchCompared]
+    # With `recorded`, what the record's look saw, as its summary said.
+    summary: NotRequired[str]
+    recorded: NotRequired[LaunchRecorded]
+
+
+class LaunchCheckReply(TypedDict):
+    """The operation a launch check runs as, or the `record` that answers an
+    ask without starting one; with `report` the last check, null when there
+    is none, and the steps; with `looked` where the step stands."""
+
+    operation: NotRequired[TranslationJob]
+    record: NotRequired[LaunchLooked]
+    check: NotRequired[LaunchCheck | None]
+    launch: NotRequired[LaunchSteps]
+    looked: NotRequired[LaunchLooked]
+    # With `problem` given: what the screens show of it, null once taken back.
+    problem: NotRequired[LaunchProblem | None]
+
+
+class ScreenProofReply(TypedDict):
+    """A screen proof's step (translation/screen_proof): the operation a
+    begin or look runs as, or the `answer` of a step that runs none, a look
+    past its budget included, as the module's docstring describes it."""
+
+    operation: NotRequired[TranslationJob]
+    answer: NotRequired[dict[str, object]]
+
+
+class LaunchPictureFile(TypedDict):
+    """A launch check step's picture, as a data URL."""
+
+    url: str
+
+
 class WordSpacing(TypedDict):
     rule: str
     nbsp: NbspCoverage
@@ -753,6 +1050,66 @@ class RequestPreview(TypedDict):
     total: int
     request: PreparedRequest
     result: RequestResult | None
+
+
+class WorkerRequest(TypedDict):
+    """A request as a worker reads it: without the context fields every
+    request of its run shares, which its brief printed once."""
+
+    index: int
+    total: int
+    id: str
+    sources: dict[str, str]
+    fingerprint: str
+    constraints: dict[str, object]
+    context: dict[str, object]
+
+
+class WorkerReply(TypedDict):
+    """The helper's brief, next, and accept or decline under a worker's name
+    (claims): its role, its next move and the request it holds."""
+
+    run_id: str
+    role: Literal["worker", "translator"]
+    next: str
+    worker: NotRequired[str]
+    # The request accept saved.
+    saved: NotRequired[str]
+    brief: NotRequired[str]
+    # The context fields every request of the run shares, printed once.
+    guidance: NotRequired[dict[str, object]]
+    request: NotRequired[WorkerRequest]
+    # The English saved for the earlier lines the request quotes.
+    delivered: NotRequired[str]
+
+
+class PhaseStart(TypedDict):
+    """A phase's worker the orchestrator starts, with its one-line prompt."""
+
+    phase: str
+    worker: str
+    prompt: str
+
+
+class PhaseReply(TypedDict):
+    """The helper's orchestrate, and brief, finish and release of a phase
+    (phases): who the caller is and its next move, with the workers to
+    start, a phase's brief, or who held it."""
+
+    role: Literal["orchestrator", "worker"]
+    next: str
+    phase: str | None
+    worker: NotRequired[str]
+    brief: NotRequired[str]
+    start: NotRequired[list[PhaseStart]]
+    # The phase's holder, since when, while no report ended its start.
+    holder: NotRequired[str]
+    since: NotRequired[str]
+    # What a phase's worker needs from the user.
+    blocked: NotRequired[str]
+    # The worker a release freed, None for the session working alone.
+    released: NotRequired[str | None]
+    run_id: NotRequired[str]
 
 
 class PreparedHandoff(TypedDict):

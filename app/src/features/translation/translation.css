@@ -406,3 +406,12 @@
   font-size: var(--font-control);
   line-height: 1.5;
 }
+/* The picture of the game's window beside a problem the assistant reported. */
+.game-problem-picture img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius);
+}

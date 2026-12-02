@@ -4,7 +4,9 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
+from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +20,7 @@ from dazedtl.storage import WorkspaceLock, write_json
 from dazedtl.translation import jobs, organize
 from dazedtl.translation import results as result_files
 from dazedtl.translation.files import digest, project_path
-from dazedtl.translation.jobs import Jobs, RunStore, scratch
+from dazedtl.translation.jobs import Jobs, Progress, RunStore, scratch
 from dazedtl.translation.project import ProjectWorkspace, scope
 from dazedtl.translation.requests import (
     LINE_KEYS,
@@ -362,7 +364,12 @@ class TranslationTests(unittest.TestCase):
         # Assistant-led exported curly apostrophes, 「」, 。 and stray っ that
         # Guided's reply cleanup writes as ', ", . and nothing, and a slash
         # before a name, which MV/MZ read as an unknown code once translated,
-        # where Guided writes it escaped.
+        # where Guided writes it escaped. The game is MV/MZ, whose text reads
+        # backslash codes, so its export is pinned byte for byte.
+        (self.game / "data").mkdir()
+        (self.game / "data/System.json").write_text("{}", "utf-8")
+        (self.game / "js").mkdir()
+        (self.game / "js/plugins.js").write_text("var $plugins = [];", "utf-8")
         sources = {
             "apostrophe": "大丈夫だよ。",
             "quote": "「待って！」と彼女は言った。",
@@ -456,6 +463,23 @@ class TranslationTests(unittest.TestCase):
         index.write_text(json.dumps(document), "utf-8")
         result_files._PARTS.clear()
         self.assertTrue(exported()[1])
+
+    def test_results_export_keeps_a_slash_where_the_game_reads_no_codes(self):
+        # A Unity readme's save path, C:\Users\ユーザー名\AppData, was
+        # exported as C:\Users\\Username\AppData: the slash RPG Maker needs
+        # doubled before text no code names was doubled on every engine.
+        source = "セーブ先: C:\\Users\\ユーザー名\\AppData"
+        accepted = "Save path: C:\\Users\\Username\\AppData"
+        row = logical_request(
+            {"id": "readme", "sources": {"path": source}}, {"user": ""}
+        )
+        results = Results(self.game)
+        results.accept(row, {"path": accepted}, {})
+        relative, _changed = results.export({"requests": [row], "complete": True})
+        index = json.loads(project_path(self.game, relative).read_text("utf-8"))
+        part = json.loads(project_path(self.game, index["parts"][0]).read_text("utf-8"))
+        self.assertEqual(part["units"][0]["translation"], accepted)
+        self.assertEqual(results.exported(row, results.get(row)), {"path": accepted})
 
     def test_a_manual_run_says_why_a_request_was_not_saved_and_what_to_do(self):
         # A Manual run whose reply broke a line's max_lines ended Blocked
@@ -1178,6 +1202,260 @@ class TranslationTests(unittest.TestCase):
         process.exited = True
         jobs.reconcile()
         self.assertFalse(scratch(stopped["id"]).exists())
+
+    def test_an_operations_record_names_the_file_it_is_on_however_long_it_takes(self):
+        # A clean game ZIP's build passed thirty small files in a moment and
+        # then spent 85 seconds on a 2 GB one. Its record, saved at most once
+        # in half a second, named a small file for all that time, since the
+        # big file's message came too soon after a save and the worker said
+        # nothing more until the file was done.
+        job = self.store.create(
+            "project", {"version": 1, "kind": "operation", "source": str(self.game)}
+        )
+        progress = Progress(self.store, job, seconds=0.05)
+        self.addCleanup(progress.close)
+
+        def message():
+            return self.store.record(job["id"])["message"]
+
+        for said in (
+            "28/163 · WAVLoader.dlp",
+            "36/163 · a.dll",
+            "37/163 · data.rbpack",
+        ):
+            progress(said)
+        # The worker is inside the big file now.
+        deadline = time.monotonic() + 2
+        while message() != "37/163 · data.rbpack" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(message(), "37/163 · data.rbpack")
+        # A message still waiting as the operation ends never replaces how
+        # it ended, which would leave a finished build at work on screen.
+        progress("38/163 · dxil.dll")
+        progress.close()
+        job.update(status="complete", message="Build clean game ZIP completed.")
+        self.store.save(job)
+        time.sleep(0.1)
+        self.assertEqual(
+            self.store.record(job["id"])["message"], "Build clean game ZIP completed."
+        )
+        # One error from a late save must not end the late saves, or every
+        # message that comes too soon is dropped again from then on.
+        late = Progress(self.store, job, seconds=0.05)
+        self.addCleanup(late.close)
+        late("36/163 · a.dll")
+        with patch.object(self.store, "save", side_effect=RuntimeError("odd")):
+            # On a slow machine this call may be the one that saves, and fails.
+            with suppress(RuntimeError):
+                late("37/163 · data.rbpack")
+            time.sleep(0.12)
+        deadline = time.monotonic() + 2
+        while message() != "37/163 · data.rbpack" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(message(), "37/163 · data.rbpack")
+
+    def look(self, manager, step="final", gives_way=True):
+        """A launch check's look at work for the project, its worker stood
+        in for: it ends once it is asked to stop, as the real one does once
+        the game it started is closed, unless it never *gives_way*."""
+        plan = {
+            "version": 1,
+            "kind": "operation",
+            "action": "launch_check",
+            "source": str(self.game),
+            "arguments": {"executable": "Game.exe", **({"step": step} if step else {})},
+        }
+        job = self.store.create("project", plan)
+        job.update(status="running")
+        self.store.save(job)
+        store = self.store
+
+        class Worker:
+            code = None
+
+            def poll(self):
+                if self.code is None and gives_way and store.stopped(job["id"]):
+                    self.code = 0
+                return self.code
+
+        manager.processes[job["id"]] = Worker()
+        return job["id"]
+
+    def step(self, name="final"):
+        from dazedtl.translation import launch_gate
+
+        steps = launch_gate.view(self.store.workspace, "project", self.game)["steps"]
+        return next(row for row in steps if row["step"] == name)
+
+    def test_a_look_gives_way_to_whoever_starts_and_holds_no_project(self):
+        # For the half minute or more a look takes, every other action on
+        # the project was refused, and every screen showed it busy.
+        manager = Jobs(self.store.workspace, False)
+        look = self.look(manager)
+        stop = self.store.folder(look) / "stop.json"
+        # Whoever only watches sees no work, or the look, and stops nothing.
+        self.assertFalse(manager.busy("project"))
+        self.assertFalse(manager.busy("project", "operation"))
+        self.assertTrue(manager.busy("project", looks=True))
+        self.assertTrue(manager.busy(looks=True))
+        self.assertFalse(manager.busy("another", looks=True))
+        self.assertFalse(stop.exists())
+        # A run's own question never concerned an operation.
+        self.assertFalse(manager.running("project", "translation"))
+        self.assertFalse(stop.exists())
+        # Whoever starts something is answered once the look's worker is gone.
+        self.assertFalse(manager.running("project"))
+        self.assertEqual(self.store.stop_reason(look), "yielded")
+        self.assertEqual(manager.processes, {})
+        kept = self.store.record(look)
+        self.assertEqual(kept["status"], "stopped")
+        self.assertEqual(kept["result"]["stopped"], "yielded")
+        self.assertIn("other work started", kept["message"])
+        # It is no status and no look of the step.
+        row = self.step()
+        self.assertEqual((row["status"], row["checked_at"]), ("Not looked", None))
+        self.assertIn("says nothing about the game", row["summary"])
+        # Stopped again, and asked again, it stays as it ended.
+        self.store.stop(look, "project")
+        self.assertFalse(manager.running("project"))
+        self.assertEqual(self.store.stop_reason(look), "yielded")
+        self.assertEqual(self.store.record(look)["message"], kept["message"])
+        # A look the user stopped first keeps that reason when it gives way.
+        asked = self.look(manager)
+        self.store.stop(asked, "project")
+        self.assertFalse(manager.running())
+        self.assertEqual(self.store.record(asked)["result"]["stopped"], "asked")
+
+    def test_a_look_never_hides_or_stops_a_real_job(self):
+        # Two real jobs refuse each other as before, whatever looks run.
+        manager = Jobs(self.store.workspace, False)
+        operation = self.store.create(
+            "project", {"version": 1, "kind": "operation", "source": str(self.game)}
+        )
+        other = self.store.create(
+            "project", {"version": 1, "kind": "operation", "source": str(self.game)}
+        )
+        run, _plan = self.run_record()
+        for job in (operation, run):
+            job.update(status="running")
+            self.store.save(job)
+
+        class Working:
+            def poll(self):
+                return None
+
+        for held, kind, free in (
+            (operation, "operation", "translation"),
+            (run, "translation", "operation"),
+        ):
+            with self.subTest(kind=kind):
+                manager.processes = {held["id"]: Working()}
+                look = self.look(manager)
+                self.assertTrue(manager.busy("project"))
+                self.assertTrue(manager.busy("project", kind))
+                self.assertFalse(manager.busy("project", free))
+                self.assertTrue(manager.running("project", kind))
+                self.assertTrue(manager.running())
+                with self.assertRaisesRegex(ValueError, "current operation"):
+                    manager.start(other["id"], "project")
+                # The look gave way to the asker; the job was never asked to.
+                self.assertFalse(self.store.stopped(held["id"]))
+                self.assertEqual(self.store.record(held["id"])["status"], "running")
+                self.assertEqual(self.store.record(look)["status"], "stopped")
+        # A job a previous app's worker still finishes holds the project too.
+        manager.processes = {}
+        worker = WorkspaceLock(self.store.folder(run["id"]))
+        self.addCleanup(worker.close)
+        self.look(manager)
+        self.assertTrue(manager.running("project"))
+        self.assertFalse(manager.running("project", "operation"))
+
+    def test_a_look_that_does_not_end_in_time_is_ended_and_nothing_waits_longer(self):
+        manager = Jobs(self.store.workspace, False)
+        look = self.look(manager, "canary", gives_way=False)
+        worker = manager.processes[look]
+
+        def end(process):
+            process.code = -9
+
+        with (
+            patch.object(jobs, "GIVE_WAY_SECONDS", 0.1),
+            patch.object(jobs.system, "stop_tree", end),
+        ):
+            self.assertFalse(manager.running("project"))
+        self.assertEqual(worker.code, -9)
+        kept = self.store.record(look)
+        self.assertEqual(kept["status"], "stopped")
+        self.assertIn("may still be open", kept["message"])
+        self.assertIn("may still be open", self.step("canary")["summary"])
+        self.assertEqual(self.step("canary")["status"], "Not looked")
+        # A look a previous app's worker holds on to cannot be ended from
+        # here: it is waited for once, then read as stopped, and no later
+        # ask waits for it again.
+        orphan = self.look(manager, "untouched")
+        manager.processes.clear()
+        worker = WorkspaceLock(self.store.folder(orphan))
+        self.addCleanup(worker.close)
+        with (
+            patch.object(jobs, "GIVE_WAY_SECONDS", 0.1),
+            patch.object(jobs, "ENDED_SECONDS", 0.1),
+        ):
+            self.assertFalse(manager.running("project"))
+        kept = self.store.record(orphan)
+        self.assertEqual(
+            (kept["status"], kept["result"]["stopped"]), ("stopped", "yielded")
+        )
+        self.assertIn("may still be open", self.step("untouched")["summary"])
+        self.assertFalse(manager.busy("project", looks=True))
+        # A look whose step's record cannot be written still ends as stopped.
+        unwritten = self.look(manager, "final", gives_way=False)
+        manager.processes[unwritten].code = 1
+        self.store.stop(unwritten, "project")
+        with patch(
+            "dazedtl.translation.launch_gate._save", side_effect=OSError("full")
+        ):
+            self.assertFalse(manager.busy("project", looks=True))
+        kept = self.store.record(unwritten)
+        self.assertEqual(
+            (kept["status"], kept["result"]["stopped"]), ("stopped", "asked")
+        )
+        self.assertNotIn("step", kept["result"])
+
+    def test_the_app_closing_stops_a_look_and_the_next_app_finds_none_at_work(self):
+        manager = Jobs(self.store.workspace, False)
+        look = self.look(manager)
+        with patch.object(jobs.system, "stop_tree") as ended:
+            manager.close()
+        ended.assert_not_called()
+        self.assertEqual(self.store.stop_reason(look), "closed")
+        self.assertEqual(self.store.record(look)["result"]["stopped"], "closed")
+        # An app that ended without a word leaves its look and its run as
+        # running: the look reads as stopped, and the run as interrupted.
+        crashed = self.look(manager, "untouched")
+        run, _plan = self.run_record()
+        run.update(status="running")
+        self.store.save(run)
+        manager = Jobs(self.store.workspace, False)
+        kept = self.store.record(crashed)
+        self.assertEqual(kept["status"], "stopped")
+        self.assertIn("DazedTL closed", kept["message"])
+        self.assertIn("DazedTL closed", self.step("untouched")["summary"])
+        self.assertEqual(self.store.record(run["id"])["status"], "interrupted")
+        self.assertFalse(manager.busy("project", looks=True))
+        self.assertFalse(manager.running("project"))
+        # One whose worker is still closing its game stays at work until it
+        # has, and offers nothing to resume meanwhile.
+        closing = self.look(manager, "canary")
+        worker = WorkspaceLock(self.store.folder(closing))
+        manager = Jobs(self.store.workspace, False)
+        kept = self.store.record(closing)
+        self.assertEqual(kept["status"], "interrupted")
+        self.assertIn("DazedTL closed", kept["message"])
+        self.assertNotIn("Resume", kept["message"])
+        self.assertTrue(manager.busy("project", looks=True))
+        self.assertFalse(manager.busy("project"))
+        worker.close()
+        self.assertFalse(manager.busy("project", looks=True))
 
     def test_a_failed_runs_frozen_settings_reach_settings_once_its_worker_exits(self):
         # Settings marks a thinking effort refused when a run's server

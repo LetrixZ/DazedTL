@@ -8,11 +8,15 @@
 - **Translate:** an Assistant-led project can have its assistant only extract images, leaving investigating and translating them to you in the Images tab.
 - **Settings > Remote access:** drive this install from another computer's browser, with a token and its own address and port.
 - **Translate:** Assistant-led knows the SAS5 engine, with tools for its .sec5 text, .exe UI resources and .iar images, and keeps ASCII tildes.
+- **Release:** while a ZIP build packs a large file, it now shows how much of that file is written.
+- **Checkpoints:** your assistant can now correct a game version recorded wrong or as `initial-unversioned`, and every checkpoint stays as it was.
 
 ### Changed
 
 - **Translate:** an address term stays as it is used, "Onii-chan" as a pet name and "my older brother" as a relationship.
 - **Translate:** every character is treated as fictional and of no age, and no line is softened over one.
+- **Assistant-led:** your assistant now hands each part of the work, and in Assistant only the translation too, to subagents of its own.
+- **Guided steps:** your assistant now hands each copied task, except Text QA and a thorough Names & glossary task, to a subagent of its own.
 
 ### Fixed
 

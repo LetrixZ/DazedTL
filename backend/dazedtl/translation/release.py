@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import unicodedata
 import zipfile
 from contextlib import closing
@@ -16,9 +17,17 @@ from util.project_preparation import gameupdate_local
 
 from dazedtl import system
 from dazedtl.actions import stopped_note
-from dazedtl.freshness import Basis, Digests, compare
+from dazedtl.diagnostics import PROGRESS_STALL_SECONDS
+from dazedtl.freshness import Basis, compare
 
-from .files import evidence, project_path, read_evidence, read_json
+from .files import (
+    evidence,
+    holds,
+    project_path,
+    read_evidence,
+    read_json,
+    size,
+)
 
 _PRIVATE_DIRS = {
     ".git",
@@ -318,6 +327,89 @@ def archive_stem(name, engine):
     return "translated"
 
 
+# A file this big takes a second or more to compress, at the 25 to 50 MB a
+# second deflate writes, so while it is written its message also says how
+# much of it is, as "37/163 · data/data.rbpack · 1.23 of 2.20 GB", which keeps
+# the strip moving and the worker's stall watch fed. A smaller file is gone
+# before such an amount could be read, and says only its name.
+BIG_FILE = 50_000_000
+# How often a big file's amount is said at most, as often as an operation's
+# record is saved (jobs.Progress).
+_SAY_SECONDS = 0.5
+# A file is read and written in pieces of this size, and a stop is seen
+# between any two.
+_PIECE = 1 << 20
+# The same amount is said again after this long, so a file written slower
+# than one step of its amount still feeds the stall watch.
+_QUIET_SECONDS = PROGRESS_STALL_SECONDS / 2
+# A big file's path is cut from its start to this many columns (_columns). A
+# line of the smallest window's strip holds about 57, and a path without
+# spaces breaks only where it runs out of room, so the path shares a line
+# with the step before it ("1234/5678 · ") or the amount after it, and the
+# message takes at most two lines with its amount on screen.
+_PATH_COLUMNS = 36
+
+
+def _columns(text):
+    """About how wide *text* is drawn, in columns of an ordinary letter: a
+    wide character takes two, and a capital, drawn up to twice as wide as a
+    small letter, one and a half."""
+    return sum(
+        2 if unicodedata.east_asian_width(c) in "WF" else 1.5 if c.isupper() else 1
+        for c in text
+    )
+
+
+def _message(step, relative, amount):
+    """What a build says of the file it writes: "<step> · <path>", and for a
+    big file " · <amount>" after its path, cut to _PATH_COLUMNS columns at
+    its start so its file name stays."""
+    if amount is None:
+        return f"{step} · {relative}"
+    kept = relative
+    if _columns(relative) > _PATH_COLUMNS:
+        kept, columns = "", 1  # the ellipsis
+        for character in reversed(relative):
+            columns += _columns(character)
+            if columns > _PATH_COLUMNS:
+                break
+            kept = character + kept
+        kept = "…" + kept
+    return f"{step} · {kept} · {amount}"
+
+
+def _pack(archive, source, relative, name, step, log, stopped):
+    """Writes the game's file *relative* into *archive* as *name*, the entry
+    ZipFile.write makes, in pieces, and logs what _message says of it as it
+    starts. A stop ends it between any two pieces, and a big file's message
+    is logged again as the amount written changes, or as the stall watch
+    needs it."""
+    path = project_path(source, relative)
+    info = zipfile.ZipInfo.from_file(path, name)
+    info.compress_type = archive.compression
+    info.compress_level = archive.compresslevel
+    total = info.file_size
+    amount = size(0, of=total) if total >= BIG_FILE else None
+    log(_message(step, relative, amount))
+    written, said = 0, time.monotonic()
+    due = said + _SAY_SECONDS
+    with system.open_read(path) as stream, archive.open(info, "w") as entry:
+        while piece := stream.read(_PIECE):
+            entry.write(piece)
+            written += len(piece)
+            if stopped():
+                raise InterruptedError(stopped_note("release"))
+            if amount and time.monotonic() >= due:
+                due = time.monotonic() + _SAY_SECONDS
+                # The same amount again would only repeat a line in Guided's
+                # log, unless the stall watch has gone without one too long.
+                now = size(written, of=total)
+                if now != amount or time.monotonic() - said >= _QUIET_SECONDS:
+                    amount, said = now, time.monotonic()
+                    log(_message(step, relative, amount))
+    player_permissions(archive.getinfo(name))
+
+
 def write_archive(source, target, scope, log, *, folder, stopped=None):
     if inventory(source, scope["updater_stamp"], scope["known"]) != scope:
         raise ValueError("The archive contents changed. Inspect and build again.")
@@ -330,10 +422,10 @@ def write_archive(source, target, scope, log, *, folder, stopped=None):
         for index, relative in enumerate(sorted(scope["files"]), 1):
             if stopped():
                 raise InterruptedError(stopped_note("release"))
-            log(f"{index}/{len(scope['files'])} · {relative}")
-            name = folder + "/" + relative
-            archive.write(project_path(source, relative), name)
-            player_permissions(archive.getinfo(name))
+            step = f"{index}/{len(scope['files'])}"
+            _pack(
+                archive, source, relative, folder + "/" + relative, step, log, stopped
+            )
         if scope["updater_stamp"]:
             name = folder + "/" + _UPDATER_STATE
             archive.writestr(name, scope["updater_stamp"] + "\n")
@@ -641,33 +733,6 @@ def input_stamps(source, paths):
     return stamps
 
 
-# Runtime files written again since a build are read to compare them; each
-# is read again only once it changes.
-_rewritten = Digests()
-
-
-def _unchanged(root, path, saved):
-    """Whether a runtime file holds what it held when an archive was built.
-
-    Its size and time say so without reading it. A file written again with
-    the same bytes, as a checkpoint restore that went back to the build's
-    files writes it, keeps the archive current: its digest tells. An archive
-    saved before digests were recorded cannot tell, so the file reads changed.
-    """
-    if not isinstance(saved, list) or len(saved) not in (2, 3):
-        return False
-    target = project_path(root, path)
-    info = target.stat()
-    size, modified, *fingerprint = saved
-    if (info.st_size, info.st_mtime_ns) == (size, modified):
-        return True
-    return (
-        bool(fingerprint)
-        and info.st_size == size
-        and fingerprint == [_rewritten.file(target, info)]
-    )
-
-
 def basis(source, paths):
     """What a later freshness check (`current`) compares an archive with:
     the checkpoint the game was at and the stamps of `paths`, the runtime
@@ -700,30 +765,36 @@ def _shipped(name):
 
 
 def current(value, source):
-    """Whether a saved archive still matches the game's runtime files.
+    """Whether a saved archive still matches the game's runtime files
+    (`stands`), which a change its record was marked outdated by
+    (operations.outdate_patch) ends too."""
+    if not available(value) or value.get("outdated"):
+        return False
+    return stands(value, source)
 
-    None means the archive predates recorded inputs, so it cannot be compared.
-    Images applied after the build also make it outdated, but for those
-    decoded from the game's archives, which it never holds, as does a change
-    its record was marked outdated by (operations.outdate_patch), and a
-    checkpoint since its build that added, changed or removed another file a
-    release may hold, as a game update adding maps does. A record without
-    its checkpoint, or one Git can no longer read, is compared by its inputs
-    alone.
+
+def stands(value, source):
+    """Whether the game's runtime files are still those a saved `basis`
+    names, as an archive's, or a launch check's of the finished build.
+
+    None means the record predates recorded inputs, so it cannot be compared.
+    Images applied since also outdate it, but for those decoded from the
+    game's archives, which no ZIP holds, as does a checkpoint since that
+    added, changed or removed another file a release may hold, as a game
+    update adding maps does. A record without its checkpoint, or one Git can
+    no longer read, is compared by its inputs alone.
     """
     from util.paths import decoded_image_files
 
     from dazedtl.compatibility.checkpoint_commits import changed_since
 
-    if not available(value) or value.get("outdated"):
-        return False
     inputs = value.get("inputs")
     if not isinstance(inputs, dict):
         return None
     try:
         applied = set(applied_images(source))
         if not all(
-            _unchanged(source, path, saved) for path, saved in inputs.items()
+            holds(source, path, saved) for path, saved in inputs.items()
         ) or not applied - decoded_image_files(source, applied) <= set(inputs):
             return False
     except OSError, ValueError:

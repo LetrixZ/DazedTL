@@ -17,6 +17,7 @@ from dazedtl.storage import write_json
 from . import (
     context_setup,
     header_review,
+    launch_gate,
     reference_folders,
     speaker_setup,
     tool_feedback,
@@ -35,6 +36,33 @@ if TYPE_CHECKING:
 FINDINGS_ONLY = frozenset({"advanced", "wrap", "qa"})
 
 
+def first_look(command):
+    """The setup task's first look at the untouched game, before any other
+    work, given the helper's launch-check *command*: Assistant-led's
+    starting prompt's own text (launch_gate.first_look)."""
+    return (
+        "## First look at the game\n\n"
+        f"Below, LAUNCH stands for `{command}`. Before any other work, see the "
+        f"untouched game run: {launch_gate.first_look('LAUNCH')} Asking LAUNCH "
+        "again while the game's files are unchanged starts nothing and answers "
+        "from its record. Say in your report what it showed."
+    )
+
+
+def proof_check(command):
+    """What Text QA's task says after its opening for a game without
+    DazedTL's own checks: the screen-proof skill's check before the review,
+    whose findings join it, given the helper's screen-proof *command*; the
+    task ends with its proof (launch_gate.final_section)."""
+    return (
+        "\n## Screen proof\n\n"
+        f"{launch_gate.screen_proof(command, 'ACE')} Before the review, take "
+        f"{launch_gate.proof_point('check')}, and record each translated line it "
+        "finds too wide for its box with the README's `observe` command, as worker "
+        f"`screen-proof`, so the review shortens it. {launch_gate.PROOF_CHANGE}\n"
+    )
+
+
 # The RPG Maker instructions are written for MV/MZ; VX Ace keeps its data,
 # scripts and speaker names elsewhere, and the app's slip and layout checks
 # do not read it.
@@ -48,7 +76,9 @@ so speaker names are in the message text. The code-101 `param[4]` format, AutoNa
 micro-repair below do not apply, and the speaker slip check and `--fix-headers` read only code-101
 nameplates, so report the slips you find instead.
 """
-ACE_LAYOUT = """DazedTL's layout check plays MV/MZ games only: confirm the widths on screen by running the game yourself.
+ACE_LAYOUT = f"""DazedTL's layout check plays MV/MZ games only: confirm the widths on screen as the measurement steps say.
+The Text QA task takes {launch_gate.proof_point("check")}, and {launch_gate.POINTS["prove"]}, of the skill the
+measurement steps name, so they run only when the user runs that task, which is optional.
 """
 
 
@@ -90,6 +120,7 @@ class GuidedContext:
             raise ValueError("Choose a task-specific helper.")
         root = Path(native["source"])
         guided = root / ".dazedtl/guided"
+        workspace = self.guided.translation.workspace
         if name == "qa":
             return self.qa_task(project_id, native)
         if name == "advanced":
@@ -106,6 +137,10 @@ class GuidedContext:
                 },
             }
         thorough = self.guided.saved_form(project_id)["thorough_investigation"]
+        # Set up and Line widths confirm the widths on screen in one text.
+        on_screen = launch_gate.on_screen(
+            native["engine"], helper_command(workspace, project_id, "screen-proof")
+        )
         # The setup task saves the reference games' overlaps, which may add
         # DazedTL's rules to the game's .gitignore.
         with (
@@ -120,7 +155,19 @@ class GuidedContext:
             else nullcontext()
         ):
             text = self.guided.backend.workflows.skill(
-                native["id"], name, thorough=thorough
+                native["id"],
+                name,
+                thorough=thorough,
+                **(
+                    {
+                        "first_look": first_look(
+                            helper_command(workspace, project_id, "launch-check")
+                        )
+                    }
+                    if name == "setup"
+                    else {}
+                ),
+                **({"on_screen": on_screen} if name in ("setup", "wrap") else {}),
             )
         handoff = None
         if name == "walkthrough":
@@ -179,6 +226,9 @@ class GuidedContext:
                 # The assistant keeps investigating after these; the task
                 # ends with its measured widths.
                 "finish": guided / "context-findings.json",
+                # Thorough investigation makes the pasted session the
+                # coordinator of its discovery subagents (assistant_tasks).
+                **({"coordinator": True} if thorough else {}),
             }
             text = (
                 ace_note(native, speakers=True)
@@ -250,18 +300,29 @@ class GuidedContext:
             "kind": "qa",
             "requestId": task.name,
             "expects": [task / "findings.json"],
+            # The pasted session is the coordinator of QA's reviewers
+            # (assistant_tasks).
+            "coordinator": True,
         }
         # For MV/MZ the task is also the final check, with the playtest, whose
-        # report it saves last.
+        # report it saves last; on every engine it ends with the look at the
+        # finished build, as Assistant-led's does (launch_gate.final_look).
+        launch = helper_command(workspace, project_id, "launch-check")
         if native["engine"] == "MVMZ":
             text += final_check(
                 helper_command(workspace, project_id, "playtest"),
                 helper_command(workspace, project_id, "plugins"),
                 helper,
+                launch,
             )
             handoff["finish"] = (
                 Path(self.guided.backend.workflows.folder(native["id"])) / POINTER
             )
+        else:
+            # VX Ace has no checks of its own, so the screen-proof skill's
+            # points follow its opening and close it (launch_gate.screen_proof).
+            proof = helper_command(workspace, project_id, "screen-proof")
+            text += proof_check(proof) + launch_gate.final_section(launch, proof)
         # Text QA, with the final check, is a Guided translation's last
         # assistant task; Release is the user's own.
         text += tool_feedback.closing(helper_command(workspace, project_id, "feedback"))
@@ -380,6 +441,8 @@ class GuidedContext:
             and not scoped_running(
                 self.guided.backend.running, project_id, native["id"]
             )
+            # The measured layout is the user's task's result, so it asks as
+            # a starter does: a launch check's look gives way to it (jobs).
             and not scoped_running(self.guided.translation.jobs.running, project_id)
         ):
             try:

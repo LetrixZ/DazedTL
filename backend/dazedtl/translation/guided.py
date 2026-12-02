@@ -89,6 +89,10 @@ class Guided:
         # Records where a background failure happened (diagnostics.failure).
         self.failure = failure or (lambda *_args, **_kwargs: None)
         self.translation = translation
+        # Its launch check stands for the files Release puts in the patch.
+        translation.guided_patch = lambda project_id, source: self.release_paths(
+            project_id, source, "release_patch"
+        )
         self.confirmations = {}
         self.batch_confirmations = {}
         self.observed_files = Digests()

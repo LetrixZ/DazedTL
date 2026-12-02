@@ -17,8 +17,18 @@ from dazedtl.freshness import Digests
 from dazedtl.languages import game_source
 from dazedtl.storage import staging_folder, write_json
 
-from . import backups, originals, progress_report
+from . import (
+    backups,
+    claims,
+    hook_probes,
+    launch_check,
+    launch_gate,
+    originals,
+    phases,
+    progress_report,
+)
 from .files import digest, project_path, read_json, verify_evidence
+from .jobs import RunStore
 
 
 def scoped_running(check, *args):
@@ -252,6 +262,69 @@ def execute(engine, workspace, job, plan, stopped, progress=lambda _message: Non
             arguments.get("everything") is True,
             progress,
         )
+    if plan["action"] == launch_check.SCREEN_PROOF:
+        # A screen proof writes its copies in the workspace and its record
+        # in the game's .dazedtl, neither a checkpoint.
+        from . import screen_proof
+
+        try:
+            return screen_proof.run(
+                workspace,
+                job["project_id"],
+                Path(plan["source"]),
+                plan["arguments"],
+                plan.get("paths") if isinstance(plan.get("paths"), list) else [],
+                stopped,
+                progress,
+            )
+        except InterruptedError:
+            raise launch_gate.Stopped(
+                screen_proof.stopped(
+                    workspace,
+                    job["project_id"],
+                    Path(plan["source"]),
+                    RunStore(workspace).stop_reason(job["id"]),
+                    plan["arguments"].get("step"),
+                )
+            ) from None
+    if plan["action"] == launch_check.ACTION:
+        # The launch check writes only its record and picture, and the
+        # game whatever it writes on any run: neither is a checkpoint.
+        source, state = Path(plan["source"]), lifecycle(workspace, job["project_id"])
+        arguments = plan["arguments"]
+        # The service names the files the look stands for (launch_paths); a
+        # look planned before it did stands for the runtime manifest's.
+        paths = plan.get("paths")
+        if not isinstance(paths, list):
+            paths = translation_files(
+                engine, source, plan["options"], state.get("runtime_manifest")
+            )
+        try:
+            if not arguments.get("step"):
+                return launch_check.run(
+                    source, arguments["executable"], paths, stopped, progress
+                )
+            return launch_gate.run(
+                workspace,
+                job["project_id"],
+                source,
+                arguments["step"],
+                arguments.get("texts", "").splitlines(),
+                arguments["executable"],
+                paths,
+                stopped,
+                progress,
+            )
+        except InterruptedError:
+            # A stopped look saw nothing; its operation says why it stopped.
+            raise launch_gate.Stopped(
+                launch_gate.stopped(
+                    workspace,
+                    job["project_id"],
+                    arguments.get("step"),
+                    RunStore(workspace).stop_reason(job["id"]),
+                )
+            ) from None
     # The helper's own operations are an assistant's, in Assistant-led.
     change = for_action(plan["action"], plan.get("label"), "Assistant-led")
     # An assistant writes the game's text one file at a time; those writes
@@ -541,7 +614,13 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
             result.update(stamp=identity, size=identity[2], saved=now())
         # Release and Progress compare the game's files with the patch's.
         result.update(basis(source, result.pop("paths")))
-        state["delivery"] = {**result, "kind": "patch"}
+        state["delivery"] = {
+            **result,
+            "kind": "patch",
+            "probes": hook_probes.packaged(
+                workspace, job["project_id"], source, engine.runtime_paths(manifest)
+            ),
+        }
         # The job keeps what the ZIP holds; the file stamps stay in the record.
         result = {
             key: value
@@ -738,6 +817,8 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
                 progress_report.reopen(
                     workspace, job["project_id"], engine, source, options, "extraction"
                 )
+                # And its images looked at again by the orchestrator's workers.
+                phases.update_applied(workspace, job["project_id"])
         elif operation == "abort":
             state.pop("incoming_source", None)
             state.pop("incoming_version", None)
@@ -758,13 +839,18 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
             publications=plan.get("publications"),
         )
         # The engine the assistant identified, when it last called and its
-        # last report belong to the attempt set aside.
+        # last report belong to the attempt set aside, as do the claims of
+        # its runs' workers and of the phases' holders.
+        claims.started_over(workspace, job["project_id"])
+        phases.forget(workspace, job["project_id"])
         records = Path(workspace) / "translation/projects" / job["project_id"]
         for name in ("engine.json", "assistant.json"):
             system.unlink(records / name, missing_ok=True)
         system.unlink(
             progress_report.kept(workspace, job["project_id"]), missing_ok=True
         )
+        launch_gate.forget(workspace, job["project_id"])
+        hook_probes.forget(workspace, job["project_id"])
     elif action in {"checkpoint_back", "checkpoint_undo"}:
         from . import checkpoint_records
 
@@ -791,6 +877,22 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
         # package no longer matches the game.
         state = lifecycle(workspace, job["project_id"])
         outdate_patch(state)
+    elif action == "relabel_version":
+        from . import checkpoint_records
+
+        # The engine's relabel refuses a game it can't relabel and says what
+        # to do; it changes no file of the game, so the patch still stands.
+        result = checkpoint_records.relabel(
+            checkpoint_records.Records(
+                source,
+                Path(workspace),
+                job["project_id"],
+                Path(plan["publications"]) if plan.get("publications") else None,
+            ),
+            arguments["version"],
+        )
+        # The lifecycle record followed with the project's other records.
+        state = lifecycle(workspace, job["project_id"])
     elif action == "checkpoint_copy":
         from dazedtl.compatibility import checkpoint_history
 

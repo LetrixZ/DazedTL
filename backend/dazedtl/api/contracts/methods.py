@@ -101,13 +101,18 @@ from dazedtl.api.contracts.translation import (
     CheckpointTimeline,
     GameUpdateStatus,
     HookProbes,
+    LaunchCheckReply,
+    LaunchPictureFile,
+    LaunchStepName,
     ManualLoad,
+    PhaseReply,
     PreparedHandoff,
     ProjectOptions,
     ReleaseInspection,
     ReleasePreview,
     RequestPreview,
     RunRequestState,
+    ScreenProofReply,
     TranslationFileExport,
     TranslationFileImport,
     TranslationJob,
@@ -117,10 +122,12 @@ from dazedtl.api.contracts.translation import (
     TranslationState,
     UpdateTask,
     WordSpacing,
+    WorkerReply,
 )
 from dazedtl.api.contracts.workspace import (
     AppState,
     AssistantTaskKind,
+    GuidedTaskReply,
     Screen,
     TranslationMethod,
     WorkspaceSnapshot,
@@ -161,6 +168,22 @@ class AssistantTaskRequest(TypedDict):
 
 class AssistantTaskDismissed(TypedDict):
     kind: AssistantTaskKind
+
+
+class GuidedTaskRequest(TypedDict):
+    """The helper's task --kind: a copied task's text for the worker named,
+    or for the session working alone; its end report, blocked on what the
+    user must give; its release; or where it stands, after the user's
+    answer to what its worker needed."""
+
+    project_id: str
+    kind: AssistantTaskKind
+    worker: NotRequired[str]
+    alone: NotRequired[str]
+    finish: NotRequired[bool]
+    blocked: NotRequired[str]
+    release: NotRequired[bool]
+    answer: NotRequired[str]
 
 
 class ActionRequest(TypedDict):
@@ -417,6 +440,8 @@ class TranslationOrganizeRequest(TypedDict):
     input_path: str
     complete: NotRequired[bool]
     resend_cold: NotRequired[bool]
+    # The policy that hands an Assistant only run's requests to workers.
+    hand_out: NotRequired[str]
 
 
 class RunRequest(TypedDict):
@@ -457,6 +482,9 @@ class TranslationAcceptRequest(TypedDict):
     run_id: str
     batch_id: str
     input_path: str
+    # The worker saving it, and whether to print its next request.
+    worker: NotRequired[str]
+    then_next: NotRequired[bool]
 
 
 class TranslationDeclineRequest(TypedDict):
@@ -464,6 +492,62 @@ class TranslationDeclineRequest(TypedDict):
     run_id: str
     batch_id: str
     reason: str
+    worker: NotRequired[str]
+
+
+class TranslationBriefRequest(TypedDict):
+    """A worker's brief by its name, with the AI helper it runs on, or the
+    reason the session translates the run alone."""
+
+    project_id: str
+    run_id: str
+    worker: NotRequired[str]
+    helper: NotRequired[str]
+    alone: NotRequired[str]
+
+
+class TranslationNextRequest(TypedDict):
+    project_id: str
+    run_id: str
+    worker: str
+
+
+class OrchestrateRequest(TypedDict):
+    """The next phase of an Assistant-led job, with the user's answer to
+    the question a phase stopped on."""
+
+    project_id: str
+    answer: NotRequired[str]
+
+
+class PhaseBriefRequest(TypedDict):
+    """A phase's brief for the worker named, or the session working alone;
+    with neither, the thorough investigation the orchestrator coordinates."""
+
+    project_id: str
+    phase: str
+    worker: NotRequired[str]
+    alone: NotRequired[str]
+
+
+class PhaseFinishRequest(TypedDict):
+    """A phase's end report: done, or blocked on what the user must give."""
+
+    project_id: str
+    phase: str
+    worker: NotRequired[str]
+    blocked: NotRequired[str]
+
+
+class PhaseRequest(TypedDict):
+    project_id: str
+    phase: str
+
+
+class RunBatchRequest(TypedDict):
+    project_id: str
+    run_id: str
+    batch_id: str
 
 
 class TranslationReviewRequest(TypedDict):
@@ -585,6 +669,52 @@ class HookProbesRequest(TypedDict):
     check: NotRequired[bool]
     # With check: the Japanese marks the game's English keeps on purpose.
     keep: NotRequired[str]
+
+
+class LaunchCheckRequest(TypedDict):
+    project_id: str
+    # The program to start, where the game folder leaves a choice.
+    executable: NotRequired[str]
+    # Read the last check and the steps instead of starting one.
+    report: NotRequired[bool]
+    # The step it is run for, the translated texts to look for, and what the
+    # assistant read in the step's last picture, nothing when none is there.
+    step: NotRequired[LaunchStepName]
+    texts: NotRequired[list[str]]
+    looked: NotRequired[list[str]]
+    # With step: look although the step's record would answer.
+    again: NotRequired[bool]
+    # With step final: the assistant's report of a problem with the finished
+    # build it could not fix, which the screens show; "" takes it back.
+    problem: NotRequired[str]
+
+
+class ScreenProofRequest(TypedDict):
+    project_id: str
+    step: Literal["begin", "look", "status", "save", "notes", "end"]
+    # With begin: the untouched game of the current version, and the program
+    # to start where the game folder leaves a choice.
+    original: NotRequired[bool]
+    executable: NotRequired[str]
+    # With look and save: which copy; with look, the point it is made for
+    # and a file in the copy whose writing ends it.
+    copy: NotRequired[Literal["build", "original"]]
+    point: NotRequired[Literal["measure", "check", "prove", "change"]]
+    until: NotRequired[str]
+    # With status: the driver's state or where the engine saves, and why.
+    driver: NotRequired[Literal["works", "skipped"]]
+    saves: NotRequired[Literal["inside", "outside"]]
+    why: NotRequired[str]
+    # With save: the copy's files to keep for the next copies.
+    files: NotRequired[list[str]]
+    # With notes: the engine, and the draft to keep for it.
+    engine: NotRequired[str]
+    text: NotRequired[str]
+
+
+class LaunchPictureRequest(TypedDict):
+    project_id: str
+    step: LaunchStepName
 
 
 class SettingsModelDefaultsRequest(TypedDict):
@@ -876,6 +1006,7 @@ METHODS: dict[str, Method] = {
     "workspace_recheck": Method(ProjectRequest, Rechecked),
     # Abandons a copied assistant task; its saved results stay.
     "assistant_task_dismiss": Method(AssistantTaskRequest, AssistantTaskDismissed),
+    "guided_task": Method(GuidedTaskRequest, GuidedTaskReply, refresh=False),
     "open_project": Method(OpenProjectRequest, AppState),
     "select_project": Method(ProjectRequest, AppState),
     # Find game folder: the project continues with its game where it is now.
@@ -1003,6 +1134,17 @@ METHODS: dict[str, Method] = {
     "translation_organize": Method(TranslationOrganizeRequest, TranslationJob),
     "translation_run": Method(RunRequest, TranslationJob, refresh=False),
     "translation_request": Method(RunRequestChoice, RequestPreview, refresh=False),
+    # A run's requests handed to workers (translation/claims).
+    "translation_brief": Method(TranslationBriefRequest, WorkerReply, refresh=False),
+    "translation_next": Method(TranslationNextRequest, WorkerReply, refresh=False),
+    "translation_release_request": Method(
+        RunBatchRequest, TranslationJob, refresh=False
+    ),
+    # An Assistant-led job's phases and their workers (translation/phases).
+    "translation_orchestrate": Method(OrchestrateRequest, PhaseReply, refresh=False),
+    "translation_phase_brief": Method(PhaseBriefRequest, PhaseReply, refresh=False),
+    "translation_phase_finish": Method(PhaseFinishRequest, PhaseReply, refresh=False),
+    "translation_phase_release": Method(PhaseRequest, PhaseReply, refresh=False),
     "translation_requests": Method(RunRequest, list[RunRequestState], refresh=False),
     "translation_results": Method(RunRequest, TranslationResults, refresh=False),
     "translation_backups": Method(ProjectRequest, BackupCatalog, refresh=False),
@@ -1013,6 +1155,13 @@ METHODS: dict[str, Method] = {
     ),
     # A runtime hook's coverage probes, and the judgement of its self-test.
     "translation_hook_probes": Method(HookProbesRequest, HookProbes, refresh=False),
+    "translation_launch_check": Method(
+        LaunchCheckRequest, LaunchCheckReply, refresh=False
+    ),
+    # Copies of the game an assistant's driver proves on a hidden display.
+    "translation_screen_proof": Method(
+        ScreenProofRequest, ScreenProofReply, refresh=False
+    ),
     # The assistant's task for the text an applied update brought in.
     "translation_update_task": Method(ProjectRequest, UpdateTask, refresh=False),
     # How a new official release's folder lines up with the game, before staging.
@@ -1021,8 +1170,12 @@ METHODS: dict[str, Method] = {
     ),
     "translation_start": Method(TranslationStartRequest, TranslationJob),
     "translation_stop": Method(TranslationStopRequest, TranslationJob),
-    "translation_accept": Method(TranslationAcceptRequest, TranslationJob),
-    "translation_decline": Method(TranslationDeclineRequest, TranslationJob),
+    "translation_accept": Method(
+        TranslationAcceptRequest, TranslationJob | WorkerReply
+    ),
+    "translation_decline": Method(
+        TranslationDeclineRequest, TranslationJob | WorkerReply
+    ),
     "translation_finish": Method(RunRequest, TranslationJob),
     # A waiting estimate priced again or prepared again with current settings.
     "translation_reestimate": Method(RunRequest, TranslationJob),
@@ -1056,6 +1209,10 @@ METHODS: dict[str, Method] = {
         CheckpointChangesRequest, CheckpointChanges, refresh=False
     ),
     "project_checkpoint": Method(CheckpointRequest, TranslationJob),
+    # The picture of the look beside the problem the assistant reported.
+    "project_launch_picture": Method(
+        LaunchPictureRequest, LaunchPictureFile, refresh=False
+    ),
     # Assistant-led Release; the user's controls only.
     "project_release_form": Method(ReleaseFormRequest, Saved, during_close=True),
     "project_release_destination": Method(

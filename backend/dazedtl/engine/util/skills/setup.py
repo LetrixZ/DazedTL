@@ -33,6 +33,8 @@ _DISCOVERY_MARKERS = {
     False: ("<!-- discovery:standard -->", "<!-- /discovery:standard -->"),
 }
 _CHARACTER_IDENTITY_PLACEHOLDER = "{{CHARACTER_IDENTITY_RULES}}"
+_FIRST_LOOK_PLACEHOLDER = "{{FIRST_LOOK}}"
+_ON_SCREEN_PLACEHOLDER = "{{ON_SCREEN}}"
 
 _SPEAKER_CROSSCHECK = {
     "rpgmaker": "Actors.json and dialogue across the full event corpus",
@@ -128,9 +130,29 @@ def _investigation_phase(thorough: bool) -> str:
     return _choose_discovery(_read_skill_file(_LOCALIZATION_INVESTIGATION_FILENAME).strip(), thorough)
 
 
-def load_project_setup(engine: str = "rpgmaker", *, prepend: str = "", thorough: bool = False) -> str:
-    """Load one Setup prompt with its shared investigation phase for *engine*."""
+def load_project_setup(
+    engine: str = "rpgmaker",
+    *,
+    prepend: str = "",
+    thorough: bool = False,
+    first_look: str = "",
+    on_screen: str = "",
+) -> str:
+    """Load one Setup prompt with its shared investigation phase for *engine*.
+
+    *first_look* is the section that has the assistant see the untouched game
+    run before any other work, which the app words with its own launch check
+    command; without one the prompt has none, as for Assistant-led, whose
+    starting prompt takes that look itself. *on_screen* is how the assistant
+    confirms RPG Maker widths on screen (with_on_screen).
+    """
     raw = _read_skill_file("project_setup.md")
+    if raw.count(_FIRST_LOOK_PLACEHOLDER) != 1:
+        raise ValueError("Project Setup skill must contain exactly one first look placeholder")
+    raw = raw.replace(
+        _FIRST_LOOK_PLACEHOLDER + "\n\n",
+        first_look.strip() + "\n\n---\n\n" if first_look.strip() else "",
+    )
     body = _extract_engine_section(raw, engine)
     if body.count(_INVESTIGATION_PHASE_PLACEHOLDER) != 1:
         raise ValueError(
@@ -142,7 +164,7 @@ def load_project_setup(engine: str = "rpgmaker", *, prepend: str = "", thorough:
         f"`{marker}`" for marker in sorted(SUPPORTED_CODE408_MARKERS)
     )
     body = body.replace("{{SUPPORTED_CODE408_MARKERS}}", marker_list or "none")
-    body = _with_note_tags(body)
+    body = with_on_screen(_with_note_tags(body), on_screen)
     if prepend:
         return prepend.rstrip() + "\n\n" + body
     return body
@@ -159,6 +181,18 @@ def load_clipboard_skill(name: str) -> str:
     if path_name.name != name or path_name.suffix.casefold() != ".md":
         raise ValueError(f"Invalid clipboard skill filename: {name!r}")
     return _with_note_tags(_read_skill_file(name).strip()) + "\n"
+
+
+def with_on_screen(text: str, on_screen: str) -> str:
+    """A width task with *on_screen*, how the app has the assistant confirm
+    the widths on screen for the game's engine, where it asks for it: one
+    text, which the app words with its own helper commands, for Project
+    Setup and the Line widths task alike."""
+    if _ON_SCREEN_PLACEHOLDER not in text:
+        return text
+    if not on_screen.strip():
+        raise ValueError("Say how this game's widths are confirmed on screen.")
+    return text.replace(_ON_SCREEN_PLACEHOLDER, on_screen.strip())
 
 
 def _with_note_tags(text: str) -> str:

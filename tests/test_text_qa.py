@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import threading
 import unittest
 from pathlib import Path
@@ -84,6 +85,7 @@ class TextQATests(unittest.TestCase):
             task = Path(folder) / "qa-task"
             guided, _calls = fake_guided(folder, {"task": str(task), "current": True})
             command = helper_command(guided.translation.workspace, "p", "feedback")
+            launch = helper_command(guided.translation.workspace, "p", "launch-check")
             for engine in ("MVMZ", "ACE"):
                 text = GuidedContext(guided).qa_task(
                     "p", {"id": "native", "engine": engine}
@@ -92,6 +94,18 @@ class TextQATests(unittest.TestCase):
                 self.assertEqual(len(closing), 2, engine)
                 self.assertIn(f"run `{command}` and follow what it prints", closing[1])
                 self.assertEqual("## Playtest" in closing[0], engine == "MVMZ")
+                # On every engine it ends with a look at the finished build,
+                # in Assistant-led's words, as MV/MZ's final check's last step
+                # (the user, 2026-11-30: "Yes, on every engine"), and tells
+                # the assistant how a problem it could not fix reaches the
+                # user.
+                self.assertRegex(
+                    closing[0], f"LAUNCH (stands )?for `{re.escape(launch)}`"
+                )
+                self.assertIn(
+                    "look at the finished build: LAUNCH --step final", closing[0]
+                )
+                self.assertIn('LAUNCH --step final --problem "<sentence>"', closing[0])
 
     def test_apply_publishes_every_finding_as_one_batch(self):
         # The assistant once applied corrections with engine commands that

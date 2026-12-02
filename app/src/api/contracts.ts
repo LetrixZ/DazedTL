@@ -490,6 +490,12 @@ export type PlaytestOptions = {
   editorCmd: string;
 };
 
+/** What a patch's plugin was last found to answer, and when. */
+export type PackagedProbes = {
+  status: string;
+  at: string | null;
+};
+
 export type ReleaseArtifact = {
   id: string;
   kind: "game" | "patch";
@@ -499,6 +505,7 @@ export type ReleaseArtifact = {
   current: boolean | null;
   size: number | null;
   saved: string | null;
+  probes?: PackagedProbes | null;
 };
 
 export type GuidedFile = {
@@ -1111,7 +1118,74 @@ export type LayoutFallback = {
   more?: number;
 };
 
-/** English shown at given widths in the game's own windows. */
+export type LayoutLine = {
+  text: string;
+  /** Pixels the line takes. */
+  pixels: number;
+  /** Pixels the box leaves after it; below 0 it is cut or squeezed. */
+  spare: number;
+  /** The same in characters. */
+  spareCharacters?: number | null;
+};
+
+export type LayoutNarrower = {
+  note: string;
+  /** Characters the box holds. */
+  characters?: number;
+  /** The Line width its text is fitted to. */
+  width?: number;
+  /** Pixels the box gives its widest line. */
+  room?: number;
+  /** Pixels that line takes. */
+  pixels?: number;
+};
+
+/** A text box the game draws text in: a window of a screen, apart for
+each Line widths entry its text is fitted to. */
+export type LayoutBox = {
+  id: string;
+  scene: string;
+  window?: string;
+  /** The Line widths entry its text is fitted to. */
+  area?: string;
+  /** The plugin whose code drew its tightest line. */
+  plugin?: string;
+  /** Pixels it gives a line. */
+  room?: number;
+  /** Characters it holds, as Line widths count them. */
+  characters?: number | null;
+  font?: string;
+  /** Lines it drew. */
+  lines?: number;
+  /** Its tightest translated line. */
+  line?: LayoutLine | null;
+  narrower?: LayoutNarrower;
+  /** False for a box nothing could show. */
+  seen?: boolean;
+  /** Shown and captured anew by this check. */
+  shown?: boolean;
+  /** Why it was shown, skipped or not seen. */
+  why?: string;
+  /** The capture's file. */
+  capture?: string;
+};
+
+/** The narrowest box whose text is fitted to one Line widths entry. */
+export type LayoutBudget = {
+  box?: string;
+  characters?: number;
+  /** The most characters that keep the headroom spare there. */
+  suggested?: number;
+  /** Boxes fitted to the entry the check saw. */
+  boxes?: number;
+  /** A width below the smallest Line width, or a check that stopped early. */
+  note?: string;
+  seen?: boolean;
+  why?: string;
+};
+
+/** English shown at given widths in the game's own windows, and every
+text box the game draws text in. */
 export type LayoutCheck = {
   operation?: PlaytestOperation;
   finished_at?: string;
@@ -1122,6 +1196,16 @@ export type LayoutCheck = {
   fallback?: LayoutFallback;
   missing?: Record<string, string>[];
   unavailable?: string;
+  boxes?: LayoutBox[];
+  budgets?: Record<string, LayoutBudget>;
+  /** Boxes this check showed and captured anew. */
+  shown?: number;
+  /** Boxes it measured or answered as the record proved them. */
+  skipped?: number;
+  /** When the record it answered from was made; it started nothing. */
+  answered?: string;
+  /** Why the check stopped before it reached every screen. */
+  unfinished?: string;
 };
 
 export type PlaytestFixCheck = {
@@ -1602,6 +1686,24 @@ export type QaRequest = {
   notes: number;
 };
 
+/** A worker of an Assistant only run handed to workers (claims). */
+export type RunWorker = {
+  worker: string;
+  helper: string;
+  holds: string | null;
+  since: string | null;
+  stalled: boolean;
+  saved: number;
+  characters: number;
+  run_over: boolean;
+};
+
+/** A worker the orchestrator starts, with its one-line prompt. */
+export type WorkerStart = {
+  worker: string;
+  prompt: string;
+};
+
 export type TranslationJob = {
   id: string;
   project_id: string;
@@ -1637,6 +1739,10 @@ export type TranslationJob = {
   batches: TranslationBatch[];
   issues: TranslationIssue[];
   qa_requests?: QaRequest[];
+  role?: "orchestrator" | "translator";
+  next?: string;
+  workers?: RunWorker[];
+  start?: WorkerStart[];
 };
 
 export type ProgressMetric = {
@@ -1954,6 +2060,8 @@ export type TranslationState = ProjectOptions & {
   gameUpdateNeedsOwner: boolean;
   lifecycle: Lifecycle;
   release: AssistantRelease | null;
+  launch: LaunchSteps | null;
+  probes: HookProbeStatus | null;
   originalsRecorded: boolean;
   jobs: TranslationJob[];
   active: boolean;
@@ -2122,6 +2230,221 @@ export type HookProbes = {
   problems?: HookProbeProblem[];
 };
 
+/** What hook-probes --check last judged of the patch's plugin, as one
+fact, and what it says (translation/hook_probes view). */
+export type HookProbeStatus = {
+  state: "not-run" | "outdated" | "unjudged" | "clean" | "unclean";
+  status: string;
+  reason: string;
+  checked_at: string | null;
+  kept: string;
+  unclean: number;
+  problems: HookProbeProblem[];
+};
+
+/** The game's window as the launch check found it: its title, its
+drawing area in pixels and the seconds after the start it appeared. */
+export type LaunchWindow = {
+  caption: string;
+  width: number;
+  height: number;
+  seconds: number;
+};
+
+/** The window's picture: the share of it that differs from its most
+common colour, and whether that leaves it mostly blank. */
+export type LaunchPicture = {
+  drawn: number;
+  blank: boolean;
+  width: number;
+  height: number;
+};
+
+/** What a start itself showed, picture or not (game_launch `start`):
+whether the game's own program came up, the seconds it ran until it
+ended or the look began to close it, how it ended, and the exit code of
+what the look started when it ended by itself and that is known. */
+export type LaunchStart = {
+  ran: boolean;
+  seconds?: number;
+  ended: "asked" | "forced" | "itself";
+  code?: number;
+};
+
+/** Whether a runtime hook's self-test wrote answers during a look's
+start, and for how many of the listed probes (hook_probes `answering`);
+`earlier` answers named another probe list, `unread` ones could not be
+read. Only hook-probes --check judges them. */
+export type LaunchProbes = {
+  listed: number;
+  written: boolean;
+  answered: number;
+  earlier?: boolean;
+  unread?: boolean;
+};
+
+/** What one way of looking returned, where a look tried a hidden way and
+the real screen (game_launch `tried`): its fields are a check's. */
+export type LaunchWay = {
+  outcome: "seen" | "no-window" | "not-started" | "running" | "cannot-look";
+  summary: string;
+  screen: string;
+  cause?: "game" | "computer";
+  desktop?: string;
+  opened?: string;
+  started_at?: string;
+  window?: LaunchWindow;
+  picture?: LaunchPicture;
+  took?: number;
+  removed?: string[];
+  closed?: boolean;
+  hidden?: boolean;
+  start?: LaunchStart;
+  dark?: "locked" | "off";
+};
+
+/** What the last launch check saw (translation/launch_check): `outcome`
+with its sentence, how and when the game was started, the window and
+picture a `seen` check found, and whether the patch's files are still
+the ones it saw (`current`). */
+export type LaunchCheck = {
+  version: number;
+  checked_at: string;
+  executable: string;
+  outcome: "seen" | "no-window" | "not-started" | "running" | "cannot-look";
+  cause?: "game" | "computer";
+  summary: string;
+  current: boolean;
+  files: number;
+  desktop?: string;
+  screen?: string;
+  opened?: string;
+  started_at?: string;
+  window?: LaunchWindow;
+  picture?: LaunchPicture;
+  took?: number;
+  capture?: string;
+  removed?: string[];
+  closed?: boolean;
+  hidden?: boolean;
+  start?: LaunchStart;
+  probes?: LaunchProbes;
+  tried?: LaunchWay[];
+  dark?: "locked" | "off";
+};
+
+/** One of the points of a project's work the launch check is run for
+(translation/launch_gate), and the fact its look ended in. */
+export type LaunchStep = {
+  step: "untouched" | "canary" | "final";
+  state:
+    | "not-looked"
+    | "could-not-look"
+    | "started"
+    | "did-not-start"
+    | "no-window"
+    | "blank"
+    | "closed"
+    | "drew"
+    | "seen"
+    | "not-shown";
+  status: string;
+  summary: string;
+  caption: string;
+  hidden: boolean;
+  checked_at: string | null;
+  executable: string;
+  where: string[];
+  picture: boolean;
+  texts: string[];
+  unread: string[];
+  start: LaunchStart | null;
+  probes: LaunchProbes | null;
+};
+
+/** A problem with the finished build that the assistant reported and
+could not fix, in its own words, while the patch's files are as they
+were when it reported it (translation/launch_gate `report`): the one
+thing the screens show of the launch check. */
+export type LaunchProblem = {
+  text: string;
+  at: string;
+  picture: boolean;
+};
+
+/** The launch check's early steps that were looked at and its final one,
+for the helper, and the problem the screens show. */
+export type LaunchSteps = {
+  steps: LaunchStep[];
+  problem: LaunchProblem | null;
+};
+
+/** Plain facts comparing a look with the untouched game's look on the
+same way, made at `at`; with `at` null, why there is nothing to compare
+with. No status depends on them. */
+export type LaunchCompared = {
+  at: string | null;
+  facts: string[];
+};
+
+/** A look's record answering an ask that started no game: what it looked
+at is `unchanged`, or the step's looks reached their `limit`. */
+export type LaunchRecorded = {
+  at: string | null;
+  why: "unchanged" | "limit";
+};
+
+/** Where a step stands once its picture was read, or as its record
+answers an ask. */
+export type LaunchLooked = {
+  step: "untouched" | "canary" | "final";
+  state:
+    | "not-looked"
+    | "could-not-look"
+    | "started"
+    | "did-not-start"
+    | "no-window"
+    | "blank"
+    | "closed"
+    | "drew"
+    | "seen"
+    | "not-shown";
+  status: string;
+  where: string[];
+  unread: string[];
+  next: string;
+  start?: LaunchStart;
+  probes?: LaunchProbes;
+  compared?: LaunchCompared;
+  summary?: string;
+  recorded?: LaunchRecorded;
+};
+
+/** The operation a launch check runs as, or the `record` that answers an
+ask without starting one; with `report` the last check, null when there
+is none, and the steps; with `looked` where the step stands. */
+export type LaunchCheckReply = {
+  operation?: TranslationJob;
+  record?: LaunchLooked;
+  check?: LaunchCheck | null;
+  launch?: LaunchSteps;
+  looked?: LaunchLooked;
+  problem?: LaunchProblem | null;
+};
+
+/** A screen proof's step (translation/screen_proof): the operation a
+begin or look runs as, or the `answer` of a step that runs none, a look
+past its budget included, as the module's docstring describes it. */
+export type ScreenProofReply = {
+  operation?: TranslationJob;
+  answer?: Record<string, unknown>;
+};
+
+/** A launch check step's picture, as a data URL. */
+export type LaunchPictureFile = {
+  url: string;
+};
+
 export type WordSpacing = {
   rule: string;
   nbsp: NbspCoverage;
@@ -2157,6 +2480,56 @@ export type RequestPreview = {
   total: number;
   request: PreparedRequest;
   result: RequestResult | null;
+};
+
+/** A request as a worker reads it: without the context fields every
+request of its run shares, which its brief printed once. */
+export type WorkerRequest = {
+  index: number;
+  total: number;
+  id: string;
+  sources: Record<string, string>;
+  fingerprint: string;
+  constraints: Record<string, unknown>;
+  context: Record<string, unknown>;
+};
+
+/** The helper's brief, next, and accept or decline under a worker's name
+(claims): its role, its next move and the request it holds. */
+export type WorkerReply = {
+  run_id: string;
+  role: "worker" | "translator";
+  next: string;
+  worker?: string;
+  saved?: string;
+  brief?: string;
+  guidance?: Record<string, unknown>;
+  request?: WorkerRequest;
+  delivered?: string;
+};
+
+/** A phase's worker the orchestrator starts, with its one-line prompt. */
+export type PhaseStart = {
+  phase: string;
+  worker: string;
+  prompt: string;
+};
+
+/** The helper's orchestrate, and brief, finish and release of a phase
+(phases): who the caller is and its next move, with the workers to
+start, a phase's brief, or who held it. */
+export type PhaseReply = {
+  role: "orchestrator" | "worker";
+  next: string;
+  phase: string | null;
+  worker?: string;
+  brief?: string;
+  start?: PhaseStart[];
+  holder?: string;
+  since?: string;
+  blocked?: string;
+  released?: string | null;
+  run_id?: string;
 };
 
 export type PreparedHandoff = {
@@ -2942,6 +3315,7 @@ export type PluginCounts = {
   shortened: number;
   applied: number;
   labels: number;
+  left: number;
 };
 
 export type PluginUnreadable = {
@@ -3235,6 +3609,37 @@ export type AssistantTaskRecord = {
   dismissed: boolean;
   finishedAt?: string | null;
   validation?: AssistantTaskValidation | null;
+  unfinished: boolean;
+};
+
+/** A copied task's worker the orchestrator starts, with its one-line
+prompt. */
+export type GuidedTaskStart = {
+  kind: AssistantTaskKind;
+  worker: string;
+  prompt: string;
+};
+
+/** The helper's task --kind (assistant_tasks): who the caller is and its
+next move, with a task's text for its worker, where the task stands, the
+worker to start, or who held it. */
+export type GuidedTaskReply = {
+  role: "orchestrator" | "worker";
+  kind: AssistantTaskKind;
+  next: string;
+  worker?: string;
+  brief?: string;
+  state?:
+    "not_copied" | "with_assistant" | "results_saved" | "done" | "outdated";
+  copied_at?: string;
+  results_at?: string | null;
+  finished_at?: string | null;
+  validation?: AssistantTaskValidation | null;
+  start?: GuidedTaskStart[];
+  holder?: string;
+  since?: string;
+  blocked?: string;
+  released?: string | null;
 };
 
 export type ActivityJob = {
@@ -3310,6 +3715,21 @@ export type AssistantTaskRequest = {
 
 export type AssistantTaskDismissed = {
   kind: AssistantTaskKind;
+};
+
+/** The helper's task --kind: a copied task's text for the worker named,
+or for the session working alone; its end report, blocked on what the
+user must give; its release; or where it stands, after the user's
+answer to what its worker needed. */
+export type GuidedTaskRequest = {
+  project_id: string;
+  kind: AssistantTaskKind;
+  worker?: string;
+  alone?: string;
+  finish?: boolean;
+  blocked?: string;
+  release?: boolean;
+  answer?: string;
 };
 
 export type ActionRequest = {
@@ -3546,6 +3966,7 @@ export type TranslationOrganizeRequest = {
   input_path: string;
   complete?: boolean;
   resend_cold?: boolean;
+  hand_out?: string;
 };
 
 export type RunRequest = {
@@ -3585,6 +4006,8 @@ export type TranslationAcceptRequest = {
   run_id: string;
   batch_id: string;
   input_path: string;
+  worker?: string;
+  then_next?: boolean;
 };
 
 export type TranslationDeclineRequest = {
@@ -3592,6 +4015,58 @@ export type TranslationDeclineRequest = {
   run_id: string;
   batch_id: string;
   reason: string;
+  worker?: string;
+};
+
+/** A worker's brief by its name, with the AI helper it runs on, or the
+reason the session translates the run alone. */
+export type TranslationBriefRequest = {
+  project_id: string;
+  run_id: string;
+  worker?: string;
+  helper?: string;
+  alone?: string;
+};
+
+export type TranslationNextRequest = {
+  project_id: string;
+  run_id: string;
+  worker: string;
+};
+
+/** The next phase of an Assistant-led job, with the user's answer to
+the question a phase stopped on. */
+export type OrchestrateRequest = {
+  project_id: string;
+  answer?: string;
+};
+
+/** A phase's brief for the worker named, or the session working alone;
+with neither, the thorough investigation the orchestrator coordinates. */
+export type PhaseBriefRequest = {
+  project_id: string;
+  phase: string;
+  worker?: string;
+  alone?: string;
+};
+
+/** A phase's end report: done, or blocked on what the user must give. */
+export type PhaseFinishRequest = {
+  project_id: string;
+  phase: string;
+  worker?: string;
+  blocked?: string;
+};
+
+export type PhaseRequest = {
+  project_id: string;
+  phase: string;
+};
+
+export type RunBatchRequest = {
+  project_id: string;
+  run_id: string;
+  batch_id: string;
 };
 
 export type TranslationReviewRequest = {
@@ -3705,6 +4180,38 @@ export type HookProbesRequest = {
   project_id: string;
   check?: boolean;
   keep?: string;
+};
+
+export type LaunchCheckRequest = {
+  project_id: string;
+  executable?: string;
+  report?: boolean;
+  step?: "untouched" | "canary" | "final";
+  texts?: string[];
+  looked?: string[];
+  again?: boolean;
+  problem?: string;
+};
+
+export type ScreenProofRequest = {
+  project_id: string;
+  step: "begin" | "look" | "status" | "save" | "notes" | "end";
+  original?: boolean;
+  executable?: string;
+  copy?: "build" | "original";
+  point?: "measure" | "check" | "prove" | "change";
+  until?: string;
+  driver?: "works" | "skipped";
+  saves?: "inside" | "outside";
+  why?: string;
+  files?: string[];
+  engine?: string;
+  text?: string;
+};
+
+export type LaunchPictureRequest = {
+  project_id: string;
+  step: "untouched" | "canary" | "final";
 };
 
 export type SettingsModelDefaultsRequest = {
@@ -3982,6 +4489,7 @@ export type RpcContract = {
     request: AssistantTaskRequest;
     response: AssistantTaskDismissed;
   };
+  guided_task: { request: GuidedTaskRequest; response: GuidedTaskReply };
   open_project: { request: OpenProjectRequest; response: AppState };
   select_project: { request: ProjectRequest; response: AppState };
   locate_project: { request: LocateProjectRequest; response: AppState };
@@ -4157,6 +4665,25 @@ export type RpcContract = {
   };
   translation_run: { request: RunRequest; response: TranslationJob };
   translation_request: { request: RunRequestChoice; response: RequestPreview };
+  translation_brief: {
+    request: TranslationBriefRequest;
+    response: WorkerReply;
+  };
+  translation_next: { request: TranslationNextRequest; response: WorkerReply };
+  translation_release_request: {
+    request: RunBatchRequest;
+    response: TranslationJob;
+  };
+  translation_orchestrate: {
+    request: OrchestrateRequest;
+    response: PhaseReply;
+  };
+  translation_phase_brief: { request: PhaseBriefRequest; response: PhaseReply };
+  translation_phase_finish: {
+    request: PhaseFinishRequest;
+    response: PhaseReply;
+  };
+  translation_phase_release: { request: PhaseRequest; response: PhaseReply };
   translation_requests: { request: RunRequest; response: RunRequestState[] };
   translation_results: { request: RunRequest; response: TranslationResults };
   translation_backups: { request: ProjectRequest; response: BackupCatalog };
@@ -4166,6 +4693,14 @@ export type RpcContract = {
     response: AssistantWindowTitle;
   };
   translation_hook_probes: { request: HookProbesRequest; response: HookProbes };
+  translation_launch_check: {
+    request: LaunchCheckRequest;
+    response: LaunchCheckReply;
+  };
+  translation_screen_proof: {
+    request: ScreenProofRequest;
+    response: ScreenProofReply;
+  };
   translation_update_task: { request: ProjectRequest; response: UpdateTask };
   translation_release: {
     request: TranslationReleaseRequest;
@@ -4181,11 +4716,11 @@ export type RpcContract = {
   };
   translation_accept: {
     request: TranslationAcceptRequest;
-    response: TranslationJob;
+    response: TranslationJob | WorkerReply;
   };
   translation_decline: {
     request: TranslationDeclineRequest;
-    response: TranslationJob;
+    response: TranslationJob | WorkerReply;
   };
   translation_finish: { request: RunRequest; response: TranslationJob };
   translation_reestimate: { request: RunRequest; response: TranslationJob };
@@ -4238,6 +4773,10 @@ export type RpcContract = {
     response: CheckpointChanges;
   };
   project_checkpoint: { request: CheckpointRequest; response: TranslationJob };
+  project_launch_picture: {
+    request: LaunchPictureRequest;
+    response: LaunchPictureFile;
+  };
   project_release_form: { request: ReleaseFormRequest; response: Saved };
   project_release_destination: {
     request: ReleaseDestinationRequest;

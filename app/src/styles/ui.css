@@ -638,8 +638,11 @@ pre {
 .action-bar .action-control > button {
   white-space: nowrap;
 }
+/* Its digits take one width, so the buttons beside a count or an amount
+   hold still as it changes. */
 .action-bar .action-control > .action-control-feedback {
   flex: 1 1 auto;
+  font-variant-numeric: tabular-nums;
   min-width: calc-size(max-content, min(size, 16rem));
   max-width: 30rem;
   text-align: end;
@@ -1140,6 +1143,10 @@ pre {
   margin-top: var(--space-1);
   font-size: var(--font-small);
   line-height: 1.5;
+}
+/* Progress beside a busy button reads as pending feedback does. */
+.job-status-status--progress {
+  color: var(--color-muted);
 }
 .job-status-spinner,
 .ui-button-spinner {

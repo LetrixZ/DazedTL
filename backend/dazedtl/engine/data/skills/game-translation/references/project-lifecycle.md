@@ -1,6 +1,7 @@
 # Project lifecycle shared with DazedTL
 
-Perform these phases inside the one starting prompt. Read existing artifacts first
+Perform these phases inside the one starting prompt; in DazedTL's Assistant-led, each is the work of the subagent its orchestrator starts for it.
+Read existing artifacts first
 on resume or QA. An explicitly requested preparation-only run completes discovery, source preservation,
 Git setup, extraction and guidance, then stops before translation or injection.
 
@@ -30,7 +31,7 @@ Git setup, extraction and guidance, then stops before translation or injection.
   Existing per-game patch configuration, README and ignore rules survive reinstallation.
   For MV/MZ, this operation also honors the saved `install_forge` choice from Len's GUI (on by default), using Workflow's bundled Forge installer and saved playtest configuration; running it again on a prepared game applies a changed choice.
   Unchecked means skip installation/updates, leaving any existing copy in place.
-- For a WOLF, Unity or TyranoScript game, run the project helper's `operation gameupdate` during preparation instead, which installs GameUpdate's files so players can update the patch, or takes them out when the project's options leave GameUpdate out; DazedTL writes the game's GameUpdate configuration once they are there.
+- For a WOLF, Unity, TyranoScript, KiriKiri or Bakin game, run the project helper's `operation gameupdate` during preparation instead, which installs GameUpdate's files so players can update the patch, or takes them out when the project's options leave GameUpdate out; DazedTL writes the game's GameUpdate configuration once they are there.
   GameUpdate copies the patch's files over the game, so ship a patch laid out as the game; other engines have no GameUpdate.
   Forge is unavailable for Ace/other engines.
   Include its referenced runtime plugin in patch scope while enabled; keep local Forge settings in the ignored workspace.
@@ -67,6 +68,13 @@ Git setup, extraction and guidance, then stops before translation or injection.
   An actual translated game without a suitable baseline still needs an untranslated source.
   Never call a known translation the original merely to bypass this requirement.
   Use a verified release label; when none exists, `initial-unversioned` labels a snapshot without inventing an official version number.
+  That label is a placeholder, and it shows in the commit subjects a forge lists beside the game's files: ask the user for the game's version before the game is first published.
+  Once the user gives the version, correct the label with `operation relabel_version` and that `version`.
+  It rewords the commits that record the current version on `original`, the translated branch and `refs/dazedtl/originals`, rebuilds the commits after them with the same files, authors and dates, and brings DazedTL's checkpoints and saved records in step, all or nothing; it changes no file of the game.
+  It refuses, saying what to do first, while the game has changes no checkpoint holds, a Git operation or a game update is unfinished, `original` is checked out in another worktree, or the label is already another recorded version of the game.
+  Every commit from the reworded one on gets a new ID, so IDs you noted earlier, such as a `backup_id`, are read again from `backups` and `git log`.
+  It never fetches or pushes: when a branch was already published, its result names the branches that now need a force-push, which only the user decides, and GameUpdate then downloads the patch once more for each player.
+  The history as it was stays under `refs/dazedtl/relabelled/` in the game's Git until someone deletes those refs.
   Outside the app, `DAZEDTL_ROOT/scripts/len_translation.py` runs the same steps as `git-status`, `rpgmaker-prep` and `git-setup` (`--version`, `--current-is-untranslated`, `--original`).
 - The helper creates `original` and the translated branch using the shared
   version-update backend. New repositories use `main`; existing branch names are
@@ -202,7 +210,8 @@ A Git baseline or store alone does not establish that the final injected text st
 Apply reviewed output with the engine's appropriate injector or patcher. Check source
 coverage, placeholders, layout, fonts, runtime-generated labels and images in scope.
 Report actual playtested scenes separately from static checks. Mark unavailable runtime
-verification pending instead of treating it as passed.
+verification pending instead of treating it as passed; a launch check reports its own
+fact, never more (`playtesting-and-release.md`, "See the game run at three points").
 Check speaker-to-line binding and the final restored nameplates as well as dialogue
 bodies; metadata separated from a text unit must not disappear from injection QA.
 
@@ -211,7 +220,8 @@ Set it through the field or runtime call that sets the visible caption (`playtes
 An empty title means Settings has no translator name: leave the window title as the game sets it.
 DazedTL writes it itself on RPG Maker MV/MZ and VX Ace (`engine-rpgmaker.md`), and WOLF keeps its own (`engine-wolf.md`).
 
-A patch that carries a BepInEx plugin also waits for the plugin's coverage self-test: run `hook-probes`, start the game once so the self-test answers, then `hook-probes --check` (`engine-unity-mono.md` Step 6).
+For a patch that carries a BepInEx plugin, run `hook-probes`, start the game once so the plugin's coverage self-test answers, as a `launch-check` look does, then `hook-probes --check` (`engine-unity-mono.md` Step 6).
+Fix every line it names and check again; it reports a fact and holds nothing back, so report plainly each line you could not fix, or that it could not be judged and why.
 
 Use the engine-compatible delivery route: GameUpdate where the project supports it,
 otherwise the reference pipeline's validated patch/install/restore procedure. Verify

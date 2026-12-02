@@ -129,13 +129,10 @@ and it names an **installed system font** (`游明朝 Demibold`) that is not in 
 pack - so the player's screen depends on what they have installed, and so does
 our measurement. `measure.py` reports every substitution rather than hiding it.
 
-**5. `ReadMessage` has no `isWordWrap` parameter.** r73294 gained one wired to
-`MenuItem.useMultiLineText`; r64268 always word-wraps the message path with
-real font metrics and PAGINATES at `maxLineNum`. So the `wrap=0` this build's
-layout data reports on the Message widget does not mean dialogue overflows, and
-the corpus agrees: **11.8% of the shipped Japanese physical lines already
-measure wider than the 690px panel**, which no author would ship if it clipped.
-Overflow costs the player a key press, never text.
+**5. `ReadMessage` has no `isWordWrap` parameter.** r73294 gained one wired to `MenuItem.useMultiLineText`; r64268 always word-wraps the message path with real font metrics and PAGINATES at `maxLineNum`.
+So the `wrap=0` this build's layout data reports on the Message widget does not mean dialogue overflows, and the corpus agrees: **11.8% of the shipped Japanese physical lines already measure wider than the 690px panel**, which no author would ship if it clipped.
+On this build overflow costs the player a key press, never text.
+That holds because r64268 has no `MenuItem.font`: on a build that has it, a panel can draw with its own font while the wrap measures with the system message font, and cut a line (`references/engine-bakin.md`, "Text fitting").
 
 **6. The window title is `GameSettings.name`, not `meta.title`.** Both hold the
 same Japanese string, so translating one and shipping the other looks exactly
@@ -926,7 +923,16 @@ process exists, so it can simply be overlaid.
 `data\bakinplayer.exe.config`. It runs before `Main`, reads `launchDir` and
 `tempDir` out of `/TMP=`, deletes `tempDir\map\*.rbr` (translated map names
 rename the rom files) and copies `<launchDir>\translation\` over the temp
-folder. **No game binary is modified**; reverting is restoring one config file.
+folder. **No game binary is modified**; reverting is `canary.py uninstall`.
+
+That hook runs only on Windows.
+`BakinTLHook\HookWine.c` applies the same overlay under Wine/Proton; why, and the rules both follow, are in `engine-bakin.md`, "Delivery needs two hooks".
+Build both before `tl.py patch` or `canary.py build`:
+
+    csc -target:library -out:BakinTLHook\BakinTranslationHook.dll BakinTLHook\Hook.cs
+    bash BakinTLHook/build-wine.sh        (mingw-w64, on Linux)
+
+`dist\files.json` lists every file the patch puts in the game.
 
 Shipped roms go out **scrambled** (M = 13), because that is the state the
 launcher leaves everything it does not descramble. `data.rbpack` is never
@@ -935,7 +941,7 @@ rebuilt: the patch is ~48 MB of roms against a 1.7 GB pack.
 **Proven in-game.** `tools\canary.py build install` put eight obviously-English
 strings in, the game launched, and the process reported
 `MainWindowTitle: [CANARY WINDOW]`. `uninstall` restored the config
-byte-for-byte.
+byte-for-byte. That was Windows, before the Wine hook existed.
 
 Translating map names is what makes the patch 48 MB rather than 18 MB: it
 renames 305 rom files and forces the whole map set to ship. It is still correct
@@ -1028,7 +1034,7 @@ the shipped patch contains only files that actually differ.
     BakinTL\             C# - binds to the game's common.dll
     BakinApi\            C# - reflects over common.dll, for when the API moves
     BakinRes\            C# - reads assets through the engine's resource layer
-    BakinTLHook\         C# - the AppDomainManager overlay
+    BakinTLHook\         C# + C - the overlay hooks, Windows and Wine
     tools\               rbpack, scramble, index walk, censuses, audits, canary
     tests\selftest.py    41 offline checks
     tl\                  the store: glossary.json, game_prompt.md, units\

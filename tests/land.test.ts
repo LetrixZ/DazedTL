@@ -32,6 +32,7 @@ import {
   onWindows,
 } from "../scripts/land.mjs";
 import { addRelease, notesTemplate } from "../scripts/changelog.mjs";
+import { landingJobs } from "../scripts/ci-wait.mjs";
 
 test("a landing waits for a live lock, takes over a dead or unrenewed one and tells the user of a long wait once", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dazedtl-land-"));
@@ -519,7 +520,10 @@ test("a landing's review record holds its evaluation, or the criteria its author
     [["translated --game choice-help+"], /an empty name is no game variant/],
     [["translated --app"], /names --app; leave it out/],
     [["live --work logs"], /names --work; leave it out/],
-    [["translated --nope x"], /takes --game and --from once each, not --nope/],
+    [
+      ["translated --nope x"],
+      /takes --game and --from and --slow-git-init once each, not --nope/,
+    ],
     [["translated --game mz --game mv"], /once each, not --game/],
     [["live --upgrade-from"], /gives --upgrade-from no value/],
     [["live --game mz"], /takes --upgrade-from once each/],
@@ -1020,6 +1024,11 @@ test("the platform rule marks every file a fix for Windows alone changed since 2
     "scripts/testkit/group.mjs", // aae8644d
     "scripts/testkit/scenarios.mjs",
     ".github/workflows/ci.yml",
+    // Platform code from its first day: the launch check starts a game and
+    // reads its window through each desktop's own calls.
+    "backend/dazedtl/game_launch/_windows.py",
+    "backend/dazedtl/translation/launch_check.py",
+    "backend/dazedtl/translation/launch_gate.py",
   ];
   const elsewhere = [
     "scripts/land.mjs",
@@ -1126,11 +1135,19 @@ test("a branch gets an evaluation for each risk its paths or its author mark, wh
 function standInGitHub(repo: string, pushed: () => string, first = "failure") {
   const runs: any[] = [];
   const writes: string[] = [];
-  const add = (sha: string, conclusion: string, attempt: number) =>
+  // The job that fails, and dev's own runs, newest first.
+  const failing = { job: "Live test (windows-2025)" };
+  const dev: any[] = [];
+  const add = (
+    sha: string,
+    conclusion: string,
+    attempt: number,
+    branch = "land/work",
+  ) =>
     runs.push({
       id: runs.length + 1,
       head_sha: sha,
-      head_branch: "land/work",
+      head_branch: branch,
       path: ".github/workflows/ci.yml",
       status: "completed",
       conclusion,
@@ -1139,6 +1156,7 @@ function standInGitHub(repo: string, pushed: () => string, first = "failure") {
       created_at: new Date(1000 + runs.length).toISOString(),
     });
   const read = async (route: string) => {
+    if (route.includes("?branch=dev&")) return { workflow_runs: dev };
     const sha = /head_sha=(\w+)/.exec(route)?.[1];
     if (sha)
       return { workflow_runs: runs.filter((run) => run.head_sha === sha) };
@@ -1146,10 +1164,7 @@ function standInGitHub(repo: string, pushed: () => string, first = "failure") {
       return {
         jobs: [
           { name: "Checks (ubuntu-24.04)", conclusion: "success" },
-          {
-            name: "Scenarios images-kirikiri (windows-2025)",
-            conclusion: "failure",
-          },
+          { name: failing.job, conclusion: "failure" },
         ],
       };
     const id = Number(/runs\/(\d+)$/.exec(route)?.[1]);
@@ -1166,7 +1181,7 @@ function standInGitHub(repo: string, pushed: () => string, first = "failure") {
     assert.equal(request?.body?.ref ?? "land/work", "land/work");
     return null;
   };
-  return { runs, writes, refusals, add, read, write };
+  return { runs, writes, refusals, failing, dev, add, read, write };
 }
 
 test("a platform-sensitive branch lands once CI on GitHub passes, after one rerun of a first failure, and never on red", async (t) => {
@@ -1265,27 +1280,61 @@ test("a platform-sensitive branch lands once CI on GitHub passes, after one reru
   );
   assert.deepEqual(github.writes, []);
   ran.length = 0;
+  // The last landing's scenarios failed on dev: this one says so before it
+  // lands, with the run, and goes ahead.
+  github.failing.job = "Scenarios moved (windows-2025)";
+  github.dev.push({
+    id: 900,
+    head_sha: dev(),
+    head_branch: "dev",
+    path: ".github/workflows/ci.yml",
+    status: "completed",
+    conclusion: "failure",
+    html_url: "https://github.test/dev",
+    created_at: new Date(0).toISOString(),
+  });
+  const onDev = `CI on dev failed for ${dev().slice(0, 7)} (Scenarios moved on Windows): https://github.test/dev`;
+  // A full run of the commit, such as one started by hand, is neither
+  // followed while its scenarios run nor taken for the landing's when red.
+  github.add(first, "failure", 2, "work");
   assert.equal(await landReviewed(first), 0, logged.join("\n"));
   assert.equal(dev(), first);
+  assert.equal(logged[0], onDev);
+  assert.ok(
+    logged.includes(
+      "work changes scripts/setup.mjs, so it lands once these CI jobs pass on Windows and Linux (platformPaths in scripts/land-lock.mjs): Checks, Previous-release QA check, Live test, Upgrade test. CI's other jobs run on dev once it landed.",
+    ),
+    logged.join("\n"),
+  );
+  github.dev.length = 0;
+  github.failing.job = "Live test (windows-2025)";
   assert.deepEqual(github.writes, [
     "workflows/ci.yml/dispatches",
-    "runs/1/rerun-failed-jobs",
+    "runs/2/rerun-failed-jobs",
   ]);
-  assert.equal(github.runs[0].head_sha, first);
+  assert.equal(github.runs[1].head_sha, first);
   assert.equal(pushed(), "");
   // The local checks run before CI, and not again for the same head.
   assert.deepEqual(ran, ["format.mjs", "test.mjs", "build.mjs", "CI"]);
 
-  // A failure after the rerun stops the landing and names the check.
+  // A failure after the rerun stops the landing and names the check, whichever
+  // job failed, on either system.
   const red = commit(work, "scripts/setup.mjs", "two\n");
   github.add(red, "failure", 2);
-  assert.equal(await landReviewed(red), 1);
-  assert.ok(
-    logged.includes(
-      `CI failed after one rerun for ${red.slice(0, 7)}, so nothing landed. Failed: Scenarios images-kirikiri on Windows. Fix it, then land work again.`,
-    ),
-    logged.join("\n"),
-  );
+  for (const job of landingJobs())
+    for (const [image, system] of [
+      ["windows-2025", "Windows"],
+      ["ubuntu-24.04", "Linux"],
+    ]) {
+      github.failing.job = `${job} (${image})`;
+      assert.equal(await landReviewed(red), 1);
+      assert.ok(
+        logged.includes(
+          `CI failed after one rerun for ${red.slice(0, 7)}, so nothing landed. Failed: ${job} on ${system}. Fix it, then land work again.`,
+        ),
+        logged.join("\n"),
+      );
+    }
   assert.equal(dev(), first);
   assert.equal(github.writes.length, 2);
 

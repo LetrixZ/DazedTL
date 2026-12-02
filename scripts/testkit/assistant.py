@@ -4,14 +4,29 @@ tells an assistant to, and game text moves only through DazedTL's operations.
 
     python scripts/testkit/assistant.py STEP --helper-json HELPER --game GAME
     python scripts/testkit/assistant.py edit-images --game GAME --request FILE [--error ID]...
+    python scripts/testkit/assistant.py task-worker --helper-json HELPER --game GAME --line LINES
 
-STEP is setup (identify, record the original, prepare, set up Git), organize (list the
+task-worker plays the worker a copied Guided task's lines LINES start: it
+runs the line they give it and prints the task's text and the helper
+arguments that finish the task, which the scenario runs once it did the work.
+
+orchestrate plays the session the starting prompt is pasted into: it runs
+orchestrate and starts each worker it names as a process of its own, worker
+--line LINE, which reads nothing but its line, its brief and the helper and
+does its phase with the steps below; it stops before a phase --until names,
+at Text QA's review, which the scenario coordinates, once --requests requests
+are saved, or with --interrupt PHASE once that phase's worker stopped before
+its end report, and prints the phases orchestrate named and what each worker
+said. --complete, --miss and --whole-keys go on to its workers.
+
+STEP is otherwise setup (identify, record the original, prepare, set up Git), organize (list the
 game's Japanese as source units and organize them into a run, with
 --complete saying they cover all of it, as an API run needs, and --miss ID
 leaving out the unit with that ID, as an extractor that misses a line players
 read), translate
-[--requests N] (answer the run's requests in order, the first N only when
-given), write (write every saved translation into the game, checking that
+[--requests N] (as the run's orchestrator, start the workers run names and
+answer as each one the requests it is handed, the first N only when given),
+write (write every saved translation into the game, checking that
 the choice labels and help markers the game finds by their Japanese stay),
 images (index the game's images and investigate them, recommending each
 whose file name starts with text_), archived-images (decode a WOLF game's
@@ -27,7 +42,9 @@ Guided project too, editing each image's working copy and reviewing it, or
 reporting an error for each ID given with --error),
 checkpoint, the operation assistants started before the app checkpointed
 their work ran, play (run the release playtest and wait for it, printing
-where it stands), untranslated (translate the text Text QA counts as never
+where it stands), widths (run the layout check and save each Line width
+from the narrowest text box whose text is fitted to it, printing the
+budgets, the widths saved and the boxes not seen), untranslated (translate the text Text QA counts as never
 translated through the extraction and injection steps, play the game and
 prepare QA again, as qa's next step says, printing those locations and QA's status then),
 check (for a TyranoScript game, run qa --check, correct two of its hits through
@@ -37,7 +54,11 @@ qa-applied (report the
 qa phase complete once Text QA's
 apply saved its work, as qa's next step says), final-check (play the game
 again after QA's apply, require the playtest to settle and report its
-problems and coverage), package (report QA done and package the patch) or
+problems and coverage), package (report QA done and package the patch),
+hook-probes (write a Unity game's probes, answer them as its plugin's
+self-test would and check the answers, or with --unanswered check before it
+answered, printing what the check says, or with --staged leave the answers
+for the stand-in game to write as it starts) or
 feedback (give tool feedback as the translation's last step, for a Guided
 project too).
 Each step reports the phase it enters, as the starting prompt asks, and
@@ -50,6 +71,7 @@ import hashlib
 import io
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -60,6 +82,11 @@ from PIL import Image
 
 # The engine's helpers, for the WolfDawn build bundled for this system.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend/dazedtl/engine"))
+
+# The input every organize command the old prompt's step 5 printed carries
+# (translation/claims organize_command); a phase's worker reads it from its
+# brief instead (briefed).
+HAND_OUT = "worker-runs-v1"
 
 JAPANESE = re.compile(r"[぀-ヿ一-鿿]")
 # Japanese punctuation, such as 「」 or ！？: the starting prompt has an
@@ -108,6 +135,8 @@ class Assistant:
         self.work = game / WORK
         self.work.mkdir(parents=True, exist_ok=True)
         self.state = self.work / "scripted-assistant.json"
+        # The hand-out its organize commands carry.
+        self.hand_out: str | None = HAND_OUT
         # A VX Ace game's text is translated in its JSON exports.
         self.ace = any(game.glob("Data/*.rvdata2"))
         # A WOLF RPG Editor game keeps its files in Data's archives.
@@ -170,10 +199,44 @@ class Assistant:
         if result.returncode:
             raise SystemExit(f"{script} failed: {result.stderr.strip()}")
 
-    def report(self, phase):
+    def report(self, phase, done=False):
+        """Reports `phase` active, or with `done` complete, as a complete
+        report carries preparation and extraction complete once they are
+        behind it, which the app's progress record keeps."""
+        order = (
+            "preparation",
+            "extraction",
+            "translation",
+            "images",
+            "injection",
+            "qa",
+            "patch",
+        )
+        phases = {
+            name: "complete"
+            for name in ("preparation", "extraction")
+            if order.index(name) < order.index(phase)
+        }
+        report = (
+            {"phases": {**phases, phase: "complete"}}
+            if done
+            else {
+                "phase": phase,
+                "phases": phases,
+            }
+        )
         path = self.work / "report.json"
-        path.write_text(json.dumps({"phase": phase}), encoding="utf-8")
+        path.write_text(json.dumps(report), encoding="utf-8")
         self.helper("progress", "--input", path.relative_to(self.game).as_posix())
+
+    def newest_run(self):
+        """The project's newest translation run, as state lists it, which a
+        session reads instead of remembering it."""
+        return next(
+            job["id"]
+            for job in self.helper("state")["jobs"]
+            if job["kind"] == "translation" and not job.get("finishes")
+        )
 
     def remembered(self):
         if self.state.is_file():
@@ -187,6 +250,22 @@ class Assistant:
         )
 
     def setup(self):
+        """Prepares the game and investigates it, as the old starting prompt's
+        steps 1 to 4 did in one session."""
+        self.prepare_game()
+        self.investigate_text()
+
+    def investigate_text(self):
+        """The setup investigation's glossary entries."""
+        if self.tyrano:
+            # The investigation's glossary names the game's forest.
+            self.glossary("エルフの森 (Elven Woods)")
+        events = self.game / self.data / "Map001.json"
+        if events.is_file() and "\\\\N[1]" in events.read_text(encoding="utf-8-sig"):
+            # It names the actor the text shows by her code with her ID.
+            self.glossary("ミカ (Mika) - Female, actor ID 1")
+
+    def prepare_game(self):
         self.helper("state")
         self.report("preparation")
         evidence = self.work / "engine.md"
@@ -219,13 +298,6 @@ class Assistant:
         )
         self.helper("identify", "--engine", engine, "--evidence", f"{WORK}/engine.md")
         self.operation("record_original")
-        if self.tyrano:
-            # The investigation's glossary names the game's forest.
-            self.glossary("エルフの森 (Elven Woods)")
-        events = self.game / self.data / "Map001.json"
-        if events.is_file() and "\\\\N[1]" in events.read_text(encoding="utf-8-sig"):
-            # It names the actor the text shows by her code with her ID.
-            self.glossary("ミカ (Mika) - Female, actor ID 1")
         if self.unity:
             # The plugin the patch ships: its build and its store, which
             # write() fills from the translation.
@@ -544,7 +616,7 @@ class Assistant:
             "first/3": "Welcome to the Elven Woods.",
             "first/5": "The inn costs 100 gold.",
         }
-        run = self.remembered()["run"]
+        run = self.newest_run()
         index, total, receipts = 0, 1, {}
         while index < total:
             out = self.work / f"request-{index}.json"
@@ -595,10 +667,11 @@ class Assistant:
     def checkpoint(self, message="translation: write English"):
         self.operation("checkpoint", {"manifest": MANIFEST, "message": message})
 
-    def finished(self, phase=None, next_action=""):
+    def finished(self, phase=None, next_action="", patch=None):
         """Reports every phase through QA complete, which records QA's
         evidence, with `phase` the one now worked in: patch, or none while
-        the assistant plays the game after QA."""
+        the assistant plays the game after QA; `patch` sets the patch
+        phase's state otherwise, complete once it is packaged."""
         done = dict.fromkeys(
             ("preparation", "extraction", "translation", "injection", "qa"),
             "complete",
@@ -611,7 +684,7 @@ class Assistant:
                     "text": f"{WORK}/translation-units.json",
                     "phases": {
                         **done,
-                        "patch": "active" if phase == "patch" else "pending",
+                        "patch": patch or ("active" if phase == "patch" else "pending"),
                     },
                     "next_action": next_action,
                 }
@@ -619,6 +692,52 @@ class Assistant:
             encoding="utf-8",
         )
         self.helper("progress", "--input", path.relative_to(self.game).as_posix())
+
+    def widths(self):
+        """Measures the game's text boxes with the layout check and saves
+        each Line width from the narrowest box whose text is fitted to it,
+        as the starting prompt's fitting step says; returns the boxes it
+        found, their budgets, the widths saved and the boxes not seen, which
+        an assistant names in status.md."""
+        from util.game_settings import load_game_wrap_widths
+
+        asked = {
+            "width": 55,
+            "faceWidth": 50,
+            "listWidth": 70,
+            "noteWidth": 70,
+            "messageRows": 4,
+        }
+        path = self.work / "widths.json"
+        path.write_text(json.dumps(asked), encoding="utf-8")
+        layout = (
+            self.helper("playtest", "--layout", str(path), "--wait", "10").get("layout")
+            or {}
+        )
+        if (layout.get("operation") or {}).get("status") != "complete":
+            raise SystemExit(f"The layout check did not finish: {layout}")
+        widths = dict(asked)
+        for area, budget in layout["budgets"].items():
+            if budget.get("suggested"):
+                widths[area] = max(20, budget["suggested"])
+        widths["faceWidth"] = min(widths["faceWidth"], widths["width"])
+        path.write_text(json.dumps(widths), encoding="utf-8")
+        self.operation(
+            "line_widths", {"widths": path.relative_to(self.game).as_posix()}
+        )
+        saved = load_game_wrap_widths(self.game)
+        if saved != widths:
+            raise SystemExit(f"Saved {saved}, not the narrowest boxes' {widths}.")
+        return {
+            "boxes": len(layout["boxes"]),
+            "budgets": layout["budgets"],
+            "saved": saved,
+            "unseen": [
+                f"{box['id']}: {box['why']}"
+                for box in layout["boxes"]
+                if box.get("seen") is False
+            ],
+        }
 
     def play(self):
         """Runs the release playtest and waits for it, as the QA step says
@@ -638,6 +757,19 @@ class Assistant:
         and translate answer, is written into the game, the game is played
         again and QA reads it again. Returns those locations and QA's status
         then."""
+        listed = self.untranslated_units()
+        self.translate(phase=False)
+        saved = self.helper("results", "--run", self.newest_run())
+        results = json.loads((self.game / saved["path"]).read_text(encoding="utf-8"))
+        self.write_counted(results.get("translations", results))
+        # The assistant played the game before, so QA takes the new report.
+        self.play()
+        return {"translated": listed, "qa": self.helper("qa", "--prepare")}
+
+    def untranslated_units(self):
+        """The extraction half of QA's untranslated text: each location Text
+        QA lists becomes a unit, organized into a run whose requests go to
+        workers. Returns the locations."""
         status = self.helper("qa", "--status")
         if not status.get("untranslated"):
             raise SystemExit(f"Text QA counts no untranslated text: {status['next']}")
@@ -648,7 +780,7 @@ class Assistant:
         # QA's list cuts a long one short.
         found = {}
         for row in listed:
-            document, node, key = self.located(row["file"], row["pointer"])
+            _document, node, key = self.located(row["file"], row["pointer"])
             found[f"qa:{row['file']}#{row['pointer']}"] = node[key]
         path = self.work / "source-units.json"
         units = json.loads(path.read_text(encoding="utf-8"))["units"]
@@ -668,22 +800,32 @@ class Assistant:
             encoding="utf-8",
         )
         organized = self.helper(
-            "organize", "--input", f"{WORK}/source-units.json", "--complete"
+            "organize",
+            "--input",
+            f"{WORK}/source-units.json",
+            "--complete",
+            *(["--hand-out", self.hand_out] if self.hand_out else []),
         )
         self.remember(run=organized.get("run", organized)["id"])
-        self.translate(phase=False)
-        saved = self.helper("results", "--run", self.remembered()["run"])
-        results = json.loads((self.game / saved["path"]).read_text(encoding="utf-8"))
-        translations = results.get("translations", results)
-        # The injector: data through write_rpgmaker, plugin settings into
-        # js/plugins.js, saved as a checkpoint with the runtime manifest.
-        for row in listed:
-            document, node, key = self.located(row["file"], row["pointer"])
-            node[key] = translations[f"qa:{row['file']}#{row['pointer']}"]
-            if row["file"].endswith("js/plugins.js"):
-                file = self.game / row["file"]
-                text = file.read_text(encoding="utf-8-sig")
-                file.write_text(
+        return listed
+
+    def write_counted(self, translations):
+        """The injection half of QA's untranslated text: each unit saved for
+        a location QA listed, data through write_rpgmaker and plugin
+        settings into js/plugins.js, saved as a checkpoint with the runtime
+        manifest."""
+        for identity, english in translations.items():
+            if not identity.startswith("qa:"):
+                continue
+            file, _, pointer = identity[len("qa:") :].partition("#")
+            document, node, key = self.located(file, pointer)
+            if node[key] == english:
+                continue
+            node[key] = english
+            if file.endswith("js/plugins.js"):
+                path = self.game / file
+                text = path.read_text(encoding="utf-8-sig")
+                path.write_text(
                     text[: text.index("[")]
                     + json.dumps(document, ensure_ascii=False)
                     + text[text.rindex("]") + 1 :],
@@ -691,20 +833,17 @@ class Assistant:
                 )
                 self.checkpoint("translation: write plugin text QA counted")
             else:
-                staged = self.work / "staged" / row["file"]
+                staged = self.work / "staged" / file
                 staged.parent.mkdir(parents=True, exist_ok=True)
                 staged.write_text(json.dumps(document, ensure_ascii=False), "utf-8")
                 self.operation(
                     "write_rpgmaker",
                     {
-                        "source": row["file"],
+                        "source": file,
                         "translated": staged.relative_to(self.game).as_posix(),
-                        "output": row["file"],
+                        "output": file,
                     },
                 )
-        # The assistant played the game before, so QA takes the new report.
-        self.play()
-        return {"translated": listed, "qa": self.helper("qa", "--prepare")}
 
     def located(self, file, pointer):
         """A game file's document, and the object and key holding the value
@@ -784,15 +923,27 @@ class Assistant:
         self.finished("patch")
         print("Packaged:", self.operation("package")["result"]["path"])
 
-    def hook_probes(self):
+    def hook_probes(self, unanswered=False, staged=""):
         """Writes the hook's probes, answers them as the plugin's coverage
-        self-test does at startup, checks the answers and reports QA done;
-        returns the first probe, the check and packaging's refusal, if any."""
+        self-test does at startup and checks the answers, or with
+        *unanswered* finds the answers of a game that was never started;
+        returns the reward line's probe and what the check says. With
+        *staged*, a path in the game folder, the answers go there and are not
+        checked, for the stand-in game to write as it starts
+        (standin_game "copies")."""
         written = self.helper("hook-probes")
         listed = (self.game / written["probes"]).read_bytes()
+        probes = [json.loads(line) for line in listed.decode("utf-8").splitlines()]
+        reward = next(probe for probe in probes if probe["unit"] == "level97/reward")
+        if unanswered:
+            (self.game / written["results"]).unlink(missing_ok=True)
+            try:
+                self.helper("hook-probes", "--check")
+            except SystemExit as refused:
+                return {"probe": reward["text"], "refused": str(refused)}
+            raise SystemExit("hook-probes --check judged no answers.")
         store = json.loads((self.game / STORE).read_text(encoding="utf-8"))
         answers = [json.dumps({"probes": sha256(listed)})]
-        probes = [json.loads(line) for line in listed.decode("utf-8").splitlines()]
         for probe in probes:
             shown = store["exact"].get(probe["text"])
             text = probe["text"].replace("\r", "")
@@ -807,31 +958,15 @@ class Assistant:
                         shown = shown.replace(item, value)
             answer = {"id": probe["id"]}
             answers.append(json.dumps({**answer, "shown": shown} if shown else answer))
-        (self.game / written["results"]).write_text(
+        (self.game / (staged or written["results"])).write_text(
             "\n".join(answers) + "\n", encoding="utf-8"
         )
-        checked = self.helper("hook-probes", "--check")
-        self.finished("patch")
-        path = self.work / "op-package.json"
-        path.write_text("{}", encoding="utf-8")
-        result = subprocess.run(
-            [*self.command, "operation", "package", "--arguments-file", str(path)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        refused = result.stderr.strip() if result.returncode else ""
-        if not result.returncode:
-            # The package started; its run says whether it built.
-            job = json.loads(result.stdout)
-            run = self.helper("run", "--run", job["id"], "--wait", "10")
-            if run["status"] != "complete":
-                raise SystemExit(
-                    f"package: {json.dumps(run, ensure_ascii=False)[:2000]}"
-                )
-        reward = next(probe for probe in probes if probe["unit"] == "level97/reward")
-        return {"probe": reward["text"], "check": checked, "refused": refused}
+        if staged:
+            return {"probe": reward["text"], "results": written["results"]}
+        return {
+            "probe": reward["text"],
+            "check": self.helper("hook-probes", "--check"),
+        }
 
     def help_markers(self):
         """The comment heads MPP_ChoiceEX shows as a choice's help, from its
@@ -920,7 +1055,14 @@ class Assistant:
             json.dumps({"version": 1, "units": self.units(miss)}, ensure_ascii=False),
             encoding="utf-8",
         )
-        command = ["organize", "--input", f"{WORK}/source-units.json"]
+        # As the orchestrator's prompt organizes, handing the requests to
+        # workers.
+        command = [
+            "organize",
+            "--input",
+            f"{WORK}/source-units.json",
+            *(["--hand-out", self.hand_out] if self.hand_out else []),
+        ]
         if not complete:
             organized = self.helper(*command)
         else:
@@ -958,31 +1100,61 @@ class Assistant:
         self.remember(run=organized.get("run", organized)["id"])
 
     def translate(self, requests=None, phase=True):
-        """Answers the run's requests without a saved translation, reporting
-        the translation phase first unless `phase` is false."""
+        """Translates the run as an orchestrator does, reporting the
+        translation phase first unless `phase` is false: asks run for the
+        workers to start and works as each through the line run prints for
+        it, the first `requests` requests only when given; returns the run."""
         if phase:
             self.report("translation")
-        run = self.remembered()["run"]
-        index, total = 0, 1
-        while index < total and (requests is None or index < requests):
-            out = self.work / f"request-{index}.json"
-            self.helper(
-                "request", "--run", run, "--index", str(index), "--output", str(out)
-            )
-            reply = json.loads(out.read_text(encoding="utf-8"))
-            total, request = reply["total"], reply["request"]
-            # Organizing again keeps the translations of unchanged requests.
-            if request.get("accepted") or reply.get("result"):
-                index += 1
-                continue
+        run = self.newest_run()
+        left = requests
+        reply = self.helper("run", "--run", run)
+        if reply.get("role") != "orchestrator":
+            raise SystemExit(f"run names no orchestrator: {reply.get('next')}")
+        while reply.get("start") and left != 0:
+            for start in reply["start"]:
+                left = self.worker(start["prompt"], left)
+                if left == 0:
+                    break
+            reply = self.helper("run", "--run", run)
+        self.left = left
+        return reply
+
+    def printed(self, text, word):
+        """The helper arguments of the command in *text* whose subcommand is
+        *word* (printed)."""
+        return printed(text, word)
+
+    def worker(self, prompt, left):
+        """Works as the worker *prompt* starts: runs its brief, then
+        translates each request a reply prints and saves it with the accept
+        command the reply gives, which prints the next, until a reply says
+        to stop or `left` requests are saved; returns how many are left."""
+        result = subprocess.run(
+            [*self.command, *self.printed(prompt, "brief")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if result.returncode:
+            # A worker its brief refuses, as when no request waits for it,
+            # stops at once.
+            return left
+        reply = json.loads(result.stdout)
+        guidance = reply.get("guidance") or {}
+        while "request" in reply and left != 0:
+            request = reply["request"]
             # A line whose name codes the request shows as names is answered
             # with the names, as a model reading them writes it.
-            shown = request["context"].get("actor_names", {})
+            shown = {**guidance, **request["context"]}.get("actor_names", {})
             translations = {
                 key: named(self.answer(key, value), shown.get(key, {}).get("codes", {}))
                 for key, value in request["sources"].items()
             }
-            receipt = self.work / f"receipt-{index}.json"
+            accept = self.printed(reply["next"], "accept")
+            receipt = self.game / accept[accept.index("--input") + 1]
+            receipt.parent.mkdir(parents=True, exist_ok=True)
             receipt.write_text(
                 json.dumps(
                     {
@@ -993,21 +1165,17 @@ class Assistant:
                 ),
                 encoding="utf-8",
             )
-            self.helper(
-                "accept",
-                "--run",
-                run,
-                "--batch",
-                request["id"],
-                "--input",
-                receipt.relative_to(self.game).as_posix(),
+            if left is not None:
+                left -= 1
+            # A worker asked for no more stops after saving its last.
+            reply = self.helper(
+                *(part for part in accept if left != 0 or part != "--next")
             )
-            index += 1
-        return self.helper("run", "--run", run)
+        return left
 
-    def write(self, whole=False):
+    def write(self, whole=False, then: str | None = "qa"):
         self.report("injection")
-        saved = self.helper("results", "--run", self.remembered()["run"])
+        saved = self.helper("results", "--run", self.newest_run())
         results = json.loads((self.game / saved["path"]).read_text(encoding="utf-8"))
         if self.unity:
             # The plugin's store: a line the game fills in is a pattern, unless
@@ -1031,7 +1199,7 @@ class Assistant:
                 json.dumps(store, ensure_ascii=False), encoding="utf-8"
             )
             self.checkpoint()
-            self.report("qa")
+            self.reported(then)
             return
         if self.tyrano:
             # Len's injector writes each line's text back before its tags.
@@ -1052,7 +1220,7 @@ class Assistant:
             for path, lines in files.items():
                 path.write_text("\n".join(lines), encoding="utf-8")
             self.checkpoint()
-            self.report("qa")
+            self.reported(then)
             return
         by_file: dict[str, dict[str, str]] = {}
         for identity, value in results.get("translations", results).items():
@@ -1095,7 +1263,179 @@ class Assistant:
                     f"write_rpgmaker changed kept text in {name}: "
                     + json.dumps({"before": before, "after": after}, ensure_ascii=False)
                 )
-        self.report("qa")
+        self.write_counted(results.get("translations", results))
+        self.reported(then)
+
+    def reported(self, then):
+        """What write reports once the game holds the translation: the qa
+        phase it goes on to, as the old prompt's session did, or with no
+        *then* the injection phase complete, as its phase's worker does."""
+        if then:
+            self.report(then)
+        else:
+            self.report("injection", done=True)
+
+    def orchestrate(self, until=(), requests=None, knobs=(), interrupt=None):
+        """Plays the session the starting prompt is pasted into, its
+        orchestrator: runs orchestrate and starts each worker it names as a
+        process of its own, which reads nothing but its line, its brief and
+        the helper; coordinates translation through run and the thorough
+        investigation through its brief, and releases a phase a worker it
+        never started holds. It stops before a phase in *until*, at Text
+        QA's review, which the scenario coordinates, at what the user must
+        answer, once the first *requests* requests are saved, once the worker
+        of the *interrupt* phase stopped without its end report, or when the
+        translation is delivered. Returns orchestrate's last reply with the
+        phases it named in order and what each worker said."""
+        named, said, released = [], {}, set()
+        self.left = requests
+        while True:
+            reply = self.helper("orchestrate")
+            phase = reply.get("phase")
+            named.append(phase)
+            done = {"reply": reply, "phases": named, "said": said}
+            if (
+                phase is None
+                or phase in until
+                or phase == "review"
+                or "blocked" in reply
+                or "ended twice" in reply["next"]
+            ):
+                return done
+            if reply.get("holder"):
+                # A worker this session never started holds it.
+                if phase in released:
+                    raise SystemExit(f"{phase} is held again: {reply['next']}")
+                self.helper("release", "--phase", phase)
+                released.add(phase)
+                continue
+            for start in reply.get("start", []):
+                line = self.run_worker(
+                    start["prompt"], knobs, interrupt == start["phase"]
+                )
+                said.setdefault(start["phase"], []).append(line)
+                if line is None:
+                    return done | {"interrupted": start["phase"]}
+            if phase == "translation":
+                self.translate(self.left, phase=False)
+                if self.left == 0:
+                    return done
+            elif phase == "investigation" and not reply.get("start"):
+                # With Thorough investigation on, the orchestrator's own.
+                if "brief --phase investigation" not in reply["next"]:
+                    raise SystemExit(f"No investigation to coordinate: {reply['next']}")
+                self.helper("brief", "--phase", "investigation")
+                self.investigate_text()
+                self.report("extraction")
+                self.helper("finish", "--phase", "investigation")
+                said.setdefault("investigation", []).append("coordinated itself")
+
+    def run_worker(self, line, knobs, interrupt):
+        """Starts the worker *line* names as a process of its own; returns
+        the line it ends with, or None for one that stopped without its end
+        report."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                __file__,
+                "worker",
+                "--helper-json",
+                json.dumps(self.command),
+                "--game",
+                str(self.game),
+                "--line",
+                line,
+                *knobs,
+                *(["--interrupt"] if interrupt else []),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if result.returncode:
+            raise SystemExit(f"A worker failed: {result.stderr.strip()}")
+        said = json.loads(result.stdout.strip().splitlines()[-1])
+        return said.get("line")
+
+    def do_phase(self, line, complete=False, miss=None, whole=False, interrupt=False):
+        """Works as the phase worker *line* starts, from its brief and the
+        helper alone: does its phase and ends with its end report and one
+        line, or with *interrupt* stops before its end report, as a session
+        closed midway. Returns that line, or None."""
+        reply = self.helper(*self.printed(line, "brief"))
+        phase, name = reply["phase"], reply["worker"]
+        # A worker organizes only as its brief's organize command says.
+        self.hand_out = briefed(reply["brief"])
+        if f"--worker {name}" not in reply["next"] or not reply["brief"]:
+            raise SystemExit(f"The brief of {phase} names no end: {reply['next']}")
+        if phase == "preparation":
+            self.prepare_game()
+            self.report("preparation", done=True)
+            said = "Prepared the game, recorded its original and set up Git."
+        elif phase == "investigation":
+            self.report("extraction")
+            self.investigate_text()
+            said = "Saved the investigation's glossary entries."
+        elif phase == "extraction":
+            self.organize(complete, miss)
+            self.report("extraction", done=True)
+            said = "Extracted the text and organized it into a run."
+        elif phase == "images":
+            # Scanned again, as after an update, it investigates only the
+            # images no investigation looked at yet.
+            self.helper("images", "--scan")
+            if self.helper("images", "--status")["counts"].get("notExamined"):
+                self.investigate()
+            said = json.dumps(self.helper("images", "--status")["counts"])
+        elif phase == "injection":
+            self.write(whole, then=None)
+            said = "Wrote the translation into the game."
+        elif phase == "checks":
+            said = self.check_phase(interrupt)
+            if said is None:
+                return None
+        else:
+            self.package()
+            feedback(self.command, self.game)
+            self.finished(next_action="Delivered.", patch="complete")
+            said = "Packaged the patch and gave tool feedback."
+        self.helper("finish", "--phase", phase, "--worker", name)
+        return said
+
+    def check_phase(self, interrupt=False):
+        """The checks phase as its worker does it, by where Text QA stands:
+        before QA's findings are in, play the game, prepare QA and extract
+        and organize the text it counts as untranslated, leaving the review
+        to the orchestrator; once they are in, or with the review off, the
+        final check. Returns what it did as a line, or None once stopped by
+        *interrupt* after reporting QA complete, before the final check."""
+        qa = self.helper("qa", "--status")
+        if qa["focus"] == "checks":
+            return json.dumps(self.checks_only(), ensure_ascii=False)
+        if not qa["applied"]:
+            played = self.play()
+            prepared = self.helper("qa", "--prepare")
+            if prepared.get("untranslated"):
+                listed = self.untranslated_units()
+                return json.dumps(
+                    {"played": played["next"], "organized": listed},
+                    ensure_ascii=False,
+                )
+            return json.dumps({"played": played["next"], "qa": prepared["next"]})
+        self.qa_applied()
+        if interrupt:
+            return None
+        return json.dumps(self.final_check()["next"])
+
+
+def briefed(brief):
+    """The hand-out the organize command a phase's *brief* prints carries,
+    or None when it prints none with one."""
+    found = re.search(r"organize --input [^`,]*?--hand-out ([\w.-]+)", brief)
+    return found.group(1) if found else None
 
 
 def edit_images(game, request_path, errors=()):
@@ -1277,6 +1617,41 @@ def reply(identity, source, target="English"):
     )
 
 
+def printed(text: str, word: str) -> list[str]:
+    """The helper arguments of the first command in backticks in *text*
+    whose subcommand is *word*, after the project the helper command names.
+    A fenced block, such as the PowerShell note a line opens with on
+    Windows, holds no such command and goes first, since its fences'
+    backticks would pair the others wrongly."""
+    text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    for command in re.findall(r"`([^`]+)`", text):
+        try:
+            parts = shlex.split(command)
+        except ValueError:
+            # Not a command, such as Windows' shell note's code block.
+            continue
+        if "--project" in parts:
+            parts = parts[parts.index("--project") + 2 :]
+            if parts and parts[0] == word:
+                return parts
+    raise SystemExit(f"No {word} command in: {text}")
+
+
+def task_worker(command: list[str], copied: str) -> dict:
+    """Starts the worker a copied Guided task's lines name, as the session
+    they are pasted into does, and works as it: runs the one line its
+    orchestrator gives it and returns the task's text it printed, `brief`,
+    and the helper arguments that finish the task, `finish`, from what that
+    reply says next."""
+    reply = helper(command, *printed(copied, "task"))
+    if reply.get("role") != "worker" or not reply.get("brief"):
+        raise SystemExit(f"The task's worker got no text: {reply}")
+    finish = printed(reply["next"], "task")
+    if "--finish" not in finish:
+        raise SystemExit(f"The task's text names no end: {reply['next']}")
+    return {"brief": reply["brief"], "finish": finish}
+
+
 def helper(command: list[str], *args: str) -> dict:
     """The project helper's reply to *args*."""
     result = subprocess.run(
@@ -1339,6 +1714,7 @@ def main() -> None:
             "edit-images",
             "checkpoint",
             "play",
+            "widths",
             "untranslated",
             "check",
             "checks-only",
@@ -1347,6 +1723,9 @@ def main() -> None:
             "package",
             "hook-probes",
             "feedback",
+            "orchestrate",
+            "worker",
+            "task-worker",
         ],
     )
     parser.add_argument("--helper-json")
@@ -1361,6 +1740,31 @@ def main() -> None:
         action="store_true",
         help="write: keep every line the game fills in as a whole-string key",
     )
+    parser.add_argument(
+        "--unanswered",
+        action="store_true",
+        help="hook-probes: check before the game answered",
+    )
+    parser.add_argument(
+        "--staged",
+        default="",
+        help="hook-probes: write the answers to this path in the game folder, for the game to write as it starts, and check nothing",
+    )
+    parser.add_argument(
+        "--until",
+        action="append",
+        default=[],
+        metavar="PHASE",
+        help="orchestrate: stop before orchestrate names this phase",
+    )
+    parser.add_argument(
+        "--interrupt",
+        nargs="?",
+        const="checks",
+        help="orchestrate: stop the worker of this phase before its end report,"
+        " and the orchestrator with it; worker: stop before the end report",
+    )
+    parser.add_argument("--line", help="worker: the one line its orchestrator gave it")
     args = parser.parse_args()
     if args.step == "edit-images":
         # A Guided task's editing request, which needs no project helper.
@@ -1374,20 +1778,48 @@ def main() -> None:
     if args.step == "feedback":
         print(feedback(json.loads(args.helper_json), args.game))
         return
+    if args.step == "task-worker":
+        # A copied Guided task's worker, given the lines its Copy handed out.
+        if not args.line:
+            parser.error("task-worker needs --line, the copied lines")
+        worker = task_worker(json.loads(args.helper_json), args.line)
+        print(json.dumps(worker, ensure_ascii=False))
+        return
     assistant = Assistant(json.loads(args.helper_json), args.game)
-    if args.step == "translate":
+    knobs = [
+        *(["--complete"] if args.complete else []),
+        *(["--miss", args.miss] if args.miss else []),
+        *(["--whole-keys"] if args.whole_keys else []),
+    ]
+    if args.step == "orchestrate":
+        done = assistant.orchestrate(args.until, args.requests, knobs, args.interrupt)
+        print(json.dumps(done, ensure_ascii=False))
+    elif args.step == "worker":
+        if not args.line:
+            parser.error("worker needs --line")
+        said = assistant.do_phase(
+            args.line, args.complete, args.miss, args.whole_keys, bool(args.interrupt)
+        )
+        # The worker's last line, which its orchestrator reads.
+        print(json.dumps({"line": said}, ensure_ascii=False))
+    elif args.step == "translate":
         print(json.dumps(assistant.translate(args.requests), ensure_ascii=False))
     elif args.step == "organize":
         assistant.organize(args.complete, args.miss)
     elif args.step == "write":
         assistant.write(args.whole_keys)
+    elif args.step == "package":
+        assistant.package()
+    elif args.step == "hook-probes":
+        result = assistant.hook_probes(args.unanswered, args.staged)
+        print(json.dumps(result, ensure_ascii=False))
     elif args.step in {
         "play",
+        "widths",
         "untranslated",
         "check",
         "checks-only",
         "final-check",
-        "hook-probes",
     }:
         result = getattr(assistant, args.step.replace("-", "_"))()
         print(json.dumps(result, ensure_ascii=False))

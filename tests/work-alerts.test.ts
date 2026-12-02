@@ -116,6 +116,57 @@ test("Guided work the user may have left alerts once when it ends or waits, unle
   assert.equal(at(98, [batch("failed")]), null);
 });
 
+test("A look at the game is no work to call the user back for, however it ends", () => {
+  const alerts = new WorkAlerts();
+  const look = (status: string) =>
+    ({
+      id: "look",
+      kind: "operation",
+      action: "launch_check",
+      label: "Look at the game",
+      status,
+      created: "",
+    }) as unknown as TranslationJob;
+  const apply = (status: string) => ({
+    id: "apply",
+    label: "Apply",
+    status,
+    log: [],
+    message: "",
+  });
+  const at = (
+    seconds: number,
+    jobs: TranslationJob[],
+    steps: Partial<Job>[] = [],
+  ) => {
+    const snapshot = guided([], steps);
+    snapshot.translation!.jobs = jobs;
+    return alerts.observe(snapshot, seconds * 1000);
+  };
+  at(0, []);
+  // The user's Apply goes ahead while a look gives way to it.
+  at(1, [look("running")], [apply("running")]);
+  at(15, [look("stopped")], [apply("running")]);
+  at(18, [look("stopped")], [apply("complete")]);
+  assert.deepEqual(at(23, [look("stopped")], [apply("complete")])?.lines, [
+    "Apply · Finished",
+  ]);
+  // A look alone, as the assistant starts one in Guided, is its own however
+  // it ends.
+  for (const end of ["stopped", "complete", "failed"]) {
+    const quiet = new WorkAlerts();
+    const seen = (seconds: number, jobs: TranslationJob[]) => {
+      const snapshot = guided([], []);
+      snapshot.translation!.jobs = jobs;
+      return quiet.observe(snapshot, seconds * 1000);
+    };
+    seen(0, []);
+    seen(1, [look("running")]);
+    seen(15, [look(end)]);
+    assert.equal(seen(30, [look(end)]), null, end);
+  }
+});
+
 test("Assistant-led alerts come from the assistant, never its helper steps", () => {
   const record = (
     resultAt: string | null,
@@ -126,6 +177,7 @@ test("Assistant-led alerts come from the assistant, never its helper steps", () 
     copiedAt: "2026-10-12T10:00:00.000Z",
     resultAt,
     dismissed,
+    unfinished: !resultAt,
   });
   const len = (
     jobs: Partial<TranslationJob>[],

@@ -13,11 +13,15 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from dazedtl.compatibility import original_files
-from dazedtl.compatibility.translation import TranslationEngine, gameupdate_refusal
+from dazedtl.compatibility import game_write, original_files
+from dazedtl.compatibility.translation import (
+    TranslationEngine,
+    gameupdate_offered,
+    gameupdate_refusal,
+)
 from dazedtl.storage import write_json
 from dazedtl.translation.assistant_release import AssistantRelease, PackageRefusal
-from dazedtl.translation.files import digest, evidence, read_json
+from dazedtl.translation.files import digest, evidence, read_json, size
 from dazedtl.translation.game_update import ABSENT, GameUpdate
 from dazedtl.translation.git_status_cache import RepositoryStatusCache
 from dazedtl.translation.operations import (
@@ -175,6 +179,89 @@ class ReleaseTests(unittest.TestCase):
             for name in ("\x1bq", "notes?.txt", "aux.json", "data/old./Map001.json"):
                 self.assertIsNotNone(exclusion(name))
             self.assertIsNone(exclusion("img/pictures/メニュー画面_ロゴ.png"))
+
+    def test_a_big_file_says_how_much_is_written_and_a_stop_ends_it_midway(self):
+        # A build named a big file once and then went quiet until it was
+        # written, 85 s for a 2.2 GB pack, and saw a stop only after it.
+        with (
+            TemporaryDirectory() as folder,
+            patch.multiple(
+                "dazedtl.translation.release",
+                BIG_FILE=4000,
+                _PIECE=1000,
+                _SAY_SECONDS=0,
+            ),
+        ):
+            root = Path(folder)
+            game = root / "Game"
+            deep = "data/" + "とても長いフォルダの名前/" * 3 + "pack.bin"
+            movie = "data/movies/Opening_Movie_Full_Resolution_With_Voice_0001.webm"
+            (game / deep).parent.mkdir(parents=True)
+            (game / movie).parent.mkdir(parents=True)
+            (game / "data/Map001.json").write_text("{}", encoding="utf-8")
+            pack = os.urandom(5000)
+            (game / "data/data.rbpack").write_bytes(pack)
+            (game / deep).write_bytes(pack)
+            (game / movie).write_bytes(pack)
+            output = root / "Game-game.zip"
+            log = Mock()
+            log.stopped.return_value = False
+            write_archive(game, output, inventory(game), log, folder="Game")
+            said = [call.args[0] for call in log.call_args_list]
+            # A small file says only its name; a big one how much of it is
+            # written, both numbers in its size's unit.
+            self.assertEqual(
+                said[:7],
+                ["1/4 · data/Map001.json"]
+                + [f"2/4 · data/data.rbpack · {n}.0 of 5.0 KB" for n in range(6)],
+            )
+            # A GB file's amount moved only every 100 MB, about 4 s, so the
+            # strip looked stopped; it moves with each 10 MB, as an MB one does.
+            self.assertNotEqual(
+                size(1_230_000_000, of=2_200_000_000),
+                size(1_240_000_000, of=2_200_000_000),
+            )
+            # A long path is cut at its start to 36 columns, a wide character
+            # taking two and a capital one and a half, never its amount or
+            # file name, so a name without spaces still leaves the amount on
+            # the strip's second line.
+            self.assertEqual(
+                said[7:],
+                [
+                    f"3/4 · …l_Resolution_With_Voice_0001.webm · {n}.0 of 5.0 KB"
+                    for n in range(6)
+                ]
+                + [
+                    f"4/4 · …/とても長いフォルダの名前/pack.bin · {n}.0 of 5.0 KB"
+                    for n in range(6)
+                ],
+            )
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read("Game/data/data.rbpack"), pack)
+            # A stop while a big file is written ends the build there, and the
+            # previous ZIP and the game stay as they were.
+            previous = output.read_bytes()
+            log.reset_mock()
+            log.stopped.side_effect = [False, False, False, False, True]
+            with self.assertRaises(InterruptedError):
+                build_game(
+                    game,
+                    output,
+                    game_scope(game, None),
+                    output_hash(output),
+                    log,
+                    engine="MVMZ",
+                    inputs=list,
+                )
+            self.assertEqual(
+                log.call_args_list[-1].args[0],
+                "2/4 · data/data.rbpack · 1.0 of 5.0 KB",
+            )
+            self.assertEqual(output.read_bytes(), previous)
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()), ["Game", "Game-game.zip"]
+            )
+            self.assertEqual((game / "data/data.rbpack").read_bytes(), pack)
 
     def test_patch_asset_receipts_and_explicit_fonts_bind_exact_safe_runtime_paths(
         self,
@@ -476,7 +563,10 @@ class ReleaseTests(unittest.TestCase):
         update = GameUpdate(
             SimpleNamespace(
                 project=lambda _: (None, SimpleNamespace(root=Path("game"))),
-                jobs=SimpleNamespace(running=lambda *_: busy["value"]),
+                jobs=SimpleNamespace(
+                    running=lambda *_: busy["value"],
+                    busy=lambda *_, **_options: busy["value"],
+                ),
                 projects=SimpleNamespace(data={"projects": []}),
                 settings=SimpleNamespace(
                     game_update=dict,
@@ -695,6 +785,15 @@ class ReleaseTests(unittest.TestCase):
                 [(row["kind"], row["path"], row["current"]) for row in rows],
                 [("game", output, True), ("patch", patch_output, True)],
             )
+            # A patch 2.76.0 packaged kept what its build's look saw and the
+            # user's answer, which nothing shows any more: it lists as any.
+            state["delivery"]["launch"] = {
+                "state": "seen",
+                "at": "2026-11-30T09:00:00+00:00",
+                "answer": {"choice": "without", "by": "user", "at": "2026-11-30"},
+            }
+            self.assertEqual(releases.view("owner", game, state)["artifacts"], rows)
+            self.assertNotIn("launch", rows[1])
             # An undo, a game update or a new write outdates the patch,
             # which stays listed.
             outdate_patch(state)
@@ -824,48 +923,65 @@ class ReleaseTests(unittest.TestCase):
                 engine.detect = lambda _root, name=detected: name
                 with self.assertRaisesRegex(ValueError, refusal):
                     engine.gameupdate(game, on)
-            # A KiriKiri game, which DazedTL knows by its xp3 archives, loads
-            # a patch xp3 GameUpdate copies over it.
-            del engine.detect
-            (game / "Data.xp3").write_bytes(b"")
-            written = []
-            with patch("dazedtl.compatibility.game_write.write_game") as write_game:
-                write_game.return_value.__enter__.return_value.wrote = lambda *names: (
-                    written.extend(names)
+        del engine.detect
+        # A KiriKiri game, which DazedTL knows by its xp3 archives, loads a
+        # patch xp3 GameUpdate copies over it, and a Bakin game, known by its
+        # pack, the files its patch's hook lays over what it unpacks.
+        for engine_name, files in (
+            ("KiriKiri", ["Data.xp3"]),
+            ("Bakin", ["data", "data/data.rbpack"]),
+        ):
+            with self.subTest(engine_name), TemporaryDirectory() as folder:
+                game = Path(folder)
+                (game / files[-1]).parent.mkdir(exist_ok=True)
+                (game / files[-1]).write_bytes(b"")
+                self.assertEqual(engine.detect(game), engine_name)
+                self.assertTrue(gameupdate_offered(engine_name))
+                # The stand-in gateway's write is open, as the suite's write
+                # check asks of a game.
+                opened = game_write.writing.set(frozenset({str(game)}))
+                self.addCleanup(game_write.writing.reset, opened)
+                written = []
+                with patch("dazedtl.compatibility.game_write.write_game") as write_game:
+                    write_game.return_value.__enter__.return_value.wrote = (
+                        lambda *names: written.extend(names)
+                    )
+                    self.assertIn("install", engine.setup_mismatch(game, on)[0])
+                    engine.gameupdate(game, on)
+                    self.assertIsNone(engine.setup_mismatch(game, on))
+                    self.assertTrue((game / "gameupdate/patch.sh").is_file())
+                    self.assertFalse((game / "UberWolfCli.exe").exists())
+                    # The write names what it installed, so its checkpoint takes
+                    # the files into the patch.
+                    self.assertLessEqual(
+                        {"GameUpdate.bat", "gameupdate/patch.sh", "README.md"},
+                        set(written),
+                    )
+                    # Options that leave GameUpdate out take it out again, and the
+                    # patch waits until they do; the player README stays.
+                    (game / "gameupdate/patch-config.txt").write_text(
+                        "repo=x", encoding="utf-8"
+                    )
+                    # A Windows run's own Git goes too, and the copy of the
+                    # script a closed window leaves.
+                    (game / "gameupdate/mingit/cmd").mkdir(parents=True)
+                    (game / "gameupdate/mingit/cmd/git.exe").write_bytes(b"")
+                    (game / "gameupdate/patch2.ps1").write_bytes(b"")
+                    self.assertIn("take it out", engine.setup_mismatch(game, off)[0])
+                    written.clear()
+                    engine.gameupdate(game, off)
+                self.assertIsNone(engine.setup_mismatch(game, off))
+                self.assertEqual(
+                    sorted(
+                        path.relative_to(game).as_posix() for path in game.rglob("*")
+                    ),
+                    sorted([*files, "README.md"]),
                 )
-                self.assertIn("install", engine.setup_mismatch(game, on)[0])
-                engine.gameupdate(game, on)
-                self.assertIsNone(engine.setup_mismatch(game, on))
-                self.assertTrue((game / "gameupdate/patch.sh").is_file())
-                self.assertFalse((game / "UberWolfCli.exe").exists())
-                # The write names what it installed, so its checkpoint takes
-                # the files into the patch.
                 self.assertLessEqual(
-                    {"GameUpdate.bat", "gameupdate/patch.sh", "README.md"}, set(written)
+                    {
+                        "GameUpdate.bat",
+                        "gameupdate/patch.sh",
+                        "gameupdate/patch-config.txt",
+                    },
+                    set(written),
                 )
-                # Options that leave GameUpdate out take it out again, and the
-                # patch waits until they do; the player README stays.
-                (game / "gameupdate/patch-config.txt").write_text(
-                    "repo=x", encoding="utf-8"
-                )
-                # A Windows run's own Git goes too, and the copy of the
-                # script a closed window leaves.
-                (game / "gameupdate/mingit/cmd").mkdir(parents=True)
-                (game / "gameupdate/mingit/cmd/git.exe").write_bytes(b"")
-                (game / "gameupdate/patch2.ps1").write_bytes(b"")
-                self.assertIn("take it out", engine.setup_mismatch(game, off)[0])
-                written.clear()
-                engine.gameupdate(game, off)
-            self.assertIsNone(engine.setup_mismatch(game, off))
-            self.assertEqual(
-                sorted(path.relative_to(game).as_posix() for path in game.rglob("*")),
-                ["Data.xp3", "README.md"],
-            )
-            self.assertLessEqual(
-                {
-                    "GameUpdate.bat",
-                    "gameupdate/patch.sh",
-                    "gameupdate/patch-config.txt",
-                },
-                set(written),
-            )

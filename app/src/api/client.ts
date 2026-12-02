@@ -6,6 +6,7 @@ import type {
   CompareChoice,
   CompareKind,
   ImageEditorSave,
+  LaunchStep,
   Screen,
   TranslationMethod,
   SourceLanguage,
@@ -203,6 +204,9 @@ export const api = {
       request("translation_operation", { project_id, action, arguments: args }),
     startOver: (project_id: string, keep_context: boolean) =>
       request("project_start_over", { project_id, keep_context }),
+    /** The picture of a look, beside the problem the assistant reported. */
+    launchPicture: (project_id: string, step: LaunchStep["step"]) =>
+      request("project_launch_picture", { project_id, step }),
     releaseForm: (project_id: string, value: AssistantReleaseForm) =>
       request("project_release_form", { project_id, value }),
     releaseDestination: (

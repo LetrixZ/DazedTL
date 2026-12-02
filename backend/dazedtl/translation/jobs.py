@@ -1,15 +1,26 @@
-"""Durable project-owned runs and bounded worker lifecycle."""
+"""Durable project-owned runs and bounded worker lifecycle.
 
-import hashlib
-import hmac
+`Jobs` is the one place that says whether work holds a project, and it has
+two questions. Whoever is about to start or change something asks `running`;
+whoever only watches, as a screen or work nobody asked for does, asks `busy`.
+
+A launch check's look (launch_check), and a screen proof's begin and look
+(screen_proof), are work of their own kind: such a look never holds
+a project against anything the user or the assistant starts (the user,
+2026-11-29: "we should not block the user just because it is not checked").
+`running` stops it first, waits until its worker has closed the game it
+started and ended, and only then answers, so the starter's work never meets
+the game's open files and is never refused for a look. `busy` stops nothing.
+"""
+
 import os
 import re
-import secrets
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -19,17 +30,22 @@ from pathlib import Path
 from typing import Any
 
 from dazedtl import system
-from dazedtl.diagnostics import FOLDER
+from dazedtl.diagnostics import FOLDER, worker_failure
 from dazedtl.projects import location
 from dazedtl.settings.providers import TEST_ENDPOINTS
 from dazedtl.storage import WorkspaceError, WorkspaceLock, write_bytes, write_json
 
-from . import plan_file
+from . import approval, launch_check, launch_gate, plan_file
 from .files import digest, read_json
 from .project import MANUAL, MANUAL_UNITS
 from .results import Results
 
 REPLACED = "Replaced by a newer estimate; no requests were sent."
+# What a look that gives way gets to close its game and end, which takes a
+# stopped look a few seconds (game_launch), before its worker is ended for
+# it, and what the ended worker then gets to be gone.
+GIVE_WAY_SECONDS = 10
+ENDED_SECONDS = 2
 
 
 def now():
@@ -351,6 +367,9 @@ class RunStore:
                 for index, row in enumerate(plan.get("requests", []))
                 if row["context"].get("qa_notes")
             ],
+            # What a run whose requests go to workers claims them by
+            # (claims), beside the plan, which a claim never reads.
+            **({"hand_out": plan["hand_out"]} if plan.get("hand_out") else {}),
             "quote": quote,
             "approval_token": uuid.uuid4().hex if quote is not None else "",
             "approved": False,
@@ -391,21 +410,16 @@ class RunStore:
     def authorize(self, job):
         if job["quote"] is None:
             raise ValueError("API authorization requires a concrete quote.")
-        key = self.root.parent / "approval.key"
-        if key.is_symlink():
-            raise ValueError("The approval key must be a regular workspace file.")
-        if not key.exists():
-            write_bytes(key, secrets.token_bytes(32))
-        receipt = {
-            "run_id": job["id"],
-            "project_id": job["project_id"],
-            "plan_sha256": job["plan_sha256"],
-            "quote_sha256": digest(job["quote"]),
-            "approved_at": now(),
-        }
-        receipt["signature"] = hmac.new(
-            key.read_bytes(), digest(receipt).encode("ascii"), hashlib.sha256
-        ).hexdigest()
+        receipt = approval.sealed(
+            self.workspace,
+            {
+                "run_id": job["id"],
+                "project_id": job["project_id"],
+                "plan_sha256": job["plan_sha256"],
+                "quote_sha256": digest(job["quote"]),
+                "approved_at": now(),
+            },
+        )
         write_json(self.folder(job["id"]) / "authorization.json", receipt)
         # Only the app approves; the assistant learns of it when it next
         # reaches the project, so Progress reminds the user until then.
@@ -415,28 +429,16 @@ class RunStore:
 
     def authorized(self, job):
         path = self.folder(job["id"]) / "authorization.json"
-        key = self.root.parent / "approval.key"
-        if not path.is_file() or not key.is_file() or key.is_symlink():
+        if not path.is_file():
             return False
-        receipt = read_json(path, limit=4096)
-        signature = receipt.pop("signature", "")
-        expected = {
+        receipt = approval.opened(self.workspace, read_json(path, limit=4096))
+        return receipt is not None and receipt == {
             "run_id": job["id"],
             "project_id": job["project_id"],
             "plan_sha256": job["plan_sha256"],
             "quote_sha256": digest(job["quote"]),
             "approved_at": receipt.get("approved_at"),
         }
-        return (
-            receipt == expected
-            and isinstance(signature, str)
-            and hmac.compare_digest(
-                signature,
-                hmac.new(
-                    key.read_bytes(), digest(receipt).encode("ascii"), hashlib.sha256
-                ).hexdigest(),
-            )
-        )
 
     def discard(
         self, job, message="Canceled before submission; no requests were sent."
@@ -522,9 +524,24 @@ class RunStore:
     def cancel_requested(self, identity):
         return (self.folder(identity) / "cancel.json").exists()
 
-    def stop(self, identity, project_id):
+    def stop_reason(self, identity):
+        """Why a stopped run was stopped, one of launch_gate.STOPPED: what
+        its stop names, or the app closing, which stops a run without one."""
+        try:
+            asked = read_json(self.folder(identity) / "stop.json", limit=4096)
+        except ValueError, OSError:
+            return "closed"
+        why = asked.get("why") if isinstance(asked, dict) else None
+        return why if why in launch_gate.STOPPED else "asked"
+
+    def stop(self, identity, project_id, why="asked"):
+        """Asks the run's worker to stop: at the user's ask, or as *why*
+        names. A run stopped twice keeps the first reason, the one that
+        stopped it."""
         self.record(identity, project_id)
-        write_json(self.folder(identity) / "stop.json", {"requested": now()})
+        path = self.folder(identity) / "stop.json"
+        if not path.exists():
+            write_json(path, {"requested": now(), "why": why})
 
     def settled(self, job):
         """The run with any declined request another run has since translated
@@ -730,6 +747,86 @@ class RunStore:
             )
 
 
+class Progress:
+    """What an operation says it is doing, kept in its record for the screens
+    that show it: call it with each message, and `close` it before saving
+    how the operation ended.
+
+    The record is rewritten at most once in *seconds* however fast messages
+    come, and never keeps an old one: a message that comes too soon after a
+    save is saved once that time is up, unless a newer one took its place.
+    An operation says which file it starts and may say nothing more until
+    that file is done, so without that later save a ZIP build that passed
+    thirty small files in a moment showed one of them for the minute it
+    spent on the big file after them.
+    """
+
+    def __init__(self, store, job, seconds=0.5):
+        self._store, self._job, self._seconds = store, job, seconds
+        self._saved = -seconds
+        # The newest message no save has taken yet.
+        self._waiting = None
+        self._closed = False
+        # Whether a late save's unexpected error was recorded already.
+        self._odd = False
+        self._change = threading.Condition()
+        self._late = threading.Thread(target=self._save_late, daemon=True)
+        self._late.start()
+
+    def __call__(self, message):
+        with self._change:
+            if self._closed:
+                return
+            self._waiting = str(message)[:1000]
+            if time.monotonic() - self._saved >= self._seconds:
+                self._save()
+            else:
+                self._change.notify()
+
+    def close(self):
+        """Ends the saving, dropping a message still waiting: nothing is
+        saved from here on, so the record keeps what its worker saves next."""
+        with self._change:
+            self._closed = True
+            self._change.notify()
+        self._late.join()
+
+    def _save(self):
+        try:
+            self._job["message"] = self._waiting
+            self._store.save(self._job)
+            self._waiting = None
+        finally:
+            self._saved = time.monotonic()
+
+    def _save_late(self):
+        with self._change:
+            while not self._closed:
+                if self._waiting is None:
+                    self._change.wait()
+                    continue
+                wait = self._saved + self._seconds - time.monotonic()
+                if wait > 0:
+                    self._change.wait(wait)
+                    continue
+                try:
+                    self._save()
+                except Exception as exc:  # noqa: BLE001
+                    # The message waits for the next save, here or with the
+                    # worker's next message, which reports a record that
+                    # can't be written as it always did. No error ends the
+                    # late saves; one a save should never raise is recorded.
+                    if not isinstance(exc, OSError | ValueError) and not self._odd:
+                        self._odd = True
+                        worker_failure(exc, "progress")
+
+
+def _look(job):
+    """Whether *job* is a look at the game: a launch check's, or a screen
+    proof's begin or look (launch_check LOOKS)."""
+    return job["kind"] == "operation" and job.get("action") in launch_check.LOOKS
+
+
 class Jobs:
     def __init__(self, workspace, allow_providers):
         self.store = RunStore(workspace)
@@ -759,6 +856,14 @@ class Jobs:
                     status="interrupted",
                     message="The app closed. Resume to reconcile saved work.",
                 )
+                if _look(value):
+                    # Nothing of a look is resumed. One whose worker is
+                    # still closing its game stays at work until it has,
+                    # and then says so itself.
+                    working = self._working(value["id"])
+                    self._stopped(value, "closed")
+                    if working:
+                        value["status"] = "interrupted"
                 self.store.save(value)
             if scratch(value["id"]).exists():
                 try:
@@ -772,30 +877,124 @@ class Jobs:
 
     def running(self, project_id=None, kind=None, exclude=None):
         """Whether a run or operation, or only one of the given kind, holds
-        the project, leaving out the run `exclude`."""
+        the project against whoever asks, who is about to start or change
+        something, leaving out the run `exclude`. A launch check's look never
+        does: one at work is stopped first, and this answers once the game it
+        started is closed. Asked for no project, as the app-wide gates ask,
+        every project's look gives way."""
+        jobs = list(self._at_work(project_id, exclude=exclude))
+        looks = [job for job in jobs if _look(job)]
+        if looks and kind != "translation":
+            self._give_way(looks)
+        return any(
+            not _look(job) and (kind is None or job["kind"] == kind) for job in jobs
+        )
+
+    def busy(self, project_id=None, kind=None, *, looks=False, exclude=None):
+        """Whether a run or operation, or only one of the given kind, is at
+        work in the project, for whoever only watches: nothing is stopped.
+        A launch check's look is none, so no screen shows the project busy
+        for it; with *looks* it counts, as for work nobody asked for, which
+        waits for a look instead of stopping it."""
+        return any(
+            (looks or not _look(job)) and (kind is None or job["kind"] == kind)
+            for job in self._at_work(project_id, exclude=exclude)
+        )
+
+    def _at_work(self, project_id, exclude=None):
+        """Each of the project's jobs at work, as its record: those with a
+        worker of this app, then those a previous app's worker still
+        finishes, leaving out the run `exclude`."""
         self.reconcile()
-        for identity in self.processes:
+        for identity in list(self.processes):
             if identity == exclude:
                 continue
             record = self.store.record(identity)
-            if (project_id is None or record["project_id"] == project_id) and (
-                kind is None or record["kind"] == kind
-            ):
-                return True
+            if project_id is None or record["project_id"] == project_id:
+                yield record
         for job in self.store.list(project_id):
-            if job["status"] not in {"running", "waiting", "interrupted"}:
-                continue
-            if job["id"] == exclude:
-                continue
-            if kind is not None and job["kind"] != kind:
-                continue
-            try:
-                lock = WorkspaceLock(self.store.folder(job["id"]))
-            except WorkspaceError:
-                return True
-            else:
-                lock.close()
+            if (
+                job["status"] in {"running", "waiting", "interrupted"}
+                and job["id"] != exclude
+                and job["id"] not in self.processes
+                and self._working(job["id"])
+            ):
+                yield job
+
+    def _working(self, identity):
+        """Whether a worker still holds the run: this app's, or one a
+        previous app left."""
+        process = self.processes.get(identity)
+        if process is not None:
+            return process.poll() is None
+        try:
+            lock = WorkspaceLock(self.store.folder(identity))
+        except WorkspaceError:
+            return True
+        lock.close()
         return False
+
+    def _give_way(self, looks):
+        """Stops the *looks* and waits until each one's worker is gone, which
+        it is only once the game it started is closed (game_launch). One
+        still there after GIVE_WAY_SECONDS is ended with its whole tree, so
+        whoever asked goes ahead and is never refused; its record then says
+        that its game may still be open. A previous app's worker cannot be
+        ended from here, so its look is waited for this once and then read
+        as stopped."""
+        for job in looks:
+            self.store.stop(job["id"], job["project_id"], "yielded")
+
+        def gone(seconds):
+            deadline = time.monotonic() + seconds
+            while any(self._working(job["id"]) for job in looks):
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.05)
+            return True
+
+        if not gone(GIVE_WAY_SECONDS):
+            for job in looks:
+                process = self.processes.get(job["id"])
+                if process is not None and process.poll() is None:
+                    system.stop_tree(process)
+            gone(ENDED_SECONDS)
+        self.reconcile()
+        for job in looks:
+            if job["id"] not in self.processes and self._working(job["id"]):
+                held = self.store.record(job["id"])
+                self._stopped(held, self.store.stop_reason(job["id"]))
+                self.store.save(held)
+
+    def _stopped(self, job, why):
+        """Marks a look whose worker did not say how it ended as stopped for
+        *why*: it saw nothing, and nobody saw its game close."""
+
+        def said(step):
+            return launch_gate.stopped(
+                self.store.workspace, job["project_id"], step, why, closed=False
+            )
+
+        try:
+            plan = self.store.plan(self.store.folder(job["id"]), job)
+            if plan.get("action") == launch_check.SCREEN_PROOF:
+                from . import screen_proof
+
+                # Its copies go too, once its worker is gone.
+                kept = screen_proof.stopped(
+                    self.store.workspace,
+                    job["project_id"],
+                    location.registered(self.store.workspace, job["project_id"]),
+                    why,
+                    (plan.get("arguments") or {}).get("step"),
+                )
+            else:
+                kept = said((plan.get("arguments") or {}).get("step"))
+        except ValueError, OSError:
+            # Its plan or its step's record can't be read or written: the
+            # look still ends, with no note beside its step.
+            kept = said(None)
+        job.update(status="stopped", message=kept["summary"], result=kept)
 
     def reconcile(self):
         for identity, process in list(self.processes.items()):
@@ -813,6 +1012,9 @@ class Jobs:
                     if job["kind"] == "translation"
                     else "The worker exited before completion. Run it again to continue.",
                 )
+                if _look(job) and self.store.stopped(identity):
+                    # A stopped look that ended, or was ended, without a word.
+                    self._stopped(job, self.store.stop_reason(identity))
                 self.store.save(job)
             elif self.run_failed and (report := failed_run(job)) is not None:
                 self.run_failed(report)
@@ -884,33 +1086,42 @@ class Jobs:
             else "Resuming from saved checkpoints.",
         )
         self.store.save(job)
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if key
-            in {
-                "PATH",
-                "SYSTEMROOT",
-                "WINDIR",
-                "TEMP",
-                "TMP",
-                "TMPDIR",
-                "LANG",
-                "LC_ALL",
-                "LD_LIBRARY_PATH",
-                "DYLD_LIBRARY_PATH",
-                "LOCALAPPDATA",
-                "HOME",
-                "USERPROFILE",
-                "GIT_CONFIG_GLOBAL",
-                "GIT_CONFIG_NOSYSTEM",
-                "GIT_ATTR_NOSYSTEM",
-                # A test scenario's stand-ins for the presets
-                # (settings/providers.TEST_ENDPOINTS).
-                *TEST_ENDPOINTS,
-                FOLDER,
+        # The launch check starts the game on the user's desktop, so its
+        # worker keeps the session's whole environment, display, bus and
+        # temporary folder included. It sends nothing to a provider, and
+        # hands the game no key or token (game_launch `environment`).
+        desktop = plan.get("action") in launch_check.LOOKS
+        environment = (
+            dict(os.environ)
+            if desktop
+            else {
+                key: value
+                for key, value in os.environ.items()
+                if key
+                in {
+                    "PATH",
+                    "SYSTEMROOT",
+                    "WINDIR",
+                    "TEMP",
+                    "TMP",
+                    "TMPDIR",
+                    "LANG",
+                    "LC_ALL",
+                    "LD_LIBRARY_PATH",
+                    "DYLD_LIBRARY_PATH",
+                    "LOCALAPPDATA",
+                    "HOME",
+                    "USERPROFILE",
+                    "GIT_CONFIG_GLOBAL",
+                    "GIT_CONFIG_NOSYSTEM",
+                    "GIT_ATTR_NOSYSTEM",
+                    # A test scenario's stand-ins for the presets
+                    # (settings/providers.TEST_ENDPOINTS).
+                    *TEST_ENDPOINTS,
+                    FOLDER,
+                }
             }
-        }
+        )
         environment.update(
             PYTHON_DOTENV_DISABLED="1",
             PYTHONNOUSERSITE="1",
@@ -936,9 +1147,10 @@ class Jobs:
         remove_scratch(identity)
         try:
             temporary.mkdir(mode=0o700, exist_ok=True)
-            environment.update(
-                TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary)
-            )
+            if not desktop:
+                environment.update(
+                    TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary)
+                )
             # Only structured job records cross into the UI; raw provider output is never logged.
             self.processes[identity] = system.popen(
                 arguments,
@@ -962,7 +1174,7 @@ class Jobs:
         system.unlink(self.owner_path, missing_ok=True)
         for identity in self.processes:
             job = self.store.record(identity)
-            self.store.stop(identity, job["project_id"])
+            self.store.stop(identity, job["project_id"], "closed")
         self.wait(4)
         for process in self.processes.values():
             if process.poll() is None:
