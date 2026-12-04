@@ -501,6 +501,40 @@ class BmpAndJpegTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "transparent"):
                     from_png(png(picture(8, 8, 3)), stream.getvalue())
 
+    def test_a_webp_reads_and_is_written_losslessly_with_or_without_alpha(self):
+        for alpha in (True, False):
+            with self.subTest(alpha=alpha):
+                original = picture(8, 8, 1, alpha=alpha)
+                edited = picture(8, 8, 2, alpha=alpha)
+                stream = BytesIO()
+                mode = "RGBA" if alpha else "RGB"
+                Image.fromarray(original if alpha else original[:, :, :3]).save(
+                    stream, format="WEBP", lossless=True, exact=True
+                )
+                raw = stream.getvalue()
+                with Image.open(BytesIO(to_png(raw))) as converted:
+                    self.assertEqual((converted.format, converted.mode), ("PNG", mode))
+                np.testing.assert_array_equal(pixels_of(raw), original)
+                written = from_png(png(edited), raw)
+                with Image.open(BytesIO(written)) as image:
+                    self.assertEqual(image.format, "WEBP")
+                np.testing.assert_array_equal(pixels_of(written), edited)
+                self.assertEqual(from_png(png(edited), written), written)
+
+    def test_an_animated_webp_is_rejected(self):
+        frame1 = Image.fromarray(picture(6, 6, 1))
+        frame2 = Image.fromarray(picture(6, 6, 2))
+        stream = BytesIO()
+        frame1.save(
+            stream,
+            format="WEBP",
+            save_all=True,
+            append_images=[frame2],
+            duration=100,
+        )
+        with self.assertRaisesRegex(ValueError, "Animated WebPs"):
+            to_png(stream.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

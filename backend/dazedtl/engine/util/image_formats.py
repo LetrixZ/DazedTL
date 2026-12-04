@@ -24,7 +24,7 @@ _MAX_PIXELS = 178_956_970  # Pillow's decompression-bomb limit
 
 
 # Raised when this module turns a game image into other PNG bytes.
-_DECODER_VERSION = 1
+_DECODER_VERSION = 2
 
 
 def decoder() -> str:
@@ -56,6 +56,8 @@ def image_format(raw: bytes) -> str:
         return "bmp"
     if raw.startswith(b"\xff\xd8\xff"):
         return "jpeg"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "webp"
     if raw.startswith((_TLG_SDS, _TLG5, _TLG6)):
         return "tlg"
     return "unknown"
@@ -73,6 +75,17 @@ def to_png(raw: bytes) -> bytes:
         image = _tlg_image(raw)
     elif kind == "bmp":
         image = _bmp_image(raw)
+    elif kind == "webp":
+        with Image.open(BytesIO(raw)) as opened:
+            if getattr(opened, "n_frames", 1) != 1:
+                raise ValueError(
+                    "Animated WebPs require a separate workflow and cannot be patched here."
+                )
+            image = opened.convert(
+                "RGBA"
+                if "A" in opened.getbands() or "transparency" in opened.info
+                else "RGB"
+            )
     else:
         with Image.open(BytesIO(raw)) as opened:
             image = opened.convert("RGB")
@@ -95,6 +108,10 @@ def from_png(png: bytes, original: bytes) -> bytes:
         return _tlg_file(image, original)
     if kind == "bmp":
         return _bmp_file(image, original)
+    if kind == "webp":
+        stream = BytesIO()
+        image.save(stream, format="WEBP", lossless=True, exact=True)
+        return stream.getvalue()
     stream = BytesIO()
     _opaque(image, "JPEG").save(stream, format="JPEG", quality=95, subsampling=0)
     return stream.getvalue()

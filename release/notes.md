@@ -16,6 +16,7 @@
 - **Lines:** in Assistant-led and Manual too, click a translation to edit it; later runs keep your edit and never send its line again.
 - **Runs:** a run's status and buttons show beside the page title and on Lines; Checkpoints lists paid runs; Save diagnostics writes a bug-report file.
 - **Window title:** a game with Forge installed adds its cheats key after your translator name, such as `| Cheats: F10`.
+- **Images:** a picture the game holds as WebP is read and written as the game has it, instead of failing as a broken PNG.
 
 ### Changed
 

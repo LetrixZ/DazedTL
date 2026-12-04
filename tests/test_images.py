@@ -1996,3 +1996,21 @@ class DecodedImagePatchTests(unittest.TestCase):
         # Before the checkpoint keeping it, it was the decoded original too.
         go_back(self.game, setup)
         self.assertEqual(reads(), (original, 0, 1, 0))
+
+    def test_a_png_holding_webp_bytes_scans_and_applies_without_png_error(self):
+        picture = "decoded/Picture/webp_button.png"
+        stream = BytesIO()
+        Image.new("RGBA", (8, 8), (12, 34, 56, 200)).save(
+            stream, format="WEBP", lossless=True, exact=True
+        )
+        write_bytes(self.game / picture, stream.getvalue())
+        self.scan()
+        row = self.service._index(self.identity).get(picture)
+        self.assertEqual(row["sourceIssue"], "")
+        self.assertEqual((row["width"], row["height"]), (8, 8))
+        self.assertTrue(row["transparency"])
+        self.reviewed_candidate(picture)
+        self.service.assistant(self.identity, "apply")
+        applied_bytes = (self.game / picture).read_bytes()
+        with Image.open(BytesIO(applied_bytes)) as image:
+            self.assertEqual((image.format, image.size), ("WEBP", (8, 8)))
