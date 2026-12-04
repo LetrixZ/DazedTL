@@ -211,6 +211,13 @@ def _content_failures(request, translations, codes):
     return failures
 
 
+# What _checked's messages hold, for `finding` to read them back.
+_NOTE = " holds a refusal note instead of its translation. "
+_SAME = "every line is its source text"
+_UNUSABLE = " is no usable translation: "
+_ELSE = "decline the request so another model can finish it."
+
+
 def _bound_lines(request, translations):
     """A reply's translations with each line that changed a protected token
     or mask, broke a layout bound or came back empty (requests
@@ -281,10 +288,7 @@ def _checked(request, translations, keep, codes):
         output, bound = _bound_lines(request, translations)
     identity = _refusal(request, output)
     if identity is not None:
-        raise ValueError(
-            f"{identity} holds a refusal note instead of its translation. "
-            "Translate it, or decline the request so another model can finish it."
-        )
+        raise ValueError(f"{identity}{_NOTE}Translate it, or {_ELSE}")
     failures = {**bound, **_content_failures(request, output, codes)}
     for key, reason in _alignment_failures(request, output).items():
         failures.setdefault(key, reason)
@@ -292,8 +296,8 @@ def _checked(request, translations, keep, codes):
     if not failures:
         if translates_nothing(request, {"translations": output}):
             raise ValueError(
-                f"{next(iter(sources))} is no translation: every line is its source text. "
-                "Translate it, or decline the request so another model can finish it."
+                f"{next(iter(sources))} is no translation: {_SAME}. "
+                f"Translate it, or {_ELSE}"
             )
         return output, {}
     if keep and any(
@@ -304,10 +308,22 @@ def _checked(request, translations, keep, codes):
             failures
         )
     identity, reason = next(iter(failures.items()))
-    raise ValueError(
-        f"{identity} is no usable translation: {reason}. "
-        "Translate it again, or decline the request so another model can finish it."
-    )
+    raise ValueError(f"{identity}{_UNUSABLE}{reason}. Translate it again, or {_ELSE}")
+
+
+def finding(message):
+    """What a result _checked refused was refused for, from its *message*,
+    as (whether it held a refusal note, the finding): without the unit the
+    message names and its advice to the assistant, for a reader who has the
+    line before them."""
+    if _NOTE in message:
+        return True, ""
+    if f": {_SAME}. " in message:
+        return False, _SAME
+    _unit, found, rest = message.partition(_UNUSABLE)
+    if found:
+        return False, rest.removesuffix(f". Translate it again, or {_ELSE}")
+    return False, message
 
 
 def line_problems(request, translations, *, codes):

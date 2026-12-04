@@ -54,6 +54,7 @@ from . import (
     screen_proof,
     skill_users,
     tool_feedback,
+    unit_edits,
     unit_results,
     units_qa,
 )
@@ -78,6 +79,7 @@ from .helper_command import (
 )
 from .jobs import (
     IN_FLIGHT,
+    REVIEWED,
     Jobs,
     declined_message,
     finished_message,
@@ -1941,6 +1943,9 @@ class Translation:
             found = self.translation_facts(project_id, project)
             if found["state"] == "stale":
                 inputs = replace(inputs, stale=found)
+        if phase == "injection":
+            edits = unit_edits.briefed(self.workspace, project_id, project.root)
+            inputs = replace(inputs, edits=edits)
         text = len_steps.brief(inputs, phase, worker=worker, alone=alone, answer=answer)
         command = helper_command(self.workspace, project_id)
         if worker is not None:
@@ -2044,7 +2049,7 @@ class Translation:
             or not isinstance(request_sha256, str | None)
         ):
             raise ValueError("Choose a request in this run.")
-        kept = None
+        request = kept = None
         if request_sha256 is not None:
             index = next(
                 (
@@ -2061,46 +2066,7 @@ class Translation:
                 request, kept = found
         elif type(index) is not int or not 0 <= index < len(plan["requests"]):
             raise ValueError("Choose a request in this run.")
-        if kept is None:
-            request = plan["requests"][index]
-        delivered = kept is None and job.get("delivered", {}).get(request["id"])
-        if delivered:
-            # A request was sent with the translation delivered for the
-            # earlier lines it quotes (runner.Runner.delivered).
-            request = {
-                **request,
-                "params": delivered_params(
-                    request["params"], delivered, request["context"]
-                ),
-            }
-        result = Results(plan["source"]).get(request)
-        return {
-            "run_id": run_id,
-            **({"index": index} if kept is None else {"kept": kept}),
-            "total": len(plan["requests"]),
-            # An OpenAI Batch run also keeps each request's input tokens for
-            # the provider's queue limit; a reader needs what was sent.
-            "request": {
-                key: request[key]
-                for key in (
-                    "id",
-                    "sources",
-                    "fingerprint",
-                    "constraints",
-                    "context",
-                    "params",
-                )
-                if key in request
-            },
-            # The saved record also holds its hashes and provenance; a reader
-            # needs the translations and the hash a correction replaces.
-            "result": result
-            and {
-                key: result[key]
-                for key in ("translations", "result_sha256", "reviewed")
-                if key in result
-            },
-        }
+        return request_view(job, plan, index, Results(plan["source"]), request, kept)
 
     def requests(self, project_id, run_id):
         """Each request's ID and state in plan order, read from the run's
@@ -2186,6 +2152,9 @@ class Translation:
             if job["status"] == "complete":
                 job.update(status="ready", message="Ready")
             self.jobs.store.save(job)
+        # A line the user edited by hand gives their text, whatever its
+        # request answered.
+        unit_edits.overlay(plan, translations, missing)
         relative = WORK + "/work/results/" + run_id + ".json"
         write_json(
             project_path(plan["source"], relative, exists=False),
@@ -2269,6 +2238,10 @@ class Translation:
                 job, plan = self.reprice(
                     job, plan, reading.settings, reading.route, reading.figure
                 )
+            # A line edited by hand since the estimate would be paid for in
+            # vain. Only approval asks: a run approved before the edit goes
+            # on, and its answer for the line loses to the edit.
+            unit_edits.refuse_estimate(plan)
             # The run's worker compiles the requests again and compares them
             # before it sends anything. Doing it here as well held every other
             # request to the app for as long: 32 s on a user's big plan.
@@ -2482,7 +2455,6 @@ class Translation:
             compiled=False,
             step=self._correction_step(project_id, job["id"]),
         )
-        self.jobs.store.overlapping(project_id, {fingerprint}, exclude=job["id"])
         found = self.reused_request(project_id, plan, fingerprint)
         if found is None:
             raise ValueError("Unknown request ID.")
@@ -2543,9 +2515,18 @@ class Translation:
             for row in exported_translations(project.root)
             if not row.get("converted")
         }
+        # A line the user edited by hand keeps their text: its correction is
+        # left out, with why, and the others apply.
+        left_out: dict[str, str] = unit_edits.left_out(
+            project.root,
+            corrections,
+            {identity: row["source"] for identity, row in rows.items()},
+        )
         grouped: dict[str, dict[str, tuple[str, str]]] = {}
         labels: dict[str, list[str]] = {}
         for label, lines in corrections.items():
+            if label in left_out:
+                continue
             for identity, change in lines.items():
                 row = rows.get(identity)
                 if row is None or "request_sha256" not in row:
@@ -2562,7 +2543,6 @@ class Translation:
         typography = run_typography(plan)
         units = None
         read = []
-        left_out: dict[str, str] = {}
         for fingerprint, lines in grouped.items():
             if fingerprint in own:
                 index = own[fingerprint]
@@ -3225,7 +3205,7 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
             raise ValueError("Choose the exact unresolved Live request.")
         job["states"][batch_id] = {
             "state": "failed",
-            "message": "Uncertain outcome reviewed. A new remaining-work quote is required before another attempt.",
+            "message": REVIEWED,
         }
         # The quote that message asks for takes the rest too (owed).
         withdraw(job, "Not sent: a new remaining-work quote sends it.")
@@ -3306,3 +3286,48 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
                 )
             return handlers[action](project_id, token, approved)
         return handlers[action](project_id)
+
+
+def request_view(job, plan, index, results, request=None, kept=None):
+    """The run's request at *index* as it was sent, with its saved result;
+    or *request*, an earlier request whose lines organize *kept* for it."""
+    if request is None:
+        request = plan["requests"][index]
+    delivered = kept is None and job.get("delivered", {}).get(request["id"])
+    if delivered:
+        # A request was sent with the translation delivered for the
+        # earlier lines it quotes (runner.Runner.delivered).
+        request = {
+            **request,
+            "params": delivered_params(
+                request["params"], delivered, request["context"]
+            ),
+        }
+    result = results.get(request)
+    return {
+        "run_id": job["id"],
+        **({"index": index} if kept is None else {"kept": kept}),
+        "total": len(plan["requests"]),
+        # An OpenAI Batch run also keeps each request's input tokens for
+        # the provider's queue limit; a reader needs what was sent.
+        "request": {
+            key: request[key]
+            for key in (
+                "id",
+                "sources",
+                "fingerprint",
+                "constraints",
+                "context",
+                "params",
+            )
+            if key in request
+        },
+        # The saved record also holds its hashes and provenance; a reader
+        # needs the translations and the hash a correction replaces.
+        "result": result
+        and {
+            key: result[key]
+            for key in ("translations", "result_sha256", "reviewed")
+            if key in result
+        },
+    }

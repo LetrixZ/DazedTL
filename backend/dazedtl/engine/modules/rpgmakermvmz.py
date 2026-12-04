@@ -5,7 +5,7 @@ import os
 import re
 import util.dazedwrap as dazedwrap
 from util.languages import ENGLISH, english, source_pattern
-from util import original_values, rpgmaker_blocks, rpgmaker_rewrap, rpgmaker_scope
+from util import line_places, original_values, rpgmaker_blocks, rpgmaker_rewrap, rpgmaker_scope
 from util import rpgmaker_script_strings as script_strings
 import threading
 import time
@@ -49,6 +49,7 @@ from util.speakers import (
     COLOURED_NAME_RE,
     SPEAKER_BRACKET_INNER,
     display_name as _speaker_display_name,
+    inferred_name,
     message_speakers,
     plausible_speaker as _is_plausible_speaker,
     speaker_translated,
@@ -446,6 +447,43 @@ def _escape_quoted_script_text(text: str, quote: str) -> str:
     return "".join(escaped)
 
 
+def _script_string_quote(line: str, end: int) -> str:
+    """The quote of the JavaScript string open at *end* of a script line, or
+    '' outside one."""
+    quote = ""
+    escaped = False
+    for char in line[:end]:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == quote:
+            quote = ""
+        elif not quote and char in "'\"`":
+            quote = char
+    return quote
+
+
+# CBR_eroStatus splits each CBR_eroSta_change string on _ and =, reading @_,
+# @= and @@ as the characters themselves; `_subject=` captures one row's text.
+def _cbr_subject_read(text: str) -> str:
+    """A CBR_eroStatus subject as the player reads it."""
+    return re.sub(r"@([@_=])", r"\1", text)
+
+
+def _cbr_subject_write(text: str, line: str, match) -> str:
+    """Translated *text* for the subject *match* found in script *line*: the
+    plugin reads it back as written, the script's string stays valid, and it
+    fills its one row."""
+    text = re.sub(r"[@_=]", r"@\g<0>", " ".join(text.splitlines()))
+    start, end = match.span(match.lastindex)
+    quote = _script_string_quote(line, start)
+    # A string escaped inside another one, such as eval's, closes on \".
+    if not quote or line[end : end + 1] == "\\":
+        return text.replace('"', "'")
+    return _escape_quoted_script_text(text, quote)
+
+
 def _decode_game_message_show_text(text: str) -> str:
     """Expose JavaScript newline escapes to the translator as real line breaks."""
     return text.replace(r"\n", "\n")
@@ -585,7 +623,7 @@ def openFiles(filename):
     file_kind = mvmz_file_kind(filename)
     with open("files/" + filename, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
-    with _MIRRORS.opened(_mirror(filename, data)):
+    with _MIRRORS.opened(_mirror(filename, data)), _PLACES.opened(data):
 
         # Map Files
         if file_kind == "Map":
@@ -999,6 +1037,16 @@ def _mirror(filename, data):
     """*data*, the data file *filename*, paired with its original from
     level 4, or None."""
     return _originals().mirror(filename, data) if SOURCE_TEXT >= 4 else None
+
+
+# The open data files' places, for the run's records (util/line_places).
+_PLACES = line_places.Open()
+
+
+def _place(node, *path) -> str | None:
+    """The place of the line a module sends from the value at *path* below
+    *node*, a list or dict of an open data file, or None."""
+    return _PLACES.of(node, *path)
 
 
 def _original_of(node):
@@ -1479,7 +1527,7 @@ def _apply_choice_original(cmd, index: int, raw_source: str) -> None:
 def _choice_job(cmd):
     """A code 102 command's choices that need translation, with their
     positions, plugin condition clauses and sources for writing them back."""
-    job = {"choices": [], "indexes": [], "conditions": [], "sources": []}
+    job = {"choices": [], "indexes": [], "conditions": [], "sources": [], "command": cmd}
     for choice in range(len(cmd["parameters"][0])):
         rawSource = _choice_text(cmd, choice)
         currentChoice = _choice_current(cmd, choice)
@@ -1506,6 +1554,7 @@ def _choice_job(cmd):
 
 def _translate_choices(job, history):
     """A choice menu's own request, with the page's earlier lines as context."""
+    places = _choice_places(job)
     if len(history) > 0:
         return translateAI(
             job["choices"],
@@ -1514,8 +1563,9 @@ def _translate_choices(job, history):
                 "source_items": history,
             },
             True,
+            line_places=places,
         )
-    return translateAI(job["choices"], ctx("events.choice"))
+    return translateAI(job["choices"], ctx("events.choice"), line_places=places)
 
 
 def _next_reply(replies):
@@ -2146,6 +2196,8 @@ def prepareBatchMapNames() -> list[int]:
                 ctx("names.location"),
                 True,
                 line_files=[source_files[source] for source in unique_sources],
+                # Each map keeps its name at the same place.
+                line_places=["/displayName"] * len(unique_sources),
             )
         finally:
             PBAR = previous_pbar
@@ -2308,6 +2360,7 @@ def parseMap(data, filename):
                     map_name_payload,
                     ctx("names.location"),
                     bool(isinstance(map_name_payload, list)),
+                    line_places=[_place(data, "displayName")],
                 )
                 totalTokens[0] += response[1][0]
                 totalTokens[1] += response[1][1]
@@ -2429,8 +2482,9 @@ def _normalize_sg_desc(text: str) -> str:
     return "\n\n".join(normalized_blocks)
 
 
-def _translate_string(text, history):
-    """Translates one string on its own, like a label or a plugin argument.
+def _translate_string(text, history, place=None):
+    """Translates one string on its own, like a label or a plugin argument,
+    read from *place* (_place).
 
     Batch phases send it as a one-item list, as map names do, so collection
     queues it with the file text for the Batch cost review instead of making
@@ -2439,12 +2493,12 @@ def _translate_string(text, history):
     if (os.getenv("BATCH_PHASE") or "").strip().lower() in {
         "collect", "estimate", "consume"
     }:
-        response = translateAI([text], history)
+        response = translateAI([text], history, line_places=[place])
         translated = response[0]
         if isinstance(translated, list):
             translated = translated[0] if translated else text
         return [translated, response[1]]
-    return translateAI(text, history)
+    return translateAI(text, history, line_places=[place])
 
 
 # For notes that can't have spaces.
@@ -2457,7 +2511,9 @@ def translateNoteOmitSpace(event, match):
         jaString = re.sub(r"\n", " ", oldJAString)
 
         # Translate
-        response = _translate_string(jaString, ctx("names.location_short"))
+        response = _translate_string(
+            jaString, ctx("names.location_short"), _place(event, "note")
+        )
         # Defend against unexpected response shapes
         try:
             translatedText = response[0]
@@ -2511,6 +2567,7 @@ def translateLBNames(events):
             names_to_translate,
             ctx("names.generic"),
             True,
+            line_places=[_place(events[idx], "name") for idx, _name, _source in lb_events],
         )
         translated_names = response[0] if isinstance(response[0], list) else [response[0]]
         rejected = len(MISMATCH) > mismatched
@@ -3045,8 +3102,9 @@ def _request_size() -> int:
         return max(1, int(TRANSLATION_CONFIG.batchSize))
 
 
-def _translate_skill_messages(texts: list[str], skills: list[int]):
-    """Translate battle messages, telling the model who uses each line's skill.
+def _translate_skill_messages(texts: list[str], skills: list[int], places: list):
+    """Translate battle messages, telling the model who uses each line's skill;
+    *places* names each line's place (_place).
 
     Notes name lines by their request position, so each request holds at most
     one request's lines, and lines the translator would leave out of a request
@@ -3098,6 +3156,7 @@ def _translate_skill_messages(texts: list[str], skills: list[int]):
             history,
             False,
             glossary_names=tuple(dict.fromkeys(names)),
+            line_places=[places[index] for index in request],
         )
         for index, value in zip(request, response[0]):
             translated[index] = value
@@ -3223,7 +3282,11 @@ def searchNames(data, pbar, context, filename, saved=None):
     # --- Batch translate all notes ---
     translatedNotesBatch = []
     if notesBatch:
-        response = translateAI(notesBatch, ctx("database.note"))
+        response = translateAI(
+            notesBatch,
+            ctx("database.note"),
+            line_places=[_place(data[idx], "note") for idx, *_rest in notesBatchMap],
+        )
         translatedNotesBatch = response[0]
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -3269,16 +3332,22 @@ def searchNames(data, pbar, context, filename, saved=None):
         
         # Batch translate all messages
         if messages_batch:
+            message_places = [
+                _place(data[entry_idx], msg_field)
+                for entry_idx, msg_field, *_rest in messages_map
+            ]
             if BATTLE_MESSAGE_USERS:
                 translated_messages, tokens = _translate_skill_messages(
                     messages_batch,
                     [data[entry_idx].get("id") for entry_idx, *_rest in messages_map],
+                    message_places,
                 )
             else:
                 response = translateAI(
                     messages_batch,
                     "reply with only the gender neutral " + LANGUAGE + " translation of the action log. For messages starting with Taro, always start the sentence with Taro. For example, translate 'Taroを倒した！' as 'Taro was defeated!'",
                     False,
+                    line_places=message_places,
                 )
                 translated_messages, tokens = response[0], response[1]
             totalTokens[0] += tokens[0]
@@ -3384,7 +3453,11 @@ def searchNames(data, pbar, context, filename, saved=None):
                 # Name
                 translatedNameBatch = []
                 if nameList:
-                    response = translateAI(nameList, newContext)
+                    response = translateAI(
+                        nameList,
+                        newContext,
+                        line_places=[_place(data[idx], "name") for idx in nameIndexList],
+                    )
                     translatedNameBatch = response[0]
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -3396,7 +3469,13 @@ def searchNames(data, pbar, context, filename, saved=None):
                 # Nickname
                 translatedNicknameBatch = []
                 if nicknameList:
-                    response = translateAI(nicknameList, newContext)
+                    response = translateAI(
+                        nicknameList,
+                        newContext,
+                        line_places=[
+                            _place(data[idx], "nickname") for idx in nicknameIndexList
+                        ],
+                    )
                     translatedNicknameBatch = response[0]
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -3408,7 +3487,13 @@ def searchNames(data, pbar, context, filename, saved=None):
                 # Profile
                 translatedProfileBatch = []
                 if profileList:
-                    response = translateAI(profileList, "")
+                    response = translateAI(
+                        profileList,
+                        "",
+                        line_places=[
+                            _place(data[idx], "profile") for idx in profileIndexList
+                        ],
+                    )
                     translatedProfileBatch = response[0]
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -3466,7 +3551,11 @@ def searchNames(data, pbar, context, filename, saved=None):
                 # Name
                 translatedNameBatch = []
                 if nameList:
-                    response = translateAI(nameList, newContext)
+                    response = translateAI(
+                        nameList,
+                        newContext,
+                        line_places=[_place(data[idx], "name") for idx in nameIndexList],
+                    )
                     translatedNameBatch = response[0]
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -3482,6 +3571,10 @@ def searchNames(data, pbar, context, filename, saved=None):
                         descriptionList,
                         ctx("events.generic_text"),
                         True,
+                        line_places=[
+                            _place(data[idx], "description")
+                            for idx in descriptionIndexList
+                        ],
                     )
                     translatedDescriptionBatch = response[0]
                     totalTokens[0] += response[1][0]
@@ -3533,7 +3626,11 @@ def searchNames(data, pbar, context, filename, saved=None):
                 batchTokens = [0, 0]
                 translatedNameBatch = []
                 if nameList:
-                    response = translateAI(nameList, newContext)
+                    response = translateAI(
+                        nameList,
+                        newContext,
+                        line_places=[_place(data[idx], "name") for idx in nameIndexList],
+                    )
                     translatedNameBatch = response[0]
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -3603,6 +3700,13 @@ SPEAKER_CONTEXT = False
 # per run: older runs keep their request identities.
 SAME_LINE_SPEAKERS = False
 
+# The speaker scan (`getSpeaker` in SPEAKER_PARSE_MODE) collects a name the
+# game marks, such as 【スライム？】 or a name box reading ボブ！, whenever it
+# holds source text, and checks only a name a row's shape suggests
+# (util/speakers MessageSpeakers.guessed). Frozen per run: older runs check
+# every name, as their speaker step did when approved.
+MARKED_NAMES = False
+
 # A Name\m[N]\z[N] line is a nameplate only when a name comes before the
 # codes, so a message opening with them sends its first line. Frozen per run:
 # older runs keep reading that line as a nameplate and never send it.
@@ -3627,7 +3731,13 @@ CODE_NAMEPLATES = False
 # `sent_texts`), by its own speaker reading (`_reading`), and before writing
 # one keeps each text a writer laid one source over its own
 # (`_keep_block_sources`); below it the run reads them as each level above
-# says, its bugs included.
+# says, its bugs included. From level 7 a row only its shape marks as a
+# speaker, a short row before speech with First-line names on, a row between
+# colour codes or one ending in ：, is read as one only when the speaker step
+# can resolve it (`_reading`), so narration before a quote, a question before
+# its note, a coloured notice or a name such as スライム？ is sent as text,
+# where a run before it sent such a row to the speaker step, which never
+# collects it, and a Batch kept it in Japanese.
 # Frozen per run (settings/preferences LEFT_ROWS_LEVELS): older runs send
 # that first row's source alone and write its translation over those rows
 # too, and record none.
@@ -3704,19 +3814,19 @@ def _records() -> bool:
 
 
 def _written():
-    """From LEFT_ROWS level 4, the reading by which the run reads the texts
-    of a translation as the export lists them, joining each over every row
-    it was written over (util/rpgmaker_blocks `text_end`): the run's speaker
-    and skip settings, as a Guided project's export reads them
-    (`Reading.of`); None before."""
+    """At LEFT_ROWS levels 4 and 5, the reading by which the run reads the
+    texts of a translation as the export then listed them, joining each over
+    every row it was written over (util/rpgmaker_blocks `text_end`): the
+    run's speaker and skip settings, every short row before speech, coloured
+    row and row ending in ： a speaker; None before."""
     if LEFT_ROWS < 4:
         return None
-    return rpgmaker_blocks.Reading.of(
-        {
-            "FIRSTLINESPEAKERS": FIRSTLINESPEAKERS is True,
-            "INLINE401SPEAKERS": INLINE401SPEAKERS,
-            "IGNORETLTEXT": IGNORETLTEXT,
-        }
+    return rpgmaker_blocks.Reading(
+        first_line=FIRSTLINESPEAKERS is True,
+        inline=bool(INLINE401SPEAKERS),
+        skip_translated=bool(IGNORETLTEXT),
+        named=None,
+        marked=None,
     )
 
 
@@ -3747,13 +3857,19 @@ def _reading():
     """The reading by which a run from LEFT_ROWS level 6 reads a message's
     and scrolling text's texts (util/rpgmaker_blocks `Reading`): its speaker
     and skip settings with the nameplate reading of its frozen policy, as
-    `_message_speakers` reads a row."""
+    `_message_speakers` reads a row; from level 7 a short row before speech,
+    a coloured row and a row ending in ： name a speaker only when the
+    speaker step can resolve them (util/speakers `inferred_name`), as the
+    export reads them."""
+    reads_as_name = inferred_name if LEFT_ROWS >= 7 else None
     return rpgmaker_blocks.Reading(
         first_line=FIRSTLINESPEAKERS is True,
         inline=bool(INLINE401SPEAKERS),
         skip_translated=bool(IGNORETLTEXT),
+        named=reads_as_name,
         code_nameplates=bool(CODE_NAMEPLATES),
         standalone=_standalone_speaker if SPEAKER_CONTEXT else None,
+        marked=reads_as_name,
     )
 
 
@@ -3962,6 +4078,26 @@ PAGE_MENUS = "These lines are one event page in play order. " + SAME_FORMAT + " 
 _PAGE_PACKING = threading.local()
 
 
+class _Lines(list):
+    """A page's lines of one kind waiting for their request, each with its
+    place (_place) in `places`."""
+
+    def __init__(self):
+        super().__init__()
+        self.places = []
+
+    def append(self, text, place=None):  # type: ignore[override]
+        super().append(text)
+        self.places.append(place)
+
+
+def _choice_places(job):
+    """The places of a menu's choices that _choice_job lists."""
+    return [
+        _place(job["command"], "parameters", 0, choice) for choice in job["indexes"]
+    ]
+
+
 def _line_span(first, last):
     return f"line {first}" if first == last else f"lines {first}-{last}"
 
@@ -3977,6 +4113,20 @@ def _page_lines(list401, choices):
         lines += job["choices"]
     lines += list401[taken:]
     return lines, menus
+
+
+def _page_places(list401, choices):
+    """The places of a page's lines in _page_lines order; None for lines
+    pass 1 did not gather."""
+    held = getattr(list401, "places", None)
+    if held is None:
+        return None
+    places, taken = [], 0
+    for _cmd, job, _history, position in choices:
+        places += held[taken:position]
+        taken = position
+        places += _choice_places(job)
+    return places + held[taken:]
 
 
 def _menus_written(translated, list401, choices):
@@ -4032,11 +4182,12 @@ class _PagePacker:
         jobs, self.jobs = self.jobs, []
         if not jobs:
             return [0, 0]
-        lines, notes, pages = [], [], []
+        lines, places, notes, pages = [], [], [], []
         for job in jobs:
             page, menus = _page_lines(job["list401"], job["choices"])
             first = len(lines) + 1
             lines += page
+            places += _page_places(job["list401"], job["choices"])
             pages.append(page)
             notes.append(
                 f"- {job['label']}: {_line_span(first, len(lines))}"
@@ -4048,6 +4199,7 @@ class _PagePacker:
         response = translateAI(
             lines,
             {"instructions": [PACKED_PAGES + "\n" + "\n".join(notes)], "source_items": []},
+            line_places=places,
         )
         tokens = [response[1][0], response[1][1]]
         reply = reply_to_write(
@@ -4112,16 +4264,16 @@ def _searchCodes(page, pbar, jobList, filename):
         list657 = jobList[9]
         setData = False
     else:
-        list401 = []
-        list122 = []
-        list355655 = []
-        list108 = []
-        list356 = []
-        list357 = []
-        list324 = []
-        list408 = []
-        list325 = []
-        list657 = []
+        list401 = _Lines()
+        list122 = _Lines()
+        list355655 = _Lines()
+        list108 = _Lines()
+        list356 = _Lines()
+        list357 = _Lines()
+        list324 = _Lines()
+        list408 = _Lines()
+        list325 = _Lines()
+        list657 = _Lines()
         setData = True
     # Under PAGE_PACKING the file loop's packer may take this page's dialogue
     # and choice menus at the end of pass 1, when the page is small.
@@ -4357,9 +4509,10 @@ def _searchCodes(page, pbar, jobList, filename):
                     speakerList = resolved_speakers
                     # Check if speaker+dialogue are on same line
                     sameLineMatch = speakerMatch.same_line
+                    guessed = speakerMatch.guessed
                     if inlineSpeakerMatch and len(speakerList) == 1:
                         # Strip speaker prefix, keep everything after as dialogue
-                        response = getSpeaker(speakerList[0])
+                        response = getSpeaker(speakerList[0], guessed=guessed)
                         speaker = response[0]
                         totalTokens[0] += response[1][0]
                         totalTokens[1] += response[1][1]
@@ -4369,7 +4522,7 @@ def _searchCodes(page, pbar, jobList, filename):
                             nametag = f"[{speaker}]\n" + nametag
                     elif sameLineMatch and len(speakerList) == 1:
                         # Translate speaker
-                        response = getSpeaker(speakerList[0])
+                        response = getSpeaker(speakerList[0], guessed=guessed)
                         speaker = response[0]
                         totalTokens[0] += response[1][0]
                         totalTokens[1] += response[1][1]
@@ -4384,7 +4537,7 @@ def _searchCodes(page, pbar, jobList, filename):
                         # Original behavior: speaker on its own line, dialogue on next line
                         # Single
                         if len(speakerList) == 1:
-                            response = getSpeaker(speakerList[0])
+                            response = getSpeaker(speakerList[0], guessed=guessed)
                             speaker = response[0]
                             totalTokens[0] += response[1][0]
                             totalTokens[1] += response[1][1]
@@ -4393,7 +4546,7 @@ def _searchCodes(page, pbar, jobList, filename):
                         elif len(speakerList) > 1:
                             jaStringUpdated = jaString
                             for idx, sp in enumerate(speakerList):
-                                response = getSpeaker(sp)
+                                response = getSpeaker(sp, guessed=guessed)
                                 tled = response[0]
                                 totalTokens[0] += response[1][0]
                                 totalTokens[1] += response[1][1]
@@ -4583,7 +4736,10 @@ def _searchCodes(page, pbar, jobList, filename):
                         syncIndex = i + 1
 
                         if historyEntry is not None:
-                            list401.append(historyEntry)
+                            list401.append(
+                                historyEntry,
+                                _place(codeList[sentText.rows[0]], "parameters", 0),
+                            )
                             # Keep textHistory list at length maxHistory
                             textHistory.append(
                                 '"' + (historyLine or historyEntry) + '"'
@@ -4779,7 +4935,7 @@ def _searchCodes(page, pbar, jobList, filename):
                     # Pass 1
                     if setData:
                         if finalJAString != "":
-                            list122.append(finalJAString)
+                            list122.append(finalJAString, _place(codeList[i]))
 
                     # Pass 2
                     else:
@@ -4835,7 +4991,7 @@ def _searchCodes(page, pbar, jobList, filename):
 
                         # Pass 1
                         if setData:
-                            list357.append(jaString)
+                            list357.append(jaString, _place(codeList[i]))
 
                         # Pass 2
                         else:
@@ -4920,7 +5076,7 @@ def _searchCodes(page, pbar, jobList, filename):
                             p2, _command_source(codeList[i], 2)
                         )):
                             if setData:
-                                list357.append(p2)
+                                list357.append(p2, _place(codeList[i]))
                             else:
                                 if (translatedText := _next_reply(list357)) is not None:
                                     translatedText = translatedText.replace('"', "")
@@ -4969,7 +5125,7 @@ def _searchCodes(page, pbar, jobList, filename):
                                     if FIXTEXTWRAP:
                                         jaString = jaString.replace("\n", " ")
                                     # Include speaker context like 401 does
-                                    list357.append(to_prefixed(speaker, jaString))
+                                    list357.append(to_prefixed(speaker, jaString), _place(codeList[i]))
                                 # Pass 2 (apply translation)
                                 else:
                                     if (translatedText := _next_reply(list357)) is not None:
@@ -5013,7 +5169,7 @@ def _searchCodes(page, pbar, jobList, filename):
                             if not skip and jaString.strip():
                                 # Pass 1
                                 if setData:
-                                    list357.append(jaString)
+                                    list357.append(jaString, _place(codeList[i]))
                                 # Pass 2
                                 else:
                                     if (translatedText := _next_reply(list357)) is not None:
@@ -5034,7 +5190,7 @@ def _searchCodes(page, pbar, jobList, filename):
                     # Remove any textwrap & TL
                     jaString = re.sub(r"\n", " ", jaString)
                     sourceQuestion = jaString
-                    response = _translate_string(jaString, "")
+                    response = _translate_string(jaString, "", _place(codeList[i]))
                     translatedText = response[0]
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -5062,6 +5218,7 @@ def _searchCodes(page, pbar, jobList, filename):
                                 "source_items": [sourceQuestion],
                             },
                             True,
+                            line_places=[_place(codeList[i])] * len(matchList),
                         )
                         totalTokens[0] += response[1][0]
                         totalTokens[1] += response[1][1]
@@ -5123,7 +5280,7 @@ def _searchCodes(page, pbar, jobList, filename):
 
                     # Pass 1 – collect value for batch translation
                     if setData:
-                        list657.append(kvValue)
+                        list657.append(kvValue, _place(codeList[i]))
 
                     # Pass 2 – apply translated value
                     else:
@@ -5308,7 +5465,7 @@ def _searchCodes(page, pbar, jobList, filename):
                 if custom:
                     entry, start, end = custom
                     if setData:
-                        list355655.append(jaString[start:end])
+                        list355655.append(jaString[start:end], _place(codeList[i]))
                     elif (translatedText := _next_reply(list355655)) is not None:
                         quote = custom_patterns.quote(jaString, start, end)
                         translatedText = (
@@ -5355,7 +5512,7 @@ def _searchCodes(page, pbar, jobList, filename):
                                     for text in textLines:
                                         if key == "$gameMessage.show(this,":
                                             text = _decode_game_message_show_text(text)
-                                        list355655.append(text)
+                                        list355655.append(text, _place(codeList[i]))
                                 else:
                                     # Apply each translated line back to its corresponding 655 code
                                     for lineIdx in textLineIndices:
@@ -5397,8 +5554,16 @@ def _searchCodes(page, pbar, jobList, filename):
                                     continue
 
                                 if setData:
-                                    list355655.append(cap)
+                                    list355655.append(
+                                        _cbr_subject_read(cap) if key == "_subject=" else cap,
+                                        _place(codeList[i]),
+                                    )
                                 elif (translatedText := _next_reply(list355655)) is not None:
+
+                                    if key == "_subject=":
+                                        translatedText = _cbr_subject_write(
+                                            translatedText, jaString, match
+                                        )
 
                                     if key == "$gameScreen.OriginalMessage":
                                         translatedText = _escape_quoted_script_text(
@@ -5465,7 +5630,7 @@ def _searchCodes(page, pbar, jobList, filename):
                             if setData:
                                 romashaCommentContext = True
                                 for s in translatable:
-                                    list355655.append(to_prefixed(speakerPrefix, s))
+                                    list355655.append(to_prefixed(speakerPrefix, s), _place(codeList[i]))
                             else:
                                 for s in translatable:
                                     if (translatedText := _next_reply(list355655)) is not None:
@@ -5507,7 +5672,7 @@ def _searchCodes(page, pbar, jobList, filename):
                     if translatable:
                         if setData:
                             for s in translatable:
-                                list355655.append(s)
+                                list355655.append(s, _place(codeList[i]))
                         else:
                             for s in translatable:
                                 if (translatedText := _next_reply(list355655)) is not None:
@@ -5640,7 +5805,7 @@ def _searchCodes(page, pbar, jobList, filename):
                     if textLines:
                         if setData:
                             for text in textLines:
-                                list355655.append(text)
+                                list355655.append(text, _place(codeList[i]))
                         else:
                             # Collect all translated lines and re-wrap them;
                             # a line left untranslated joins them as it is,
@@ -5733,7 +5898,7 @@ def _searchCodes(page, pbar, jobList, filename):
 
                         if setData:
                             if textStr:
-                                list355655.append(to_prefixed(speakerPrefix, textStr))
+                                list355655.append(to_prefixed(speakerPrefix, textStr), _place(codeList[i]))
                         else:
                             if textStr:
                                 if (translatedText := _next_reply(list355655)) is not None:
@@ -5785,7 +5950,9 @@ def _searchCodes(page, pbar, jobList, filename):
 
                 # Pass 1
                 if setData:
-                    list408.append(jaString)
+                    list408.append(
+                        jaString, _place(codeList[group408[0]], "parameters", 0)
+                    )
 
                 # Pass 2
                 elif (translatedText := _next_reply(list408)) is not None:
@@ -5810,7 +5977,7 @@ def _searchCodes(page, pbar, jobList, filename):
                 if custom:
                     entry, start, end = custom
                     if setData:
-                        list108.append(jaString[start:end])
+                        list108.append(jaString[start:end], _place(codeList[i]))
                     elif (translatedText := _next_reply(list108)) is not None:
                         translatedText = word_spacing.join_words(
                             translatedText.replace("\n", " "), entry["spacing"]
@@ -5831,7 +5998,7 @@ def _searchCodes(page, pbar, jobList, filename):
                 if match:
                     # Pass 1
                     if setData:
-                        list108.append(match.group(1))
+                        list108.append(match.group(1), _place(codeList[i]))
 
                         # # Grab Next
                         # j = i
@@ -5884,7 +6051,7 @@ def _searchCodes(page, pbar, jobList, filename):
                 if custom:
                     entry, start, end = custom
                     if setData:
-                        list356.append(jaString[start:end])
+                        list356.append(jaString[start:end], _place(codeList[i]))
                     elif (translatedText := _next_reply(list356)) is not None:
                         translatedText = word_spacing.join_words(
                             translatedText.replace("\n", " "), entry["spacing"]
@@ -5900,7 +6067,9 @@ def _searchCodes(page, pbar, jobList, filename):
                     matchList = re.findall(r"Tachie showName (.+)", jaString)
                     if len(matchList) > 0:
                         # Translate
-                        response = _translate_string(matchList[0], ctx("names.npc"))
+                        response = _translate_string(
+                            matchList[0], ctx("names.npc"), _place(codeList[i])
+                        )
                         translatedText = response[0]
                         totalTokens[0] += response[1][0]
                         totalTokens[1] += response[1][1]
@@ -5961,7 +6130,7 @@ def _searchCodes(page, pbar, jobList, filename):
                     # Pass 1
                     if setData:
                         text = text.replace("_", " ")                       
-                        list356.append(text)
+                        list356.append(text, _place(codeList[i]))
 
                     # Pass 2
                     else:
@@ -5996,7 +6165,9 @@ def _searchCodes(page, pbar, jobList, filename):
                     if len(matchList) > 0:
                         # Translate
                         text = matchList[0]
-                        response = _translate_string(text, ctx("events.generic"))
+                        response = _translate_string(
+                            text, ctx("events.generic"), _place(codeList[i])
+                        )
                         translatedText = response[0]
                         totalTokens[0] += response[1][0]
                         totalTokens[1] += response[1][1]
@@ -6019,7 +6190,7 @@ def _searchCodes(page, pbar, jobList, filename):
                         # Pass 1: collect into batch
                         if setData:
                             # store without underscores for cleaner translation later
-                            list356.append(text.replace("_", " "))
+                            list356.append(text.replace("_", " "), _place(codeList[i]))
 
                         # Pass 2: apply translations from list356
                         else:
@@ -6041,7 +6212,9 @@ def _searchCodes(page, pbar, jobList, filename):
                     if len(matchList) > 0:
                         # Translate
                         text = matchList[0]
-                        response = _translate_string(text, ctx("events.generic"))
+                        response = _translate_string(
+                            text, ctx("events.generic"), _place(codeList[i])
+                        )
                         translatedText = response[0]
                         totalTokens[0] += response[1][0]
                         totalTokens[1] += response[1][1]
@@ -6059,7 +6232,9 @@ def _searchCodes(page, pbar, jobList, filename):
                 galgeMessage = galgeSend and _galge_mv_sent(oldjaString, "setMessageText")
                 if galgeMessage:
                     sourceQuestion, (start, end) = galgeMessage
-                    response = _translate_string(sourceQuestion, "")
+                    response = _translate_string(
+                        sourceQuestion, "", _place(codeList[i])
+                    )
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
 
@@ -6095,6 +6270,7 @@ def _searchCodes(page, pbar, jobList, filename):
                             "source_items": [question],
                         },
                         True,
+                        line_places=[_place(codeList[i])] * len(choiceList),
                     )
                     totalTokens[0] += response[1][0]
                     totalTokens[1] += response[1][1]
@@ -6239,7 +6415,7 @@ def _searchCodes(page, pbar, jobList, filename):
 
                 # Pass 1: collect into batch
                 if setData:
-                    list325.append(collectString)
+                    list325.append(collectString, _place(codeList[i], "parameters", 1))
 
                 # Pass 2: apply translations from batch
                 else:
@@ -6277,7 +6453,7 @@ def _searchCodes(page, pbar, jobList, filename):
 
                 # Pass 1: collect
                 if setData:
-                    list324.append(collectString)
+                    list324.append(collectString, _place(codeList[i], "parameters", 1))
 
                 # Pass 2: apply translations from list324
                 else:
@@ -6334,7 +6510,9 @@ def _searchCodes(page, pbar, jobList, filename):
         # Pass 2 writes what reply_to_write keeps of each list's reply: none
         # of one of the wrong length, and a line left untranslated as None.
         def written(lines, context):
-            response = translateAI(lines, context)
+            response = translateAI(
+                lines, context, line_places=getattr(lines, "places", None)
+            )
             totalTokens[0] += response[1][0]
             totalTokens[1] += response[1][1]
             return reply_to_write(response[0], lines, MISMATCH, LOCK, filename) or []
@@ -6354,6 +6532,7 @@ def _searchCodes(page, pbar, jobList, filename):
                     ],
                     "source_items": [],
                 },
+                line_places=_page_places(list401, pageChoices),
             )
             totalTokens[0] += response[1][0]
             totalTokens[1] += response[1][1]
@@ -6531,6 +6710,7 @@ def searchSS(state, pbar):
     message4Response = ""
     
     if batch_texts:
+        places = [_place(state, field) for _kind, field, *_rest in batch_map]
         party_actor = _battle_users()[1] if BATTLE_MESSAGE_USERS >= 2 else None
         if party_actor:
             # Every message1 shows when the party's one actor gains the state.
@@ -6539,12 +6719,14 @@ def searchSS(state, pbar):
                 _STATE_PARTY_INSTRUCTION.format(language=LANGUAGE, actor=party_actor),
                 False,
                 glossary_names=(party_actor,),
+                line_places=places,
             )
         else:
             response = translateAI(
                 batch_texts,
                 "reply with only the gender neutral " + LANGUAGE + " translation. For messages starting with Taro, always start the sentence with Taro. For example, translate 'Taroを倒した！' as 'Taro was defeated!'",
                 False,
+                line_places=places,
             )
         translated_batch = response[0]
         totalTokens[0] += response[1][0]
@@ -6598,7 +6780,11 @@ def searchSS(state, pbar):
     # --- Batch translate all notes ---
     translatedNotesBatch = []
     if notesBatch:
-        response = translateAI(notesBatch, ctx("database.note"))
+        response = translateAI(
+            notesBatch,
+            ctx("database.note"),
+            line_places=[_place(state, "note")] * len(notesBatch),
+        )
         translatedNotesBatch = response[0]
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6677,6 +6863,7 @@ def searchSystem(data, pbar):
             [title_src],
             ctx("database.game_title"),
             False,
+            line_places=[_place(data, "gameTitle")],
         )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6690,7 +6877,9 @@ def searchSystem(data, pbar):
         data.get("currencyUnit"), _system_scalar_source(data, "currencyUnit")
     ):
         unit_src = _system_scalar_text(data, "currencyUnit")
-        response = translateAI([unit_src], context, False)
+        response = translateAI(
+            [unit_src], context, False, line_places=[_place(data, "currencyUnit")]
+        )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
         unit = response[0][0].replace('"', "").strip() if response[0] else ""
@@ -6720,7 +6909,11 @@ def searchSystem(data, pbar):
                     term_sources.append(src)
             
             if term_values:
-                response = translateAI(term_values, context)
+                response = translateAI(
+                    term_values,
+                    context,
+                    line_places=[_place(data, "terms", term, i) for i in term_indices],
+                )
                 totalTokens[0] += response[1][0]
                 totalTokens[1] += response[1][1]
                 tl_list = response[0]
@@ -6750,6 +6943,7 @@ def searchSystem(data, pbar):
             armor_values,
             ctx("database.type_armor"),
             False,
+            line_places=[_place(data, "armorTypes", i) for i in armor_indices],
         )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6778,6 +6972,7 @@ def searchSystem(data, pbar):
             skill_values,
             ctx("database.generic"),
             False,
+            line_places=[_place(data, "skillTypes", i) for i in skill_indices],
         )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6806,6 +7001,7 @@ def searchSystem(data, pbar):
             equip_values,
             ctx("database.type_equipment"),
             False,
+            line_places=[_place(data, "equipTypes", i) for i in equip_indices],
         )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6835,6 +7031,7 @@ def searchSystem(data, pbar):
             element_values,
             ctx("database.element"),
             False,
+            line_places=[_place(data, "elements", i) for i in element_indices],
         )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6864,6 +7061,7 @@ def searchSystem(data, pbar):
             weapon_values,
             ctx("database.type_weapon"),
             False,
+            line_places=[_place(data, "weaponTypes", i) for i in weapon_indices],
         )
         totalTokens[0] += response[1][0]
         totalTokens[1] += response[1][1]
@@ -6900,6 +7098,7 @@ def searchSystem(data, pbar):
                 var_values,
                 ctx("database.actor_title") if drawn is None else context,
                 True,
+                line_places=[_place(data, "variables", i) for i in var_indices],
             )
             totalTokens[0] += response[1][0]
             totalTokens[1] += response[1][1]
@@ -6931,6 +7130,7 @@ def searchSystem(data, pbar):
                 switch_values,
                 ctx("database.switch"),
                 True,
+                line_places=[_place(data, "switches", i) for i in switch_indices],
             )
             totalTokens[0] += response[1][0]
             totalTokens[1] += response[1][1]
@@ -6964,6 +7164,9 @@ def searchSystem(data, pbar):
                 msg_values,
                 ctx("database.battle_messages"),
                 False,
+                line_places=[
+                    _place(data, "terms", "messages", key) for key in msg_keys
+                ],
             )
             totalTokens[0] += response[1][0]
             totalTokens[1] += response[1][1]
@@ -6990,9 +7193,13 @@ def _normalize_speaker_nameplate(translated: str) -> str:
     out = (translated or "").strip()
     out = re.sub(r"^(speaker:\s*)", "", out, flags=re.IGNORECASE)
     out = out.strip("'\"“”‘’「」")
-    # If the model ignored instructions and wrote a sentence, keep the lead clause.
+    # If the model ignored instructions and wrote a sentence, keep the lead
+    # clause, unless the cut leaves nothing or an open bracket: then the marks
+    # belong to the name itself, as in ??? (Girl) or Mina (?).
     if re.search(r"[.!?]", out):
-        out = re.split(r"[.!?]", out, maxsplit=1)[0].strip()
+        lead = re.split(r"[.!?]", out, maxsplit=1)[0].strip()
+        if lead and lead.count("(") <= lead.count(")"):
+            out = lead
     # Drop trailing commas / "the kind you'd..." style appositives.
     if "," in out:
         out = out.split(",", 1)[0].strip()
@@ -7095,11 +7302,13 @@ def _substitute_vocab_character_names(text: str) -> str:
 
 
 # Save some money and enter the character before translation
-def getSpeaker(speaker: str):
+def getSpeaker(speaker: str, guessed: bool = False):
     """Return (and possibly collect) speaker name.
 
     Parse mode (SPEAKER_PARSE_MODE=True):
-      - Don't translate immediately. Collect unique originals in SPEAKER_COLLECTED.
+      - Don't translate immediately. Collect unique originals in SPEAKER_COLLECTED:
+        a name the game marks that holds source text (MARKED_NAMES), and one
+        only a row's shape suggests (*guessed*) when it reads as a name.
       - Return original so caller logic works; token cost is zero.
 
     Normal mode: translate immediately with caching.
@@ -7119,7 +7328,11 @@ def getSpeaker(speaker: str):
         with _speakerCacheLock:
             if speaker in _speakerCache:
                 return [_speakerCache[speaker], [0, 0]]
-            if speaker not in SPEAKER_COLLECTED and _is_plausible_speaker(speaker):
+            if speaker not in SPEAKER_COLLECTED and (
+                holds_source(speaker)
+                if MARKED_NAMES and not guessed
+                else _is_plausible_speaker(speaker)
+            ):
                 SPEAKER_COLLECTED.append(speaker)
         return [speaker, [0, 0]]
 
@@ -7170,6 +7383,8 @@ def getSpeaker(speaker: str):
                 translation_source,
                 ctx("names.speaker"),
                 False,
+                # A name has no place of its own (util/line_places).
+                line_places=[None],
             )
         finally:
             try:
@@ -7373,14 +7588,15 @@ def resetActorMapCache():
 
 
 @extensions.point
-def translateAI(text, history, history_ctx=None, *, glossary_names=(), filename=None, line_files=None):
+def translateAI(text, history, history_ctx=None, *, glossary_names=(), filename=None, line_files=None, line_places=None):
     """
     Legacy wrapper function for the new shared translation utility.
     This maintains compatibility with existing code while using the new shared implementation.
     ``glossary_names`` adds the glossary entries of names the request mentions
     only in its instructions. ``filename`` records the request under another
     file than the one being parsed; ``line_files`` gives each line's files
-    when one request gathers lines of several files.
+    when one request gathers lines of several files. ``line_places`` gives
+    each line's place in its file for the run's records (util/line_places).
     """
     global PBAR, MISMATCH, FILENAME
     
@@ -7457,6 +7673,7 @@ def translateAI(text, history, history_ctx=None, *, glossary_names=(), filename=
         glossary_names=glossary_names,
         line_files=line_files,
         name_codes=item_reverses if isinstance(sources, list) else reverse,
+        line_places=line_places,
     )
     THREAD_CTX.last_translation_had_mismatch = last_translation_had_mismatch()
 

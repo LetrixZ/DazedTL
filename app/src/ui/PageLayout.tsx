@@ -21,6 +21,7 @@ export function PageHeader({
   title,
   titleAction,
   description,
+  status,
   actions,
   divided = false,
   className = "",
@@ -29,6 +30,8 @@ export function PageHeader({
   /** A control about the page's own title, such as renaming the project. */
   titleAction?: ReactNode;
   description?: ReactNode;
+  /** A run's strip, which takes the description's place while it shows. */
+  status?: ReactNode;
   actions?: ReactNode;
   divided?: boolean;
   className?: string;
@@ -42,7 +45,7 @@ export function PageHeader({
           <h1>{title}</h1>
           {titleAction}
         </div>
-        {description && <p>{description}</p>}
+        {status || (description && <p>{description}</p>)}
       </div>
       {actions}
     </header>

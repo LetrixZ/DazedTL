@@ -1,4 +1,4 @@
-import type { Job, RunProcess, TranslationJob } from "../../api/contracts.ts";
+import type { Job, RunProcess } from "../../api/contracts.ts";
 import {
   activeRun,
   terminalBatch,
@@ -79,33 +79,6 @@ export function canRetrySaving(job: Job) {
 }
 
 /**
- * Whether Progress offers cancelling a run's provider Batches, and why it
- * can't while they keep working. One action cancels every Batch the run has
- * at the provider, since a run can keep several in flight.
- */
-export function batchCancellation(run: TranslationJob | undefined) {
-  const none = { offer: false, requested: false, reason: "" };
-  if (!run || run.mode !== "batch" || !run.approved) return none;
-  if (["complete", "canceled"].includes(run.status)) return none;
-  const working =
-    ["running", "waiting"].includes(run.status) ||
-    run.batches.some(
-      (batch) =>
-        batch.state !== "pending" &&
-        providerBatchActive(batch.api_status || ""),
-    );
-  if (!working) return none;
-  if (run.cancel_requested) return { ...none, requested: true };
-  if (run.can_cancel_provider === false)
-    return {
-      ...none,
-      reason:
-        "OpenRouter does not expose Batch cancellation. Pausing stops future submissions; the work already sent continues at the provider.",
-    };
-  return { ...none, offer: true };
-}
-
-/**
  * Whether a Batch run offers accepting its results so far: some ended Batch
  * returned translations, and something is left out, such as a Batch still
  * working, requests not sent or failed ones, as when its results were
@@ -146,6 +119,44 @@ export function canAcceptResults(job: Job) {
   );
 }
 
+/**
+ * A Batch run's controls, one definition for the run strip and the run
+ * inspector: the provider Batches of *batches* it can cancel, whether one
+ * cannot be, its OpenRouter queue of unsent requests, and the collection to
+ * retry, by its label.
+ */
+export function batchControls(
+  job: Job,
+  batches: readonly ProviderBatch[] = job.process?.batches || [],
+) {
+  const pending = (batch: ProviderBatch) => batchOutcome(batch, job).pending;
+  const remaining = job.process?.remaining ?? 0;
+  return {
+    cancellable: batches.filter(
+      (batch) =>
+        batch.canCancel !== false &&
+        pending(batch) &&
+        !["cancelling", "canceling"].includes(batch.status),
+    ),
+    uncancellable: batches.some(
+      (batch) => batch.canCancel === false && pending(batch),
+    ),
+    queue:
+      job.process?.batches?.some((batch) => batch.provider === "openrouter") &&
+      remaining > 0
+        ? {
+            remaining,
+            stopped: !!job.process?.queueStopped,
+            canContinue: !!job.process?.queueCanContinue,
+          }
+        : null,
+    collect: job.process?.resultsUnavailable
+      ? "Retry collection"
+      : canRetrySaving(job)
+        ? "Retry saving results"
+        : null,
+  };
+}
 /** A complete Batch or Live run whose saved output is still intact. */
 export function canReapplyRun(job: Job) {
   return (

@@ -365,6 +365,119 @@ class QAEngineTests(unittest.TestCase):
                 whole,
             )
 
+    def test_names_and_notices_read_as_guided_reads_them_from_rules_6(self):
+        # Assistant-led's writer and Text QA read \N[2] or ？？？ before speech
+        # as text and a coloured notice as a speaker, where Guided runs read
+        # the name as one and the notice as text, so voice review left such
+        # speech unnamed. From rules version 6 QA reads them as Guided does;
+        # a task of an earlier version reads as it was made.
+        from util import rpgmaker_blocks as blocks
+        from util.len_originals import (
+            preserve_originals,
+            preserve_texts,
+            write_rpgmaker_json,
+        )
+        from util.qa import selection
+
+        def game(values):
+            listed = [{"code": 401, "parameters": [row]} for row in values]
+            commands = [{"code": 101, "parameters": ["", 0, 0, 2, ""]}, *listed]
+            page = {"list": [*commands, {"code": 0, "parameters": []}]}
+            return {"events": [None, {"id": 1, "pages": [page]}]}
+
+        notice = "\\c[20]研究所内に異形生命体が放牧されました。\\c[0]"
+        speech = "「待ってよ！」"
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder, "data")
+            data.mkdir()
+
+            def records(document, rules):
+                path = data / "Map001.json"
+                path.write_text(json.dumps(document, ensure_ascii=False), "utf-8")
+                built = manifest.build_manifest(data, "release", rules)
+                verified = verify.verify_manifest(data, built, rules)
+                self.assertTrue(verified["valid"], verified["errors"])
+                return built["records"]
+
+            for rows, english, earlier, now in (
+                (["\\N[2]", speech], ["\\N[2]", '"Wait!"'], 1, 2),
+                (["？？？", speech], ["???", '"Wait!"'], 1, 2),
+                (
+                    [notice, "気をつけて。"],
+                    ["\\c[20]Lifeforms roam.\\c[0]", "Careful."],
+                    2,
+                    1,
+                ),
+            ):
+                laid = preserve_originals(
+                    game(rows), game(english), filename="Map001.json"
+                )
+                self.assertEqual(len(records(laid, 5)), earlier, rows)
+                read = records(laid, 6)
+                self.assertEqual(len(read), now, rows)
+                # The speech after a name is that name's in voice review.
+                named = [speaker for _record, speaker in selection._speeches(read)]
+                self.assertEqual(named, [rows[0]] if now == 2 else [], rows)
+                # Assistant-led's writer keeps each text its own source so,
+                # and both versions read what it wrote.
+                written = preserve_texts(
+                    game(rows), game(english), filename="Map001.json"
+                )
+                kept = [
+                    row.get("_original")
+                    for row in written["events"][1]["pages"][0]["list"][1:3]
+                ]
+                self.assertEqual(kept, rows if now == 2 else ["\n".join(rows), None])
+                for rules in (5, 6):
+                    records(written, rules)
+                if now == 1:
+                    continue
+                # A correction a task of the earlier version applied over the
+                # name and its speech stays when Assistant-led writes the
+                # file again, keeping them apart now.
+                (line,) = records(laid, 5)
+                operation = {
+                    "finding_id": "QA-0001",
+                    "file": "Map001.json",
+                    "rules": 5,
+                    "message": True,
+                    "allowed_flags": [],
+                    "expected": line["live"],
+                    "replacement": f'{english[0]}\n"Thou art late."',
+                    **{
+                        key: line[key]
+                        for key in ("identity", "live_pointers", "live_transform")
+                    },
+                }
+                applied = game(english)
+                applied["events"][1]["pages"][0]["list"][2]["parameters"] = [
+                    '"Thou art late."'
+                ]
+                applied = preserve_originals(
+                    game(rows), applied, filename="Map001.json"
+                )
+                target = data / "Map001.json"
+                target.write_text(json.dumps(applied, ensure_ascii=False), "utf-8")
+                staged = {"source": game(rows), "staged": game(english)}
+                for name, document in staged.items():
+                    Path(folder, f"{name}.json").write_text(
+                        json.dumps(document, ensure_ascii=False), "utf-8"
+                    )
+                kept = write_rpgmaker_json(
+                    Path(folder, "source.json"),
+                    Path(folder, "staged.json"),
+                    target,
+                    corrections=[operation],
+                )
+                listed = json.loads(target.read_bytes())["events"][1]["pages"][0][
+                    "list"
+                ]
+                self.assertEqual(
+                    (kept.get("text_qa_kept"), blocks.text(listed[2])),
+                    (1, '"Thou art late."'),
+                    rows,
+                )
+
     def test_censor_masks_keep_their_presence(self):
         # Len measured 7 of 11 masked lines of a finished game wrong: masks
         # dropped, as レイ〇 spelled out, or added where the source had none.

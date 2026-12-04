@@ -13,6 +13,7 @@ started and ended, and only then answers, so the starter's work never meets
 the game's open files and is never refused for a look. `busy` stops nothing.
 """
 
+import marshal
 import os
 import re
 import shutil
@@ -24,13 +25,13 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from dazedtl import system
 from dazedtl.diagnostics import FOLDER, worker_failure
+from dazedtl.freshness import Digests
 from dazedtl.projects import location
 from dazedtl.settings.providers import TEST_ENDPOINTS
 from dazedtl.storage import WorkspaceError, WorkspaceLock, write_bytes, write_json
@@ -244,6 +245,20 @@ def withdraw(job, message, keep=()):
             job["states"][identity] = {"state": "failed", "message": message}
 
 
+# A request the run was not sure it sent, once the user reviewed it
+# (TranslationService.resolve_uncertain): it never came back.
+REVIEWED = "Uncertain outcome reviewed. A new remaining-work quote is required before another attempt."
+
+
+def never_sent(row):
+    """Whether a failed request was failed without being sent: withdrawn
+    (withdraw, RunStore.discard and give_up), or asking the payload of a
+    request that got no translation (runner.Runner.save)."""
+    return row["state"] == "failed" and row.get("message", "").startswith(
+        ("Not sent", "Canceled before submission")
+    )
+
+
 def held_back(job):
     """Whether the run stopped sending with requests it has not sent, which
     Resume sends, and none at the provider, so canceling it sends nothing
@@ -264,7 +279,8 @@ class RunStore:
         self.owner_alive = owner_alive
         self.warnings = []
         self.kept = {}
-        self._records = {}
+        # Each run's checked record, by its file's signature (record).
+        self.records = Digests()
         # Each run's request lines, by its plan (lines).
         self.held = {}
 
@@ -277,30 +293,40 @@ class RunStore:
         return path
 
     def record(self, identity, project_id=None):
+        """The run's saved record, checked; each caller gets its own copy to
+        change."""
         folder = self.folder(identity)
-        job_path = folder / "job.json"
-        stat_key = None
-        if not job_path.is_symlink():
-            try:
-                info = job_path.stat()
-                stat_key = (info.st_ino, info.st_mtime_ns, info.st_size)
-            except OSError:
-                stat_key = None
-        if stat_key is not None:
-            cached = self._records.get(identity)
-            if cached and cached[0] == stat_key:
-                record = cached[1]
-                if project_id is not None and record.get("project_id") != project_id:
-                    raise ValueError("This run belongs to another project.")
-                return deepcopy(record)
-        job = read_json(job_path)
+        try:
+            info = os.lstat(folder / "job.json")
+        except OSError:
+            info = None
+        job = self._record(identity, folder, info)
+        if project_id is not None and job.get("project_id") != project_id:
+            raise ValueError("This run belongs to another project.")
+        return job
+
+    def _record(self, identity, folder, info):
+        """The record in *folder*, whose job.json's lstat is *info* (None
+        when it could not be read). Every poll reads every run's record, so
+        one whose file is unchanged since it was read and checked is not read
+        again (freshness). It is kept as marshal's bytes, which give each
+        caller its own copy faster than a deep copy, in about the file's
+        size."""
+        if info is None:
+            return self._read(identity, folder)
+        return marshal.loads(
+            self.records.remember(
+                str(folder / "job.json"),
+                info,
+                lambda: marshal.dumps(self._read(identity, folder)),
+            )
+        )
+
+    def _read(self, identity, folder):
+        job = read_json(folder / "job.json")
         if not isinstance(job, dict) or job.get("version") != 1:
             raise ValueError("Unsupported saved run record.")
-        if (
-            job.get("id") != identity
-            or project_id is not None
-            and job.get("project_id") != project_id
-        ):
+        if job.get("id") != identity:
             raise ValueError("This run belongs to another project.")
         if (
             not isinstance(job.get("states"), dict)
@@ -330,14 +356,7 @@ class RunStore:
                 raise ValueError("The saved operation plan changed.") from None
             job["action"] = plan.get("action")
             # Enrich older indexes once, retaining their original timestamps and plan.
-            write_json(job_path, job)
-            try:
-                info = job_path.stat()
-                stat_key = (info.st_ino, info.st_mtime_ns, info.st_size)
-            except OSError:
-                stat_key = None
-        if stat_key is not None:
-            self._records[identity] = (stat_key, deepcopy(job))
+            write_json(folder / "job.json", job)
         return job
 
     def plan(self, folder, job):
@@ -375,7 +394,6 @@ class RunStore:
         return location.registered(self.workspace, project_id)
 
     def save(self, job):
-        self._records.pop(job["id"], None)
         job["updated"] = now()
         # Records before then named the game's folder.
         job.pop("source", None)
@@ -578,17 +596,40 @@ class RunStore:
                 self.save(job)
 
     def list(self, project_id):
+        """Every saved run's record, newest first, or only *project_id*'s;
+        one that can't be read is left out with a warning. One listing of
+        the runs folder answers which folders hold a record, as a poll lists
+        them all twice: a run folder or record that is a link is skipped."""
         result = []
         self.warnings = []
-        for path in self.root.glob("*/job.json"):
-            if path.is_symlink() or path.parent.is_symlink():
+        try:
+            with os.scandir(self.root) as listing:
+                folders = [
+                    entry
+                    for entry in listing
+                    if not entry.name.startswith(".")
+                    and entry.is_dir(follow_symlinks=False)
+                ]
+        except FileNotFoundError:
+            folders = []
+        for entry in folders:
+            folder = Path(entry.path)
+            try:
+                info = os.lstat(folder / "job.json")
+            except FileNotFoundError:
+                continue
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISLNK(info.st_mode):
                 continue
             try:
-                value = self.record(path.parent.name)
+                if not re.fullmatch(r"[0-9a-f]{32}", entry.name):
+                    raise ValueError("Choose a saved run.")
+                value = self._record(entry.name, folder, info)
             except ValueError, OSError, KeyError, TypeError:
                 self.warnings.append(
                     "Saved run "
-                    + path.parent.name
+                    + entry.name
                     + " could not be read; its files were retained."
                 )
                 continue
@@ -1085,6 +1126,10 @@ class Jobs:
                 and self._working(job["id"])
             ):
                 yield job
+
+    def at_work(self, project_id):
+        """The IDs of the project's runs and operations at work."""
+        return {job["id"] for job in self._at_work(project_id)}
 
     def _working(self, identity):
         """Whether a worker still holds the run: this app's, or one a

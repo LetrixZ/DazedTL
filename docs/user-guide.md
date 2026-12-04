@@ -33,7 +33,7 @@ Wherever it runs, open the game folder in it and give it access to the DazedTL f
   Paste it in and keep DazedTL open: the results show up by themselves.
   Copying a task never costs anything.
 - **Costs.** Anything that uses your API key shows an estimate first, and nothing is charged until you approve it.
-- **Undo.** Every change DazedTL makes to the game is a [checkpoint](#checkpoints-and-undo) you can undo, so there is nothing to save by hand.
+- **Undo.** Every change DazedTL makes to the game is a [checkpoint](#checkpoints-and-undo) you can undo, so nothing needs saving by hand.
 
 Tasks use the same words everywhere:
 
@@ -63,13 +63,12 @@ Pick Manual if you have your own tools that extract a game's text and write it b
 
 ## Good habits
 
-DazedTL already does the safekeeping inside the game folder:
+DazedTL already does the safekeeping inside the game folder, besides [checkpoints](#checkpoints-and-undo):
 
-- Every change it makes is a [checkpoint](#checkpoints-and-undo) you can undo, and edits outside DazedTL get one of their own, so nothing needs saving by hand.
 - Before it first changes the game, it records the original files in the game folder's Git repository.
 - A new version of the game merges into your checkpoints through [Game updates](#game-updates).
 
-That record lives only in this game folder on this computer, so two things are still yours to do:
+That record lives only in this game folder on this computer, so two things are yours to do:
 
 - **Keep the developer's original download**, such as the ZIP, somewhere other than the game folder.
 - **Push to a private remote repository** after each work session, so your checkpoints have a copy off this computer; see [Make a remote repository](#make-a-remote-repository).
@@ -135,8 +134,7 @@ To letter an image yourself, tick it and choose **More > Edit text…**.
 To ask for changes, write **Revision notes** in **Compare images**; they stay with the image, even one in the game, until your assistant's results answer them.
 The **Notes** view lists the noted images; **Copy revision task** sends one from Compare images, or all from the footer.
 
-If a run fails, a banner says why, and **Run history > Inspect** shows each request and the AI's reply.
-Failed lines keep their original text until translated again.
+A run's status and buttons show beside the task's title.
 
 ### 4. Check
 
@@ -159,7 +157,7 @@ Your assistant starts the game during Text QA; a problem it couldn't fix shows a
 **Player walkthrough** copies an optional task for your assistant to write a walkthrough for players.
 To let players update from your repository, see [Publishing with GameUpdate](#publishing-with-gameupdate).
 
-Your name under **Translator** in **Settings > Publishing** titles each translated game's window like `Game Title v1.0.9 | TL: Your Name`; WOLF games keep their own title, which saves need.
+Your **Translator** name in **Settings > Publishing** titles each game's window like `Game Title v1.0.9 | TL: Your Name`, plus `| Cheats: F10` with Forge; WOLF games keep their own, which saves need.
 
 For VX Ace games, name the clean game ZIP in English letters: the name becomes the game's folder, and the game won't start on English Windows from a Japanese-named folder.
 
@@ -206,6 +204,14 @@ On the Project page's **Export/Import** tab, **Export…** saves every line with
 **Import…** shows what a file changes, then takes its translations for the lines whose ID and source text match; the glossary only gains the terms it lacks.
 In Guided steps the translations go into your working copies, so apply them in Translate.
 
+## Lines
+
+**Lines** in the sidebar shows every line beside its translation, file by file.
+**Search lines…** searches the open file or **All files**, and **Not translated** lists the lines left, each saying why.
+Click a translation to edit it; runs and Text QA keep your edit until the game's text changes or you **Remove my edit**; **Edited by you** lists them.
+**Save** writes the game; Manual saves it for your export.
+An Assistant-led line its assistant hasn't located waits for **Copy prompt to resume** above the list.
+
 ## Compare models
 
 **Compare** in the sidebar translates a few lines with up to four models side by side, as a real run sends them; nothing goes into the game.
@@ -238,8 +244,8 @@ Every change DazedTL makes to the game is a checkpoint on the Project page's **C
 - **Go back to here** puts the game back as it was after that change.
 - **Save a copy…** saves the whole game as it was then into a new folder.
 
-Undoing is a checkpoint too, so it can be undone.
-Edits you make to the game outside DazedTL become a checkpoint of their own.
+Undoing is a checkpoint too, as are edits you make outside DazedTL.
+**Runs** lists paid runs, their cost and outcome.
 In **History**, **Undo** takes out a whole batch at once, such as Text QA's corrections or the playtest's fixes.
 
 ### Game updates
@@ -365,6 +371,7 @@ It fills in your DazedTL version, system, open game and recent errors; add what 
 If something is stuck, copy the report while it's still stuck.
 If you're asked for more detail, **Settings > Updates** has **Copy full diagnostics**.
 Apart from the game's name, it never includes API keys or game text.
+A run's **…** menu has **Save diagnostics…** for its requests and replies, without keys.
 
 If a page fails, its panel offers **Try again** and **Reload interface**; reloading keeps running translations going.
 

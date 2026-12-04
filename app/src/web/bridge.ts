@@ -254,6 +254,11 @@ const bridge: Window["dazedtl"] = {
       "Type where to save the translation file on the desktop computer.",
       name,
     ),
+  saveDiagnostics: async (name) =>
+    pickPath(
+      "Type where to save the run's diagnostics file on the desktop computer.",
+      name,
+    ),
   // A browser cannot open a folder on another computer, so the path lands on
   // the clipboard for the user to paste where it is needed.
   openFolder: async (kind, target) => {

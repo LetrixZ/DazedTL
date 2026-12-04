@@ -539,6 +539,162 @@ class TextBlockTests(unittest.TestCase):
                 self.assertEqual(game.read_bytes(), written)
                 game.unlink()
 
+    def test_assistant_led_writes_keep_each_hand_edit_over_the_staged_text(self):
+        # An Assistant-led game's hand edits (util/hand_edits `hold`) hold
+        # whatever the assistant's staged text gives: a message over two
+        # rows, laid out for its window, and a plugin command's words, each
+        # keeping the source it replaces.
+        from util.len_originals import write_rpgmaker_json
+
+        def page(rows, words):
+            return {
+                "list": [
+                    command(101, ["", 0, 0, 2, ""]),
+                    *(command(401, [row]) for row in rows),
+                    command(356, [f"Popup add text:{words}+3 count:60"]),
+                    command(0, []),
+                ]
+            }
+
+        source = page(["あっ！誰？", "待って"], "共鳴度")
+        staged = page(["Ah! Who?", "Wait"], "共鳴度")
+        edits = [
+            {
+                "source": "あっ！誰？\n待って",
+                "text": "Oh! Who goes there, in the dark of the woods? Hold on.",
+                "location": {
+                    "file": "data/Map001.json",
+                    "pointers": ["/list/1/parameters/0", "/list/2/parameters/0"],
+                },
+            },
+            {
+                "source": "共鳴度",
+                "text": "Bond up",
+                "prior": None,
+                "code": True,
+                "location": {
+                    "file": "data/Map001.json",
+                    "pointers": ["/list/3/parameters/0"],
+                },
+            },
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            files = {
+                name: Path(folder, name + ".json") for name in ("source", "staged")
+            }
+            files["source"].write_text(json.dumps(source, ensure_ascii=False), "utf-8")
+            files["staged"].write_text(json.dumps(staged, ensure_ascii=False), "utf-8")
+            game = Path(folder, "Map001.json")
+            layout = Layout(30, 30, 40, 40, 4, "English")
+            kept = write_rpgmaker_json(
+                files["source"], files["staged"], game, layout, edits=edits
+            )
+            written = game.read_bytes()
+            listed = json.loads(written)["list"]
+            self.assertEqual(kept["hand_edits_kept"], 2)
+            rows = [listed[at]["parameters"][0] for at in (1, 2)]
+            # Laid out for the window, without another word.
+            self.assertEqual(" ".join(rows).split(), edits[0]["text"].split())
+            self.assertEqual(
+                listed[3]["parameters"][0], "Popup add text:Bond_up+3 count:60"
+            )
+            self.assertEqual(
+                [listed[at].get("_original") for at in (1, 2, 3)],
+                ["あっ！誰？\n待って", None, "Popup add text:共鳴度+3 count:60"],
+            )
+            # Writing it again changes nothing.
+            write_rpgmaker_json(
+                files["source"], files["staged"], game, layout, edits=edits
+            )
+            self.assertEqual(game.read_bytes(), written)
+            # Without edits the staged text is written as it was.
+            write_rpgmaker_json(files["source"], files["staged"], game, layout)
+            listed = json.loads(game.read_bytes())["list"]
+            self.assertEqual(
+                [listed[at]["parameters"][0] for at in (1, 2)], ["Ah! Who?", "Wait"]
+            )
+
+    def test_a_nameplates_numbered_portrait_code_is_no_part_of_its_name(self):
+        # LL_StandingPictureMV numbers its portrait codes, as \F1[hana]: the
+        # name kept the code, so the speaker scan dropped it as no name and a
+        # run sent each pose to be translated as a speaker of its own.
+        from util.speakers import plausible_speaker
+
+        for row, name in (
+            ("雪\\F1[yousumi]", "雪"),
+            ("\\C[0]華\\C[0]\\F1[hana]", "華"),
+            ("\\F2[un]雪\\FH[ON]", "雪"),
+        ):
+            self.assertTrue(plausible_speaker(row), row)
+            for reading in (
+                blocks.Reading.of({"FIRSTLINESPEAKERS": True}),
+                blocks.EVERY_SPEAKER,
+            ):
+                self.assertEqual(
+                    [found.name for found in blocks.texts([row, "「ねえ」"], reading)],
+                    [name, ""],
+                    (row, reading),
+                )
+        # A coloured name reads as one without FIRSTLINESPEAKERS too.
+        self.assertEqual(
+            blocks.texts(["\\C[0]華\\C[0]\\F1[hana]", "「ねえ」"], blocks.Reading())[
+                0
+            ].name,
+            "華",
+        )
+
+    def test_inferred_names_read_a_row_of_text_as_text(self):
+        # With First-line names on, a question before its note or narration
+        # before a quote was read as a speaker the speaker step never
+        # collects, so it stayed in Japanese with nothing for Translate to
+        # send. So did a name the scan never collects, such as スライム？ or
+        # はるか？, which is now translated with its speech. Names holding no
+        # Japanese stay names: a check that took plausible_speaker alone
+        # dropped 872 \N[2] rows of one game.
+        reading = blocks.Reading.of({"FIRSTLINESPEAKERS": True})
+        for row in (
+            "お風呂で体の汚れを落としますか？",
+            "肝心の異形生命体はというと、長年目を付けていた好みのメスが",
+            "スライム？",
+            "はるか？",
+            "\\{\\{ニーナ",
+        ):
+            self.assertEqual(
+                [
+                    found.rows
+                    for found in blocks.texts([row, "（全部流れます）"], reading)
+                ],
+                [(0, 1)],
+                row,
+            )
+        for row in ("アリス", "アリス\\F[tt07]", "\\N[2]", "？？？", "\\F1[un]"):
+            self.assertEqual(
+                [found.rows for found in blocks.texts([row, "「ねえ」"], reading)],
+                [(0,), (1,)],
+                row,
+            )
+        # A row between colour codes or ending in ： names a speaker by its
+        # shape alone, so a coloured notice stayed in Japanese the same way.
+        reading = blocks.Reading.of({})
+        for row in (
+            "\\c[20]研究所内に異形生命体が放牧されました。\\c[0]",
+            "使い方は次の通り、よく読むこと：",
+        ):
+            self.assertEqual(
+                [
+                    found.rows
+                    for found in blocks.texts([row, "※戦闘にはなりません。"], reading)
+                ],
+                [(0, 1)],
+                row,
+            )
+        for row in ("\\c[2]アリス\\c[0]", "アリス："):
+            self.assertEqual(
+                [found.rows for found in blocks.texts([row, "ねえ。"], reading)],
+                [(0,), (1,)],
+                row,
+            )
+
     def test_assistant_led_fits_a_nameplate_apart_from_its_speech(self):
         # Assistant-led's writer keeps one source over a message's rows, and
         # fitting it as one text wrapped the name row into the speech.

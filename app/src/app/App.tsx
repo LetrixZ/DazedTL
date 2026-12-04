@@ -11,6 +11,7 @@ import {
   ListChecks,
   Check,
   FileJson,
+  TextAlignStart,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -42,6 +43,7 @@ import Translation, {
 } from "../features/translation/Translation";
 import ManualTranslation from "../features/translation/ManualTranslation";
 import Compare from "../features/compare/Compare";
+import Lines from "../features/lines/Lines";
 import { compareOffered } from "../features/compare/compareView";
 import { Menu, MenuItem, MenuSeparator } from "../ui/Menu";
 import { RecentProjectName } from "../features/project/RecentProject";
@@ -90,6 +92,9 @@ export default function App() {
   // choices and results while another page shows; each game starts fresh.
   const [compareOpened, setCompareOpened] = useState(false);
   if (state?.screen === "compare" && !compareOpened) setCompareOpened(true);
+  // Lines stays mounted the same way, keeping its open file and its place.
+  const [linesOpened, setLinesOpened] = useState(false);
+  if (state?.screen === "lines" && !linesOpened) setLinesOpened(true);
   // Project tabs and requests belong to one game; switching starts fresh.
   const [owner, setOwner] = useState(project?.id);
   if (owner !== project?.id) {
@@ -100,6 +105,7 @@ export default function App() {
     setIntent(null);
     setMethodOpen(false);
     setCompareOpened(state?.screen === "compare");
+    setLinesOpened(state?.screen === "lines");
   }
   if (askMethod && project) {
     setAskMethod(false);
@@ -386,6 +392,16 @@ export default function App() {
               )}
               {project && (
                 <Button
+                  aria-current={state?.screen === "lines" ? "page" : undefined}
+                  disabled={action.busy || !project.available}
+                  onClick={() => navigate("lines")}
+                >
+                  <TextAlignStart size={18} />
+                  Lines
+                </Button>
+              )}
+              {project && (
+                <Button
                   aria-current={
                     state?.screen === "compare" ? "page" : undefined
                   }
@@ -514,6 +530,7 @@ export default function App() {
                     )
                   ) : state.screen === "settings" ||
                     state.screen === "guide" ||
+                    state.screen === "lines" ||
                     state.screen === "compare" ? null : workspace &&
                     project?.method === "guided" ? (
                     <GuidedWorkflow
@@ -567,6 +584,22 @@ export default function App() {
                       settings={openSettings}
                       openGuided={openGuided}
                     />
+                  )}
+                  {project && (linesOpened || state?.screen === "lines") && (
+                    <div
+                      hidden={state?.screen !== "lines"}
+                      style={{ display: "contents" }}
+                    >
+                      <ErrorBoundary label="Lines">
+                        <Lines
+                          key={project.id}
+                          project={project}
+                          visible={state?.screen === "lines"}
+                          openTranslation={() => openTranslation()}
+                          openGuided={openGuided}
+                        />
+                      </ErrorBoundary>
+                    </div>
                   )}
                   {project &&
                     (compareOpened || state?.screen === "compare") && (

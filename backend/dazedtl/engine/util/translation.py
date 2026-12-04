@@ -6560,7 +6560,8 @@ def _retry_delay(error):
 @_retry_live_translation
 def translateAI(text, history, config, filename=None, pbar=None, lock=None,
                 mismatchList=None, context_kind=None, request_instructions=None,
-                glossary_names=(), line_files=None, name_codes=None):
+                glossary_names=(), line_files=None, name_codes=None,
+                line_places=None):
     """
     Main translation entry point used by all modules.
 
@@ -6575,6 +6576,8 @@ def translateAI(text, history, config, filename=None, pbar=None, lock=None,
     ``name_codes`` lists, for each line, the name-to-code map the caller
     substituted before this call (util/actor_names.substitute), so validation
     reads a reply's code and its shown name alike.
+    ``line_places`` names each line's place in its file (util/line_places);
+    only a run's records read it, and no request holds it.
 
     While a chunk's request is built, ``_thread_local.request_lines`` holds
     the positions in ``text`` of the lines it sends, for run records: a chunk

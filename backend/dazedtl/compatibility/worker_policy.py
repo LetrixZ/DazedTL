@@ -16,8 +16,11 @@ from dazedtl.settings.preferences import (
     GALGE_ARGUMENTS,
     GALGE_CHOICES,
     GENERATION_PARAMETERS,
+    HAND_EDITS,
     LEFT_ROWS_LEVELS,
+    LINE_NAMES,
     MAP_NAME_IDENTITIES,
+    MARKED_NAMES,
     PAGE_PACKING,
     RESENDS,
     REUSE_STRETCHES,
@@ -99,6 +102,9 @@ def configure_states(plan, root, policy):
         cast(Any, module).CODE_NAMEPLATES = bool(
             policy and policy.get("codeNameplates") == CODE_NAMEPLATES
         )
+        cast(Any, module).MARKED_NAMES = bool(
+            policy and policy.get("markedNames") == MARKED_NAMES
+        )
         left_rows = (policy or {}).get("leftRows")
         cast(Any, module).LEFT_ROWS = (
             LEFT_ROWS_LEVELS.get(left_rows, 0) if isinstance(left_rows, str) else 0
@@ -125,6 +131,13 @@ def configure_states(plan, root, policy):
             SOURCE_TEXT_LEVELS.get(source_text, 0)
             if isinstance(source_text, str)
             else 0
+        )
+        from util.source_text import keep_staged
+
+        # The lines the user edited by hand, which the run froze in its
+        # folder beside its staged originals, where its worker runs.
+        keep_staged(
+            Path.cwd() if policy and policy.get("handEdits") == HAND_EDITS else None
         )
         users = (policy or {}).get("battleMessageUsers")
         cast(Any, module).BATTLE_MESSAGE_USERS = (
@@ -265,6 +278,7 @@ def install(*, coordinator=False):
             or not _variable_ids(policy.get("drawnVariables", []))
             or policy.get("speakerContext") not in (None, SPEAKER_CONTEXT)
             or policy.get("sameLineSpeakers") not in (None, SAME_LINE_SPEAKERS)
+            or policy.get("markedNames") not in (None, MARKED_NAMES)
             or policy.get("codeNameplates") not in (None, CODE_NAMEPLATES)
             or policy.get("leftRows") not in (None, *LEFT_ROWS_LEVELS)
             or policy.get("pagePacking") not in (None, PAGE_PACKING)
@@ -276,6 +290,8 @@ def install(*, coordinator=False):
             or policy.get("smallKana") not in (None, SMALL_KANA)
             or policy.get("runStops") not in (None, RUN_STOPS)
             or policy.get("resends") not in (None, RESENDS)
+            or policy.get("lineNames") not in (None, LINE_NAMES)
+            or policy.get("handEdits") not in (None, HAND_EDITS)
             or policy.get("thinkingEffortRefusals") not in (None, effort.REFUSALS)
             or policy.get("battleMessageUsers")
             not in (None, *BATTLE_MESSAGE_USERS_LEVELS)
@@ -353,6 +369,7 @@ def install(*, coordinator=False):
                 == MAP_NAME_IDENTITIES,
                 source_aware=SOURCE_TEXT_LEVELS.get(str(policy.get("sourceText")), 0)
                 >= 2,
+                line_names=policy.get("lineNames") == LINE_NAMES,
             )
             evidence.install(translation)
             record = evidence.record

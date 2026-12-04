@@ -63,10 +63,10 @@ On Linux it needs a display: `node scripts/scenario.mjs live [--upgrade-from <ta
 
 [CI](../.github/workflows/ci.yml) runs on Windows alone, since [landings](#landing) and the release check run its checks on Linux.
 Each push to `dev` and pull request runs the build checks and behavior tests, which nobody waits for; the next landing names a red run.
-A run started by hand, as each stable [release](#releasing) starts one, also runs the [previous-release QA check](#previous-release-qa-check), the live test, the upgrade test and the [test scenarios](#test-scenarios) its matrix lists.
+A run started by hand, as each stable [release](#releasing) starts one, also runs the [live test](#live-test) and the upgrade test.
 
 - **Wait for a commit's CI** with `node scripts/ci-wait.mjs <sha> [--branch <b>]`, never `gh run watch` or a `gh run list` loop: parallel sessions share GitHub's hourly API limit.
-- **Run what CI runs locally** with `node scripts/release-check.mjs`, in about three minutes on Linux, outside a sandbox.
+- **Run the release check** with `node scripts/release-check.mjs`: the live test and the upgrade test side by side on Linux, outside a sandbox.
   A check that fails runs once more, and one that passes then is reported as a flake.
 
 Reproduce a Windows problem first on a disposable Windows machine with the [Windows run](../.github/workflows/windows-run.yml) workflow, from `dev`, a tag or a `run/` branch on GitHub:
@@ -85,23 +85,20 @@ GitHub's Windows images include the Visual C++ runtime and other tools a fresh W
 
 `node scripts/scenario.mjs <scenario>` builds a known state to reproduce a bug or test a feature in: a scratch profile and workspace, a copy of a fixture game and a free stand-in provider, never your own.
 It drives the app as a user does, in a private display, and most build in under 20 seconds.
+Use one for screens and flows, and unit tests for logic.
 
 - `list` describes every scenario and game variant, and `--help` shows the options.
 - Run it outside a sandbox such as Claude Code's: KWin needs a writable `/tmp` and `/dev/dri`.
 - `--game` lays [game variants](../tests/fixtures/game-variants) over the fixture game, joined with `+`, such as `--game choice-help+playable`; `--from <ref>` builds with another commit, such as one before a fix.
-- `--app` leaves the app running for `drive --work <dir>`, which reads, clicks, sizes and screenshots it (scripts import the same driver from [cdp.mjs](../scripts/testkit/cdp.mjs)); `clean --work <dir>` stops it and removes the folder; `huge` grows its census past 128 MB.
+- `--app` leaves the app running for `drive --work <dir>`, which reads, clicks, sizes and screenshots it; `clean --work <dir>` stops it and removes the folder; `huge` grows its census past 128 MB.
+- Drive a whole check in one script, not a `drive` command per click or read, each of which is a model step that rereads the session: read `<dir>/scenario.json` and connect with `Page.connect(state.app.debug, { root: state.root })` from [cdp.mjs](../scripts/testkit/cdp.mjs), whose `click`, `text`, `call`, `shot` and `resize(width, height, { root: state.root, inspect: state.app.inspect })` do what `drive` does.
 - The stand-in answers most lines with `Tested <letters>`, not a translation.
   `provider --work <dir> '<mode JSON>'` changes how it answers, such as `'{"hold":false}'` to release a held Batch; [its header](../scripts/testkit/provider.mjs) lists the modes, and it records each request in `provider/requests.jsonl`.
 - Scenarios never reach a real provider: every preset follows a `DAZEDTL_TEST_*_ENDPOINT` variable to the stand-in ([TEST_ENDPOINTS](../backend/dazedtl/settings/providers.py)), and phone notifications follow `DAZEDTL_TEST_NTFY_SERVER`.
   A new provider path needs such a variable too.
 
-To add a scenario, add its steps to [scenarios.mjs](../scripts/testkit/scenarios.mjs), reusing those there and in [journey.mjs](../scripts/testkit/journey.mjs), and list it in [ci.mjs](../scripts/testkit/ci.mjs), whose rule says whether [CI](../.github/workflows/ci.yml) builds it.
+To add a scenario, add its steps to [scenarios.mjs](../scripts/testkit/scenarios.mjs), reusing those there and in [journey.mjs](../scripts/testkit/journey.mjs).
 To add game content, add a folder with a `variant.json` to [tests/fixtures/game-variants](../tests/fixtures/game-variants); [games.mjs](../scripts/testkit/games.mjs) says what a variant can change.
-
-## Previous-release QA check
-
-`node scripts/qa-upgrade.mjs` checks that the Text QA tasks the previous release saved, one finished and one still in review, continue, finish and apply with this checkout's code; it needs the release tags (`git fetch --tags`).
-A failure means a change made saved QA work stale: keep what names a task as it was, or bump `QA_RULES_VERSION` in [qa/schema](../backend/dazedtl/engine/util/qa/schema.py) when old reviews are now wrong.
 
 ## Ace fixture
 
@@ -173,7 +170,7 @@ A fix you found in a game but didn't code can go through the guide's [Share a fi
 
 ### Landing
 
-`node scripts/land.mjs --review <file.json>` lands a finished branch on `dev` from its worktree: it formats the branch, merges `dev` into it, runs the tests and build checks, fast-forwards the main checkout's `dev` and pushes it to every mirror.
+`node scripts/land.mjs --review <file.json>` lands a finished branch on `dev` from its worktree ([AGENTS.md](../AGENTS.md)): it formats the branch, merges `dev` into it, runs the tests and build checks, fast-forwards the main checkout's `dev` and pushes it to every mirror.
 One landing runs at a time, under a lock that a release also holds.
 
 - A branch that [evaluationDue](../scripts/land-lock.mjs) or its author marks lands only once a fresh evaluator passes it, as dazedtl-land's Evaluate step says; any other branch lands on its checks and the author's checked criteria.
@@ -183,7 +180,7 @@ One landing runs at a time, under a lock that a release also holds.
 - Both sides' [release notes](#release-notes) are joined, and conflicts only in the generated API contracts are resolved by writing them again.
   A branch that repeats a notes line `dev` already released stops on `release/notes.md`: keep only what's new.
 - Any other conflict stops it with exit code 2 and the merge in progress: resolve the listed files, commit and land again.
-- `Notice:` lines, also desktop notifications, say when your own DazedTL or another landing holds it up.
+- `Notice:` lines and notifications say when another landing or a DazedTL not run from [its copy](../scripts/run-copy.mjs) holds it up.
 - No landing waits for [CI](#ci): the next landing names a red run and goes on, and the next release runs all of CI first.
 
 A Discord intake worker, which may never write the main checkout, lands in two steps.
@@ -194,18 +191,19 @@ It never waits without a limit; [land.mjs's header](../scripts/land.mjs) lists i
 
 ### Releasing
 
-From a clean `dev`, once the [release check](#ci) passes on that commit:
+A session that judges landed user-visible work ready asks the user whether to release, quoting the pending [notes](#release-notes), and releases only on their yes, rereading them right before release.mjs and asking again if they changed.
+No review pass or real-game check follows: the release check and CI's full run install and translate a game, fresh and as an update, on Linux and Windows.
+A release whose notes hold only fixes is a patch, such as `2.0.1`; any other is a minor release.
+
+From the main checkout's clean `dev`, outside a sandbox:
 
 ```sh
 node scripts/release.mjs 2.0.1
 ```
 
-It starts [CI](#ci)'s full run on Windows for that `dev` commit, unless one already ran, and waits for it to pass, rerunning failed jobs once, then fast-forwards `main`, files the [release notes](#release-notes), signs a manifest of every file, tags `v2.0.1`, pushes `main` and the tag to every mirror and publishes the notes as the tag's GitHub Release.
-If only the GitHub Release fails, `node scripts/release.mjs github 2.0.1` publishes it from the tag.
-A prerelease such as `2.1.0-beta.1` is tagged on `dev` for the Beta channel without waiting for CI, and `--local` stops before pushing.
-
-Release once user-visible work has landed: the session that finished it cuts the release without asking, with no review pass or manual real-game check, since the release check and CI's full run build the release scenarios for MZ, MV and VX Ace.
-A patch release follows only for a regression players hit.
+It prints the notes and commits it ships, runs the [release check](#ci), then [CI](#ci)'s full run on Windows for that commit unless one already ran, rerunning failed jobs once; fast-forwards `main`, files the [release notes](#release-notes), signs a manifest, tags `v2.0.1` and moves `dev` there; pushes `main`, `dev` and the tag to every mirror and reads each back; and publishes the notes as the tag's GitHub Release.
+Once tagged, `node scripts/release.mjs publish 2.0.1` finishes a release a mirror or GitHub stopped.
+A prerelease such as `2.1.0-beta.1` is tagged on `dev` for the Beta channel without CI, and `--local` stops before pushing.
 
 The release pushes to the mirrors in [release/mirrors.json](../release/mirrors.json) through one remote:
 

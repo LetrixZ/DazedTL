@@ -107,7 +107,7 @@ class Application:
             self.failure,
         )
         self.manual = Manual(self.translation)
-        self.exchange = Exchange(self.translation, self.guided.translation_lines)
+        self.exchange = Exchange(self.translation, self.guided)
         self.images = ImageService(
             self.projects, self.translation, self.settings, self.backend
         )
@@ -1489,6 +1489,17 @@ def routes(app):
             function,
             lambda value, _params: value,
         )
+    methods["project_run_diagnostics"] = (
+        app.guided.diagnostics,
+        lambda value, _params: value,
+    )
+    for name, function in (
+        ("lines_files", app.exchange.files),
+        ("lines", app.exchange.rows),
+        ("line", app.exchange.line),
+        ("line_save", app.exchange.edit),
+    ):
+        methods["project_" + name] = (function, lambda value, _params: value)
     methods["manual_load"] = (app.manual.load, lambda value, _params: value)
     methods["manual_example"] = (app.manual.example, lambda value, _params: value)
     methods["manual_estimate"] = (app.manual.estimate, lambda value, _params: value)
@@ -1663,6 +1674,20 @@ def assistant_dispatch(app, dispatch):
     return run
 
 
+def reply_line(response):
+    """A reply as the one line Electron reads it by.
+
+    Its reader (node:readline) also ends a line at U+2028 and U+2029, which
+    game text may hold and JSON leaves as they are, so both are written
+    escaped: the same value, and a reply that arrives whole.
+    """
+    return (
+        json.dumps(response, ensure_ascii=False)
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def serve(args, diagnostics):
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     app = Application(args.workspace, not args.offline, diagnostics.failure)
@@ -1690,7 +1715,7 @@ def serve(args, diagnostics):
     )
 
     def respond(response):
-        line = json.dumps(response, ensure_ascii=False)
+        line = reply_line(response)
         with output:
             print(line, file=RPC_OUTPUT, flush=True)
 

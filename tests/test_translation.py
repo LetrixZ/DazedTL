@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from dazedtl.api.contracts.validation import _close_contracts
 from dazedtl.compatibility.translation import TranslationEngine
 from dazedtl.projects.store import SCHEMA_VERSION
 from dazedtl.storage import WorkspaceLock, write_json
-from dazedtl.translation import jobs, organize, unit_results
+from dazedtl.translation import jobs, organize, unit_reasons, unit_results
 from dazedtl.translation import results as result_files
 from dazedtl.translation.files import (
     MARKER_LIMIT,
@@ -28,6 +29,16 @@ from dazedtl.translation.files import (
     size,
 )
 from dazedtl.translation.jobs import Jobs, Progress, RunStore, scratch
+from dazedtl.translation.left_reason import (
+    DECLINED,
+    FAILED,
+    REFUSED,
+    STOPPED,
+    UNKEPT,
+    UNSURE,
+    WORKING,
+    Reason,
+)
 from dazedtl.translation.project import ProjectWorkspace, scope
 from dazedtl.translation.requests import (
     LINE_KEYS,
@@ -177,6 +188,48 @@ class TranslationTests(unittest.TestCase):
         )
         self.assertEqual(len(self.store.warnings), 1)
         self.assertIn(corrupt["id"], self.store.warnings[0])
+
+    def test_a_saved_run_s_record_is_read_again_only_once_its_file_changes(self):
+        # Every poll read and checked every saved run's record twice, most of
+        # an Assistant-led poll with a long history.
+        job, _ = self.run_record()
+        path = self.store.folder(job["id"]) / "job.json"
+
+        def settle():
+            past = time.time() - 60
+            os.utime(path, (past, past))
+
+        settle()
+        mine = self.store.record(job["id"])
+        mine["states"].clear()
+        # Each caller changes its own copy, as retire and withdraw do.
+        self.assertTrue(self.store.record(job["id"])["states"])
+        with patch.object(jobs, "read_json", side_effect=AssertionError("read")):
+            self.assertEqual(
+                [run["id"] for run in self.store.list("project")], [job["id"]]
+            )
+        # A saved change is seen at once, before its file has settled.
+        saved = self.store.record(job["id"])
+        saved["message"] = "Saved later."
+        self.store.save(saved)
+        self.assertEqual(self.store.list("project")[0]["message"], "Saved later.")
+        settle()
+        self.assertEqual(self.store.list("project")[0]["message"], "Saved later.")
+        # A new run is listed, a removed one no longer is.
+        other, _ = self.run_record()
+        self.assertEqual(
+            {run["id"] for run in self.store.list("project")}, {job["id"], other["id"]}
+        )
+        shutil.rmtree(self.store.folder(other["id"]))
+        self.assertEqual([run["id"] for run in self.store.list("project")], [job["id"]])
+        # One that can't be read warns on every listing.
+        path.write_text("{", encoding="utf-8")
+        settle()
+        for _ in range(2):
+            self.assertEqual(self.store.list("project"), [])
+            self.assertEqual(len(self.store.warnings), 1)
+        with self.assertRaises(ValueError):
+            self.store.record(job["id"])
 
     def test_result_validation_preserves_ids_masks_and_distinct_speakers(self):
         first = request()
@@ -1101,6 +1154,20 @@ class TranslationTests(unittest.TestCase):
                 if mode == "rejected":
                     self.assertEqual(current["states"]["copy"]["state"], "failed")
                     self.assertIn("Not sent", current["states"]["copy"]["message"])
+                    # Lines says of the asker's line what became of the
+                    # request that asked for both.
+                    units = {
+                        unit: {"source": source}
+                        for row in rows
+                        for unit, source in row["sources"].items()
+                    }
+                    self.assertEqual(
+                        unit_reasons.UnitRuns(self.store, mode, set).left(units),
+                        dict.fromkeys(
+                            units,
+                            Reason(FAILED, current["states"]["scene"]["message"]),
+                        ),
+                    )
                     continue
                 self.assertEqual(len(current["request_usage"]), calls)
                 if not policy:
@@ -1114,6 +1181,107 @@ class TranslationTests(unittest.TestCase):
                         [item["request"] for item in current["batches"][0]["items"]],
                         ["scene"],
                     )
+
+    def test_lines_reads_what_a_run_left_of_each_line_from_its_record(self):
+        from dazedtl.translation.refusals import MESSAGE as REFUSAL
+        from dazedtl.translation.runner import kept_message
+
+        rule = {"tokens": ["⟦P0⟧"], "max_lines": 1}
+
+        def asked(identity):
+            lines = {f"{identity}/1": "はい。⟦P0⟧", f"{identity}/2": "いいえ。⟦P0⟧"}
+            return logical_request(
+                {
+                    "id": identity,
+                    "sources": lines,
+                    "constraints": dict.fromkeys(lines, rule),
+                },
+                {"speakers": {}},
+            )
+
+        def unusable(reply):
+            row = asked("unkept")
+            with self.assertRaises(ValueError) as refused:
+                result_files.translated(
+                    row, dict.fromkeys(row["sources"], reply), codes=True
+                )
+            return str(refused.exception)
+
+        short, note = unusable(". ⟦P0⟧"), unusable("[Not translated] ⟦P0⟧")
+        checked = {"state": "failed", jobs.FAILED_VALIDATION: True}
+        settles = Reason(UNSURE, "History on the Project page")
+        # Each request's saved state, and what Lines says of its lines.
+        states = {
+            "failed": ({"state": "failed", "message": "HTTP 400"}, FAILED),
+            "unkept": ({**checked, "message": short}, UNKEPT),
+            "noted": ({**checked, "message": note}, Reason(REFUSED)),
+            "refused": ({"state": "failed", "message": REFUSAL}, Reason(REFUSED)),
+            "declined": ({"state": "declined", "message": "No."}, Reason(DECLINED)),
+            "unsure": ({"state": "uncertain"}, settles),
+            "sending": ({"state": "sending"}, settles),
+            "reviewed": (
+                {"state": "failed", "message": jobs.REVIEWED},
+                Reason(STOPPED),
+            ),
+            "queued": ({"state": "queued"}, Reason(STOPPED)),
+            "pending": ({"state": "pending"}, Reason(STOPPED)),
+            # A withdrawn request was never sent, and a translated one has
+            # nothing to say.
+            "withdrawn": ({"state": "failed", "message": "Not sent: quote."}, None),
+            "accepted": ({"state": "accepted", "message": ""}, None),
+        }
+        rows = [asked(identity) for identity in [*states, "kept"]]
+        job, _plan = self.run_record(requests=rows)
+        job["status"] = "failed"
+        job["states"] = {identity: row for identity, (row, _reason) in states.items()}
+        # An accepted reply names the line it kept in its source text.
+        job["states"]["kept"] = {
+            "state": "accepted",
+            "message": kept_message({"kept/2": "collapsed to a mark"}),
+        }
+        self.store.save(job)
+        units = {
+            unit: {"source": source}
+            for row in rows
+            for unit, source in row["sources"].items()
+        }
+        left = unit_reasons.UnitRuns(self.store, "project", set).left(units)
+        # A check's finding is quoted without the unit it names and its
+        # advice to the assistant.
+        found = left.pop("unkept/1")
+        self.assertEqual((found.kind, left.pop("unkept/2")), (UNKEPT, found))
+        self.assertTrue(found.detail and found.detail in short)
+        self.assertNotRegex(found.detail, "unkept|Translate it")
+        self.assertEqual(left.pop("failed/1"), Reason(FAILED, "HTTP 400"))
+        self.assertEqual(left.pop("kept/2"), Reason(UNKEPT, "collapsed to a mark"))
+        self.assertEqual(
+            left,
+            {
+                f"{identity}/{line}": reason
+                for identity, (_row, reason) in states.items()
+                for line in (1, 2)
+                if isinstance(reason, Reason) and (identity, line) != ("failed", 1)
+            }
+            | {"failed/2": Reason(FAILED, "HTTP 400")},
+        )
+        # While the run works its unanswered lines are in it, and a line
+        # whose source changed since is one no run sent.
+        units["pending/2"] = {"source": "ええ。⟦P0⟧"}
+        working = unit_reasons.UnitRuns(
+            self.store, "project", lambda: {job["id"]}
+        ).left(units)
+        self.assertEqual(
+            (working["pending/1"], working["queued/1"], "pending/2" in working),
+            (Reason(WORKING), Reason(WORKING), False),
+        )
+        # An estimate nobody approved says nothing, so the last run to send
+        # the line still does.
+        later, _plan = self.run_record(requests=rows)
+        self.assertEqual(later["status"], "ready")
+        self.assertEqual(
+            unit_reasons.UnitRuns(self.store, "project", set).left(units)["failed/1"],
+            Reason(FAILED, "HTTP 400"),
+        )
 
     def test_a_live_split_scenes_later_part_carries_the_english_delivered_before(
         self,
@@ -3526,12 +3694,54 @@ class TranslationTests(unittest.TestCase):
                 [valid, {**valid, "id": "two", "field": "database.item"}],
                 "A",
             ),
+            # Where a line sits in the game and how its text is edited.
+            ([{**valid, "location": {"file": "data/Map001.json"}}], "one"),
+            (
+                [{**valid, "location": {"file": "../Map.json", "pointers": ["/0"]}}],
+                "one",
+            ),
+            (
+                [{**valid, "location": {"file": "Map.json", "pointers": ["/0", "/0"]}}],
+                "one",
+            ),
+            ([{**valid, "location": {"file": "Map.json", "pointers": ["0"]}}], "one"),
+            ([{**valid, "care": "careful"}], "one"),
+            ([{**valid, "care_reason": "A script string."}], "one"),
+            ([{**valid, "care": "code", "care_reason": "a\nb"}], "one"),
+            (
+                [{**valid, "field": "events.plugin_with_context", "care": "plain"}],
+                "one",
+            ),
         ):
             with self.subTest(units=units):
                 with self.assertRaises(ValueError) as caught:
                     organize.units_input({"version": 1, "units": units})
                 self.assertIn(named, str(caught.exception))
                 self.assertNotIn("秘密", str(caught.exception))
+        # A location and care are kept apart from what organize compiles.
+        located = {"file": "data/Map001.json", "pointers": ["/events/1/x/0"]}
+        value = {
+            "version": 1,
+            "units": [
+                {**valid, "location": located, "care": "code", "care_reason": "Why."},
+                {
+                    **valid,
+                    "id": "two",
+                    "scene": "B",
+                    "field": "events.plugin_with_context",
+                },
+                {**valid, "id": "three", "scene": "C"},
+            ],
+        }
+        organize.units_input(value)
+        self.assertEqual(
+            organize.places(value),
+            {
+                "one": {"location": located, "care": "Why."},
+                "two": {"location": None, "care": None},
+                "three": {"location": None, "care": ""},
+            },
+        )
 
     def test_dialogue_typography_switch_keeps_ascii_tilde_for_sas5(self):
         from dazedtl.translation.results import game_line

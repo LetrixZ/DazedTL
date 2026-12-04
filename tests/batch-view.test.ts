@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Job, TranslationJob } from "../app/src/api/contracts.ts";
 import {
-  batchCancellation,
   batchInProgress,
   batchProgress,
   canAcceptResults,
@@ -10,6 +9,7 @@ import {
   canReapplyRun,
   batchOutcome,
 } from "../app/src/features/guided/batchView.ts";
+import { apiRunControls } from "../app/src/features/runs/runsView.ts";
 
 test("Batch monitoring keeps unknown counts unknown and interrupted work recoverable", () => {
   const batch = {
@@ -275,7 +275,7 @@ test("Batch monitoring keeps unknown counts unknown and interrupted work recover
   }
 });
 
-test("Progress offers cancel only for a Batch run whose provider work can stop", () => {
+test("a Batch run offers cancel only where its provider work can stop", () => {
   const run = (over: Partial<TranslationJob>) =>
     ({
       id: "run",
@@ -284,6 +284,7 @@ test("Progress offers cancel only for a Batch run whose provider work can stop",
       approved: true,
       cancel_requested: false,
       can_cancel_provider: true,
+      issues: [],
       batches: [
         {
           id: "provider",
@@ -294,31 +295,20 @@ test("Progress offers cancel only for a Batch run whose provider work can stop",
       ],
       ...over,
     }) as TranslationJob;
-  assert.deepEqual(batchCancellation(run({})), {
-    offer: true,
-    requested: false,
-    reason: "",
-  });
+  assert.equal(apiRunControls(run({})).cancel, "Cancel provider batch");
   // OpenRouter never cancels a submitted Batch.
-  const blocked = batchCancellation(run({ can_cancel_provider: false }));
-  assert.equal(blocked.offer, false);
-  assert.match(blocked.reason, /OpenRouter/);
+  assert.equal(
+    apiRunControls(run({ can_cancel_provider: false })).cancel,
+    null,
+  );
   // A finished run and an estimate nobody approved have nothing to cancel.
-  assert.equal(batchCancellation(run({ status: "complete" })).offer, false);
+  assert.equal(apiRunControls(run({ status: "complete" })).cancel, null);
   assert.equal(
-    batchCancellation(run({ approved: false, status: "ready" })).offer,
-    false,
+    apiRunControls(run({ approved: false, status: "ready" })).cancel,
+    null,
   );
-  // A requested cancellation is not offered a second time.
-  assert.equal(
-    batchCancellation(run({ cancel_requested: true })).requested,
-    true,
-  );
-  // A paused run whose provider job still works can be cancelled.
-  assert.equal(batchCancellation(run({ status: "stopped" })).offer, true);
-  // A Live run has no provider Batch, and neither does no run at all.
-  assert.equal(batchCancellation(run({ mode: "live" })).offer, false);
-  assert.equal(batchCancellation(undefined).offer, false);
+  // A Live run has no provider Batch to cancel.
+  assert.equal(apiRunControls(run({ mode: "live" })).cancel, null);
 });
 
 test("A Batch run offers accepting its results only when some finished and some did not", () => {

@@ -104,6 +104,10 @@ from dazedtl.api.contracts.translation import (
     LaunchCheckReply,
     LaunchPictureFile,
     LaunchStepName,
+    LineEditor,
+    LineSave,
+    LinesFiles,
+    LinesRows,
     ManualLoad,
     PhaseReply,
     PreparedHandoff,
@@ -111,6 +115,7 @@ from dazedtl.api.contracts.translation import (
     ReleaseInspection,
     ReleasePreview,
     RequestPreview,
+    RunDiagnostics,
     RunRequestState,
     ScreenProofReply,
     TranslationFileExport,
@@ -428,6 +433,43 @@ class TranslationFileRequest(TypedDict):
     path: str
 
 
+class LinesRequest(TypedDict):
+    """One file's lines, or with no `file` those of every file, narrowed
+    to the ones holding `query`, with `untranslated` not translated and
+    with `edited` edited by hand; `after` is the `next` of the read before,
+    for the files it left."""
+
+    project_id: str
+    file: str | None
+    query: str
+    untranslated: bool
+    edited: NotRequired[bool]
+    after: NotRequired[str | None]
+
+
+class LineRequest(TypedDict):
+    project_id: str
+    file: str
+    line: str
+
+
+class LineSavePart(TypedDict):
+    id: str
+    text: str
+    loaded: str
+
+
+class LineSaveRequest(TypedDict):
+    """The texts of a line as its editor holds them, each with the text it
+    opened on, or with `remove` the taking back of the line's edit."""
+
+    project_id: str
+    file: str
+    line: str
+    parts: list[LineSavePart]
+    remove: bool
+
+
 class TranslationFileImportRequest(TypedDict):
     project_id: str
     path: str
@@ -447,6 +489,15 @@ class TranslationOrganizeRequest(TypedDict):
 class RunRequest(TypedDict):
     project_id: str
     run_id: str
+
+
+class RunDiagnosticsRequest(TypedDict):
+    """Where to save a run's diagnostics file: a .json path outside the
+    game folder (translation/run_diagnostics)."""
+
+    project_id: str
+    run_id: str
+    path: str
 
 
 class RunIndexRequest(TypedDict):
@@ -1196,6 +1247,17 @@ METHODS: dict[str, Method] = {
     "project_translation_import": Method(
         TranslationFileImportRequest, TranslationFileImport
     ),
+    # A run's requests, payloads and log in one file, for every method.
+    "project_run_diagnostics": Method(
+        RunDiagnosticsRequest, RunDiagnostics, refresh=False
+    ),
+    # The Lines page: its files, one file's lines and a search across them
+    # (translation/exchange), each asked for, never polled.
+    "project_lines_files": Method(ProjectRequest, LinesFiles, refresh=False),
+    "project_lines": Method(LinesRequest, LinesRows, refresh=False),
+    # A line's editor, and its save, which starts a tool operation.
+    "project_line": Method(LineRequest, LineEditor, refresh=False),
+    "project_line_save": Method(LineSaveRequest, LineSave),
     "manual_load": Method(TranslationFileRequest, ManualLoad),
     "manual_example": Method(
         TranslationFileRequest, TranslationFileExport, refresh=False

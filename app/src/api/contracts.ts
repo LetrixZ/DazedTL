@@ -2054,6 +2054,108 @@ export type TranslationFileExport = {
   glossary: number;
 };
 
+/** Where a run's diagnostics file was saved and how many requests it
+holds. */
+export type RunDiagnostics = {
+  path: string;
+  requests: number;
+};
+
+/** A file the Lines page lists (translation/exchange `files`): a Guided
+game's data file or another method's group, the name its game gives it,
+the heading it lists under, and its lines and how many are translated.
+A Guided file's counts are None, where the Translate task's own apply,
+and so is a group's `translated` until it is counted (LinesFiles
+`more`). */
+export type LinesFile = {
+  name: string;
+  title: string;
+  section: string;
+  lines: number | null;
+  translated: number | null;
+};
+
+export type LinesWaiting = {
+  lines: number;
+  files: string[];
+};
+
+export type LinesFiles = {
+  lacks: "organize" | "file" | null;
+  files: LinesFile[];
+  more: boolean;
+  editable: boolean;
+  waiting: LinesWaiting | null;
+};
+
+/** A line as a person reads it: where it sits in words (`scene`), who
+says it or what it is (`label`), its translation, None while it holds
+none, whether the user edited it by hand, what Lines says beside it
+(`note`: Game code for text the game reads as code, and Saved, not in
+the game yet for an edit its assistant writes in, unit_edits `notes`),
+and for a line that is not translated the sentence saying why
+(`reason`, translation/left_reason, or that the game's new text dropped
+their edit). */
+export type LinesRow = {
+  id: string;
+  file: string;
+  scene: string;
+  label: string;
+  source: string;
+  translation: string | null;
+  translated: boolean;
+  edited: boolean;
+  note: string;
+  reason: string | null;
+};
+
+/** One text of a line in its editor (translation/hand_edits `view`): a
+name box (`name`) or the line's text, what the editor opens with
+(`text`), the text the game holds, which a save names it by (`loaded`),
+the codes it must keep, drawn as chips, whether it may hold line
+breaks, and what a choice plugin reads around a choice's label. */
+export type LinePart = {
+  id: string;
+  name: boolean;
+  source: string;
+  text: string;
+  loaded: string;
+  codes: string[];
+  breaks: boolean;
+  before: string;
+  after: string;
+};
+
+export type LineEditor = {
+  id: string;
+  file: string;
+  locked: string;
+  edited: boolean;
+  care: string;
+  parts: LinePart[];
+};
+
+/** A save of a line: the operation that writes it, None where nothing
+changed, it was saved at once, with what its row says beside it if
+anything (`saved`, unit_edits `start`), or it was refused, with why
+(`problem`), the codes the text lacks (`missing`) and the text they
+are missing from (`part`). */
+export type LineSave = {
+  operation: string | null;
+  saved: string;
+  problem: string;
+  missing: string[];
+  part: string | null;
+};
+
+export type LinesRows = {
+  rows: LinesRow[];
+  reasons: string | null;
+  more: boolean;
+  next: string | null;
+  left: number;
+};
+
 export type ManualLoad = TranslationFileImport & {
   loaded: ManualFile;
 };
@@ -3556,6 +3658,7 @@ export type Screen =
   | "translation"
   | "guided"
   | "manual"
+  | "lines"
   | "compare"
   | "settings"
   | "guide";
@@ -3975,6 +4078,41 @@ export type TranslationFileRequest = {
   path: string;
 };
 
+/** One file's lines, or with no `file` those of every file, narrowed
+to the ones holding `query`, with `untranslated` not translated and
+with `edited` edited by hand; `after` is the `next` of the read before,
+for the files it left. */
+export type LinesRequest = {
+  project_id: string;
+  file: string | null;
+  query: string;
+  untranslated: boolean;
+  edited?: boolean;
+  after?: string | null;
+};
+
+export type LineRequest = {
+  project_id: string;
+  file: string;
+  line: string;
+};
+
+export type LineSavePart = {
+  id: string;
+  text: string;
+  loaded: string;
+};
+
+/** The texts of a line as its editor holds them, each with the text it
+opened on, or with `remove` the taking back of the line's edit. */
+export type LineSaveRequest = {
+  project_id: string;
+  file: string;
+  line: string;
+  parts: LineSavePart[];
+  remove: boolean;
+};
+
 export type TranslationFileImportRequest = {
   project_id: string;
   path: string;
@@ -3992,6 +4130,14 @@ export type TranslationOrganizeRequest = {
 export type RunRequest = {
   project_id: string;
   run_id: string;
+};
+
+/** Where to save a run's diagnostics file: a .json path outside the
+game folder (translation/run_diagnostics). */
+export type RunDiagnosticsRequest = {
+  project_id: string;
+  run_id: string;
+  path: string;
 };
 
 export type RunIndexRequest = {
@@ -4774,6 +4920,14 @@ export type RpcContract = {
     request: TranslationFileImportRequest;
     response: TranslationFileImport;
   };
+  project_run_diagnostics: {
+    request: RunDiagnosticsRequest;
+    response: RunDiagnostics;
+  };
+  project_lines_files: { request: ProjectRequest; response: LinesFiles };
+  project_lines: { request: LinesRequest; response: LinesRows };
+  project_line: { request: LineRequest; response: LineEditor };
+  project_line_save: { request: LineSaveRequest; response: LineSave };
   manual_load: { request: TranslationFileRequest; response: ManualLoad };
   manual_example: {
     request: TranslationFileRequest;
@@ -5143,6 +5297,12 @@ export const ACTIONS = {
   },
   fit_text: {
     label: "Fit text to the new Line widths",
+    family: "background",
+    restorable: true,
+    reports_outcome: false,
+  },
+  line_edit: {
+    label: "Edit a line",
     family: "background",
     restorable: true,
     reports_outcome: false,

@@ -8,7 +8,9 @@ import {
   DevMoved,
   lockedRelease,
   publishRelease,
+  pushMirrors,
   requireCI,
+  shipping,
 } from "../scripts/release.mjs";
 
 const changelog = `# Changelog
@@ -144,6 +146,174 @@ test("a release given --head refuses once locked if a landing moved dev past it,
   assert.deepEqual(shipped, [landed, undefined]);
 });
 
+test("a release opens by naming the commits since the last stable release it contains and the notes it ships", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dazedtl-release-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = gitIn(dir);
+  const run = (...args: string[]) => {
+    const result = git(args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  run("init", "-q", "-b", "dev");
+  const commit = (message: string) => {
+    run(
+      ...["-c", "user.name=t", "-c", "user.email=t@t"],
+      ...["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"],
+      ...["commit", "-q", "--allow-empty", "-m", message],
+    );
+    return run("rev-parse", "HEAD");
+  };
+  const first = commit("first");
+  assert.equal(
+    shipping(git, "2.0.0", first, []),
+    `Releasing 2.0.0 from dev at ${first.slice(0, 8)}, 1 commit, the first release, with no notes.`,
+  );
+  run("tag", "v2.0.0");
+  commit("fix");
+  run("tag", "v2.0.1-beta.1");
+  // A newer release dev never held is not where dev's commits start.
+  run("switch", "-q", "-c", "side");
+  commit("side");
+  run("tag", "v2.0.5");
+  run("switch", "-q", "dev");
+  const head = commit("feature");
+  const notes = [
+    { kind: "Added", items: ["**Progress:** a new view."] },
+    { kind: "Fixed", items: ["**Set up:** a fix.", "**Batch:** another."] },
+  ];
+  const at = head.slice(0, 8);
+  assert.equal(
+    shipping(git, "2.1.0", head, notes),
+    [
+      `Releasing 2.1.0 from dev at ${at}, 2 commits since v2.0.0 (v2.0.0..${at}), with these notes:`,
+      "### Added",
+      "",
+      "- **Progress:** a new view.",
+      "",
+      "### Fixed",
+      "",
+      "- **Set up:** a fix.",
+      "- **Batch:** another.",
+    ].join("\n"),
+  );
+});
+
+test("a release pushes main, dev and its tag to every mirror and reads each back, naming a mirror that refused or could not be reached", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dazedtl-release-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = (cwd: string, ...args: string[]) => {
+    const result = gitIn(cwd)(args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const checkout = path.join(dir, "checkout");
+  const bare = (name: string) => path.join(dir, name, "DazedTL.git");
+  for (const name of ["one", "two"]) {
+    run(dir, "init", "-q", "--bare", bare(name));
+    // Its own hooks, whatever hooks the machine's Git uses.
+    run(bare(name), "config", "core.hooksPath", path.join(bare(name), "hooks"));
+  }
+  run(dir, "init", "-q", "-b", "dev", checkout);
+  for (const [name, value] of [
+    ["user.name", "t"],
+    ["user.email", "t@t"],
+    ["commit.gpgsign", "false"],
+    ["tag.gpgsign", "false"],
+    ["core.hooksPath", "/dev/null"],
+  ])
+    run(checkout, "config", name, value);
+  fs.mkdirSync(path.join(checkout, "release"));
+  fs.writeFileSync(
+    path.join(checkout, "release", "mirrors.json"),
+    JSON.stringify(
+      ["one", "two"].map((name) => ({
+        name,
+        type: "git",
+        url: `file://${path.join(dir, name, "DazedTL")}`,
+      })),
+    ),
+  );
+  run(checkout, "remote", "add", "all", `file://${bare("one")}`);
+  for (const name of ["one", "two"])
+    run(
+      checkout,
+      "remote",
+      "set-url",
+      "--add",
+      "--push",
+      "all",
+      `file://${bare(name)}`,
+    );
+  const release = (version: string) => {
+    run(checkout, "commit", "-q", "--allow-empty", "-m", version);
+    run(checkout, "branch", "-f", "main");
+    run(checkout, "tag", "-a", `v${version}`, "-m", version);
+    return ["refs/heads/main", "refs/heads/dev", `refs/tags/v${version}`];
+  };
+  const held = (name: string, refs: string[]) =>
+    refs.map((ref) =>
+      gitIn(bare(name))([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        ref,
+      ]).stdout.trim(),
+    );
+  const ours = (refs: string[]) =>
+    refs.map((ref) => run(checkout, "rev-parse", ref));
+
+  const first = release("1.0.0");
+  assert.deepEqual(pushMirrors(gitIn(checkout), checkout, first), []);
+  for (const name of ["one", "two"])
+    assert.deepEqual(held(name, first), ours(first));
+  const [main, dev] = ours(first);
+
+  // A mirror that refuses the push, at length: the others still get
+  // everything.
+  const hook = path.join(bare("two"), "hooks", "pre-receive");
+  fs.writeFileSync(
+    hook,
+    "#!/bin/sh\necho refused by two >&2\nseq 20 >&2\nexit 1\n",
+    { mode: 0o755 },
+  );
+  const second = release("1.0.1");
+  const refused = pushMirrors(gitIn(checkout), checkout, second);
+  assert.match(
+    refused[0],
+    /^ {2}two \(file:\/\/.+\) lacks main, dev and v1\.0\.1 as this checkout has them$/,
+  );
+  // Git's words on why: the server's first, each ref it turned down, and only
+  // a few of the server's lines.
+  const turnedDown = (ref: string) =>
+    new RegExp(`! \\[remote rejected\\] +${ref} -> ${ref}`);
+  for (const words of [
+    /^ {4}remote: refused by two$/,
+    ...["main", "dev", "v1\\.0\\.1"].map(turnedDown),
+  ])
+    assert.ok(
+      refused.some((line) => line.match(words)),
+      `${words} in:\n${refused.join("\n")}`,
+    );
+  assert.ok(refused.filter((line) => /^ {4}remote:/.test(line)).length <= 8);
+  assert.deepEqual(held("one", second), ours(second));
+  assert.deepEqual(held("two", second), [main, dev, ""]);
+
+  // Run again once it takes pushes, the release is finished there.
+  fs.rmSync(hook);
+  assert.deepEqual(pushMirrors(gitIn(checkout), checkout, second), []);
+  assert.deepEqual(held("two", second), ours(second));
+
+  // A mirror out of reach is named too.
+  fs.renameSync(path.join(dir, "two"), path.join(dir, "gone"));
+  const third = release("1.0.2");
+  const [unreachable, ...why] = pushMirrors(gitIn(checkout), checkout, third);
+  assert.match(unreachable, /^ {2}two \(file:\/\/.+\) could not be read$/);
+  // Its cause, which Git says first, ahead of its advice on access rights.
+  assert.match(why[0], /^ {4}fatal: .*does not appear to be a git repository/);
+  assert.deepEqual(held("one", third), ours(third));
+});
+
 test("a release waits for CI's full run of its exact commit on dev, starting it only when there is none, and never takes another run for it", async () => {
   const sha = "a".repeat(40);
   const other = "b".repeat(40);
@@ -171,7 +341,7 @@ test("a release waits for CI's full run of its exact commit on dev, starting it 
       push = true,
       // Where GitHub's dev is.
       dev = sha,
-      scenarios = "success",
+      upgrade = "success",
       // What GitHub's runs become as each wait passes or a run is started.
       later = [] as Array<() => void>,
       onStart = () => {},
@@ -188,7 +358,7 @@ test("a release waits for CI's full run of its exact commit on dev, starting it 
           return {
             jobs: [
               { name: "Checks (windows-2025)", conclusion: "success" },
-              { name: "Scenarios moved (windows-2025)", conclusion: scenarios },
+              { name: "Upgrade test (windows-2025)", conclusion: upgrade },
             ],
           };
         const query = /\/runs\?(.*)$/.exec(route)?.[1];
@@ -278,15 +448,15 @@ test("a release waits for CI's full run of its exact commit on dev, starting it 
   // A first failure gets its one rerun, and the second stands.
   const again = run(1, "failure");
   const rerun = await release([again], {
-    scenarios: "failure",
+    upgrade: "failure",
     later: [() => Object.assign(again, { run_attempt: 2 })],
   });
-  assert.match(rerun.error ?? "", /^CI failed for aaaaaaa: Scenarios moved/);
+  assert.match(rerun.error ?? "", /^CI failed for aaaaaaa: Upgrade test/);
   assert.deepEqual(rerun.did, ["rerun-failed-jobs"]);
   // A run still going is waited for, up to a limit.
   const going = run(1, null);
   await stops(/CI failed/, [going, pushed(2)], {
-    scenarios: "failure",
+    upgrade: "failure",
     later: [
       () =>
         Object.assign(going, {
@@ -297,12 +467,12 @@ test("a release waits for CI's full run of its exact commit on dev, starting it 
     ],
   });
   await stops(/did not finish within 90 minutes/, [run(1, null)], {
-    scenarios: "in_progress",
+    upgrade: "in_progress",
   });
   // A run that left a job out, was cancelled, or that a full run of a later
   // commit took over ships nothing; a push's run never takes one over.
-  await stops(/left out Scenarios moved on Windows/, [run(1, "success")], {
-    scenarios: "skipped",
+  await stops(/left out Upgrade test on Windows/, [run(1, "success")], {
+    upgrade: "skipped",
   });
   await stops(/^CI ended as cancelled[^]*Start a fresh full run with: gh/, [
     run(1, "cancelled"),

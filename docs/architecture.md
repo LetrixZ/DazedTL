@@ -28,7 +28,7 @@ Behavior one module owns is described in its docstring and pinned by its tests; 
 - Every change to a game's files goes through the [game-write gateway](../backend/dazedtl/compatibility/game_write.py), whose docstring holds the rules, and each change is a [checkpoint](#checkpoints).
 - Files and processes go through the [platform layer](../backend/dazedtl/system.py); see [Windows](#windows).
 - Starting a game on the user's desktop, reading its window and closing it again is [game_launch](../backend/dazedtl/game_launch/__init__.py)'s alone, whose docstrings say what it promises and how each desktop keeps it.
-  On KDE Plasma's Wayland session a look tries a [hidden display](../backend/dazedtl/game_launch/_hidden.py) of its own first, drawn on the real desktop's graphics card, size and scale and ended by a keeper whatever ends the look, and on Windows 10 and later a [hidden desktop](../backend/dazedtl/game_launch/_windows.py) whose job object ends the game with the look, then the real screen while it is on and unlocked, and records what each way returned, with what each start itself showed, picture or not; the [launch check](../backend/dazedtl/translation/launch_check.py) keeps what it saw as one record, the [launch gate](../backend/dazedtl/translation/launch_gate.py) runs it at three points of a project's work, the project helper's `launch-check` runs it, and tests and scenarios start a [stand-in game](../scripts/testkit/standin_game.py) instead of a real one.
+  On KDE Plasma's Wayland session a look tries a [hidden display](../backend/dazedtl/game_launch/_hidden.py) of its own first, drawn on the real desktop's graphics card, size and scale and ended by a keeper whatever ends the look, and on Windows 10 and later a [hidden desktop](../backend/dazedtl/game_launch/_windows.py) whose job object ends the game with the look, then the real screen while it is on and unlocked, and records what each way returned; the [launch check](../backend/dazedtl/translation/launch_check.py) keeps what it saw as one record, the [launch gate](../backend/dazedtl/translation/launch_gate.py) runs it at three points of a project's work, and tests and scenarios start a [stand-in game](../scripts/testkit/standin_game.py) instead of a real one.
 
 ## Engine and resources
 
@@ -77,7 +77,7 @@ Which comments players read comes from the plugins the game loads ([rpgmaker_mar
 ### Frozen request policies
 
 Each new API run freezes its request policies before estimating.
-A policy joins the estimate's identity and applies to Live and Batch alike, and a run frozen without it keeps its original requests.
+A policy applies to Live and Batch alike and joins the estimate's identity unless `REPLY_POLICIES` holds it, and a run frozen without it keeps its original requests.
 The policies are constants in [preferences.py](../backend/dazedtl/settings/preferences.py), each documented there, except the clarification retry, state calls and PLaMo format, which define their `POLICY` beside their code.
 Among them:
 
@@ -106,7 +106,7 @@ Among them:
 - A consume rebuilds exactly the requests collection built, since it finds each result by its payload: it reads the run's inputs, never a file it writes such as translated actor names, and sends a call whole rather than leave out lines saved earlier ([run_evidence](../backend/dazedtl/compatibility/run_evidence.py)); only a call every line of which is saved needs no request.
 - Accepting a Guided Batch run's results so far ([batch_control](../backend/dazedtl/compatibility/batch_control.py) `collect` `accept`) stops it sending, cancels its unfinished Batches where the provider allows it and abandons the rest, and saves what ended; its failed, abandoned and unsent requests keep their lines' source text instead of failing their files, are never sent again, and a later estimate covers only them.
   A run whose save failed can be accepted too when every request missing a result is one its provider ended with an error ([process_view](../backend/dazedtl/compatibility/process_view.py) `provider_failed`); a request whose lines changed still fails its file.
-- Results download only once every Batch of a run has ended, so its files fill in together; [`batch_waiting_message`](../backend/dazedtl/compatibility/process_view.py) is the one waiting line, and it says so with the requests done and failed out of those sent.
+- Results download only once every Batch of a run has ended, so its files fill in together; [`batch_waiting_message`](../backend/dazedtl/compatibility/process_view.py) is the one waiting line.
 - The [OpenAI Batch window](../backend/dazedtl/compatibility/batch_window.py) gives each job at most a quarter of the token allowance, and both methods' jobs on one connection share it.
 - Without a token window, as on OpenRouter, an Assistant-led run keeps up to its frozen `batchJobs` jobs in flight and sends the next as one ends (`SLOT_POLICY`); runs frozen before it send one at a time.
 - Provider reads and downloads run outside the API lock.
@@ -125,16 +125,25 @@ A later run reuses it line by line, never as a whole-file skip, while the source
 
 ### Run history and inspection
 
-- Run history is the single run list, and its [run inspector](../app/src/features/guided/RunInspector.tsx) owns cancellation, queue controls, collection recovery and reapplication, reading the observer's receipts without a polling loop of its own.
+- A [run strip](../app/src/features/runs/runsView.ts) beside a screen's title shows a run's status and actions; Checkpoints' [Runs list](../app/src/features/runs/RunsList.tsx) and the [run inspector](../app/src/features/guided/RunInspector.tsx) share its handlers, none polling on its own.
 - Approved runs stay in History, failed and cancelled ones included.
 - Saved run status never vetoes a new translation: overlapping submitted or uncertain requests get a duplicate-charge advisory in the cost review, and automatic recovery never resends them.
-- Request rows, payloads and logs stay out of observations and browser preferences.
+- Request rows, payloads and logs stay out of observations and browser preferences; [Save diagnostics](../backend/dazedtl/translation/run_diagnostics.py) writes them outside the game folder without credentials (`redacted` in [provider_responses](../backend/dazedtl/compatibility/provider_responses.py)).
+- A status poll's time doesn't grow with the history ([RunReads](../backend/dazedtl/compatibility/observations.py)): an ended run's folder reads are cached while its record is unchanged, rechecked each poll while the Batch monitor watches it, then a few per poll.
 
 ### File status and Lines
 
-Database files and Maps & events read each file's status and Lines from the file through [file_lines](../backend/dazedtl/translation/file_lines.py), whatever runs wrote it.
+Database files and Maps & events read each file's status and Lines from the file ([file_lines](../backend/dazedtl/translation/file_lines.py)), whatever runs wrote it.
 [rpgmaker_scope](../backend/dazedtl/engine/util/rpgmaker_scope.py) defines what an event file holds, and a line is left while it holds source-language text by the engine's own rule ([source_text](../backend/dazedtl/engine/util/source_text.py)), read against the value's `_original` or the game's recorded original file ([original_values](../backend/dazedtl/engine/util/original_values.py)) in the game's language pair ([languages](../backend/dazedtl/engine/util/languages.py)), or while it holds a refusal note.
-The engine probe ([engine_runtime](../tests/fixtures/engine_runtime.py)) checks that the engine sends exactly the lines this counts as left.
+The engine probe ([engine_runtime](../tests/fixtures/engine_runtime.py)) checks the engine sends exactly those lines.
+
+The [Lines page](../app/src/features/lines/Lines.tsx) lists the method's files and lines through [exchange](../backend/dazedtl/translation/exchange.py)'s line sets, a file at a time, when it shows or [linesInputs](../app/src/features/lines/linesView.ts) says they changed: no line text enters a snapshot and nothing polls.
+A Guided file's rows are the lines this counts, its status and count the Translate task's own ([translationFileRow](../app/src/features/guided/translationView.ts)).
+Assistant-led and Manual count units by group from accepted results, a few groups per read on a large game ([GroupTranslations](../backend/dazedtl/translation/unit_results.py)).
+A line left says why by one rule ([left_reason](../backend/dazedtl/translation/left_reason.py)): Guided from its file's last run ([line_record](../backend/dazedtl/compatibility/line_record.py)), others from their jobs ([unit_reasons](../backend/dazedtl/translation/unit_reasons.py)).
+
+Lines saves a Guided line's edit through [hand_edits](../backend/dazedtl/translation/hand_edits.py): every writer of translated text keeps it (`hold`), and no reader counts its line left (`keeping` in source_text).
+Assistant-led and Manual save theirs through [unit_edits](../backend/dazedtl/translation/unit_edits.py), one record per method: a located unit is written into the game as one checkpoint, others wait as receipts that results give and the injection writes, and no run sends an edited unit.
 
 ### Apply and release
 
@@ -151,7 +160,7 @@ The engine probe ([engine_runtime](../tests/fixtures/engine_runtime.py)) checks 
 - For a patch whose English a runtime hook looks up, such as a Unity BepInEx plugin, the game's own self-test answers DazedTL's coverage probes, because a hook can hold a line whole that the game fills in before showing it; what [hook_probes](../backend/dazedtl/translation/hook_probes.py) judges of the answers is a fact in the project's state and the patch's record, signed as the launch check's, which the assistant acts on and reports; no screen shows it and nothing waits for it.
   A launch check's look is a start the self-test answers on, and its record says whether it answered there; only the probes' own check judges the answers.
   Guided needs no equivalent: it writes RPG Maker's own files, so nothing is looked up at run time.
-- A translated game's window title, `<English title> v<version> | TL: <translator>`, has one rule in [window_title](../backend/dazedtl/engine/util/window_title/__init__.py): nothing while Settings has no translator name, and only on the translation side of a game whose Git is set up, never in preparation, the original files or an update's staged copy, whose files an update's merge compares.
+- A translated game's window title, `<English title> v<version> | TL: <translator>`, plus ` | Cheats: <key>` with Forge, has one rule in [window_title](../backend/dazedtl/engine/util/window_title/__init__.py): nothing without a translator name in Settings, only on a Git-set-up game's translation side, never in preparation, the original files or an update's staged copy, whose files an update's merge compares.
   On MV/MZ, `write_game` keeps its plugin, `package.json` `window.title` and `index.html` `<title>` current in each write's checkpoint, so those files join the game's patches, and a cleared name gives them back their recorded originals; on VX Ace, every pack writes it into `Game.ini` in ASCII, and a pack with nothing else to do writes it alone, keeping the packing receipt; a cleared name gives `Game.ini` the game title back.
   Where no write carries it, the title follows Settings when GameUpdate's config does, and a release's review brings it up to date before reading the game ([window_title](../backend/dazedtl/translation/window_title.py)); Assistant-led's other engines get it from the project helper's `window-title`, and WOLF keeps its title, which its saves match.
 - A VX Ace game ZIP's name must be ASCII: its Game.exe fails as "RGSS301.dll File corrupted" from a Japanese-named folder on English Windows.
@@ -227,7 +236,7 @@ Resync archives a file's working copy, staged outputs and cache, and advances it
 
 #### Compare models
 
-- [Compare](../backend/dazedtl/translation/compare.py) translates the same lines with one to four models, each with its own thinking effort, test glossary and instruction, built as the game's method builds them: Guided as an engine run of the recorded original of one file, cut after a page or entry ([compare](../backend/dazedtl/compatibility/compare.py)); Assistant-led and Manual as their API run of a group's units, compiled against a copy of the game's guidance and sent by the run's Live runner from a store of its own ([compare_units](../backend/dazedtl/compatibility/compare_units.py)).
+- [Compare](../backend/dazedtl/translation/compare.py) translates the same lines with one to four models, built as the game's method builds them: Guided as an engine run of the recorded original of one file, cut after a page or entry ([compare](../backend/dazedtl/compatibility/compare.py)); Assistant-led and Manual as their API run of a group's units, compiled against a copy of the game's guidance and sent by the run's Live runner from a store of its own ([compare_units](../backend/dazedtl/compatibility/compare_units.py)).
 - A model is any saved connection's, frozen through `Choice` in [execution](../backend/dazedtl/settings/execution.py).
 - An estimate operation prices the requests; the click on its price starts one translate operation, refused once used or when its inputs changed, and no reply reaches the game, its results, cache or runs.
 - A model that a finished translation already ran with the same lines, inputs and settings is reused (`_reuse`): its estimate is free and its translation copies that result, so changing one column pays only for that one.
@@ -293,7 +302,7 @@ Drafts and actions:
 
 - Project-format changes raise `SCHEMA_VERSION` with consecutive upgrades in [projects/store.py](../backend/dazedtl/projects/store.py); [`read_versioned_json`](../backend/dazedtl/storage.py) validates the result, backs up the original and replaces it atomically.
 - Whether saved work is current has one rule, in [freshness](../backend/dazedtl/engine/util/freshness.py): it is keyed on its inputs and an explicit version, never on hashes of source files, so an update alone never outdates it.
-- A Text QA task is keyed on what it reviews and `QA_RULES_VERSION` in [qa/schema](../backend/dazedtl/engine/util/qa/schema.py), raised only when saved reviews become wrong or unreadable, and reads the game by its own version (`task_rules`); the [previous-release QA check](development.md#previous-release-qa-check) fails when a change needs it.
+- A Text QA task is keyed on what it reviews and `QA_RULES_VERSION` in [qa/schema](../backend/dazedtl/engine/util/qa/schema.py), raised only when saved reviews become wrong or unreadable, and reads the game by its own version (`task_rules`).
   A prepared task stays current through QA's own Apply and Undo ([compatibility/text](../backend/dazedtl/compatibility/text.py)).
   Its key also counts the user's start overs ([qa/prepare](../backend/dazedtl/engine/util/qa/prepare.py) `start_over`), so a start over never resumes an earlier task.
 - Workflow options live in the game's `.dazedtl/len-method/workflow.json`, its original files in its Git repository and its guidance in its own files ([paths](../backend/dazedtl/engine/util/paths.py)); the app profile holds connections, recoverable drafts, run plans and receipts.

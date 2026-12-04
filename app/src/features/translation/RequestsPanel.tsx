@@ -10,6 +10,8 @@ import { Button } from "../../ui/Button";
 import { Feedback } from "../../ui/Feedback";
 import { FieldRow } from "../../ui/FieldRow";
 import { Notice } from "../../ui/Notice";
+import { startRun } from "../runs/RunStrip";
+import { apiRunControls } from "../runs/runsView";
 import { Section } from "../../ui/Section";
 import {
   batchSummary,
@@ -19,8 +21,6 @@ import {
   unconfirmedBatch,
 } from "./apiRun";
 import { OperationEntry, projectActivity } from "../guided/ActivityHistory";
-import { batchCancellation } from "../guided/batchView";
-import { CancelBatchRunDialog } from "./CancelBatchRun";
 import { LenRunInspector, type RunView } from "./LenRunInspector";
 
 const money = (value: number) => "$" + value.toFixed(4);
@@ -39,8 +39,6 @@ export function RequestsPanel({ state }: { state: TranslationState }) {
     setInspecting({ run, index, view });
   // The operation compiling the plan; its run joins the list once saved.
   const [compiling, setCompiling] = useState("");
-  // The run whose Batch cancellation is being reviewed.
-  const [cancelling, setCancelling] = useState("");
   const jobs = state.jobs.filter(
     (job) => job.kind === "translation" && listedRun(job),
   );
@@ -50,7 +48,6 @@ export function RequestsPanel({ state }: { state: TranslationState }) {
   // engine adapter's plan.
   const manual = !!state.manual;
   const inspected = jobs.find((job) => job.id === inspecting.run);
-  const cancelRun = jobs.find((job) => job.id === cancelling);
   // The run lists showing all their rows, as `${run}:${list}`.
   const [expanded, setExpanded] = useState<string[]>([]);
   const shown = <T,>(key: string, rows: T[]) =>
@@ -66,7 +63,7 @@ export function RequestsPanel({ state }: { state: TranslationState }) {
       </Button>
     );
   // A run's actions report once, after its last button.
-  const runActions = ["start", "stop", "discard"];
+  const runActions = ["start", "stop", "discard", "cancel"];
   const runKey = (name: string, run: string) => `${name}:${run}`;
   const runAction = (name: string, run: string, task: () => Promise<unknown>) =>
     void action.run(task, "", runKey(name, run));
@@ -83,243 +80,227 @@ export function RequestsPanel({ state }: { state: TranslationState }) {
               : "The agent will prepare the source inventory and requests. They will appear here for inspection and API cost review."}
           </p>
         )}
-        {jobs.map((job) => {
-          const cancellation = batchCancellation(job);
-          return (
-            <article className="translation-run" key={job.id}>
-              <div className="section-heading">
-                <strong>
-                  {runMode(job)} · {job.status.replaceAll("_", " ")}
-                </strong>
-                <small>{new Date(job.updated).toLocaleString()}</small>
-              </div>
-              <p>{job.message}</p>
-              <p>
-                {job.accepted_units.toLocaleString()} /{" "}
-                {job.units.toLocaleString()} units accepted · {job.requests}{" "}
-                requests
+        {jobs.map((job) => (
+          <article className="translation-run" key={job.id}>
+            <div className="section-heading">
+              <strong>
+                {runMode(job)} · {job.status.replaceAll("_", " ")}
+              </strong>
+              <small>{new Date(job.updated).toLocaleString()}</small>
+            </div>
+            <p>{job.message}</p>
+            <p>
+              {job.accepted_units.toLocaleString()} /{" "}
+              {job.units.toLocaleString()} units accepted · {job.requests}{" "}
+              requests
+            </p>
+            {!!Object.keys(job.usage).length && (
+              <p className="muted">
+                Recorded usage:{" "}
+                {job.usage_cost != null && `${money(job.usage_cost)} · `}
+                {(job.usage.input_tokens || 0).toLocaleString()} uncached input
+                · {(job.usage.output_tokens || 0).toLocaleString()} output ·{" "}
+                {(job.usage.cache_read_input_tokens || 0).toLocaleString()}{" "}
+                cached input tokens
               </p>
-              {!!Object.keys(job.usage).length && (
-                <p className="muted">
-                  Recorded usage:{" "}
-                  {job.usage_cost != null && `${money(job.usage_cost)} · `}
-                  {(job.usage.input_tokens || 0).toLocaleString()} uncached
-                  input · {(job.usage.output_tokens || 0).toLocaleString()}{" "}
-                  output ·{" "}
-                  {(job.usage.cache_read_input_tokens || 0).toLocaleString()}{" "}
-                  cached input tokens
+            )}
+            {job.usage.openrouter_cost != null && (
+              <p className="muted">
+                OpenRouter charge collected: {money(job.usage.openrouter_cost)}
+                {job.usage.upstream_inference_cost != null &&
+                  ` · BYOK inference estimate: ${money(job.usage.upstream_inference_cost)} (billed separately by the host)`}
+              </p>
+            )}
+            {job.quote && (
+              <div className="translation-quote">
+                <strong>
+                  {priceRange(
+                    money,
+                    job.quote.cost,
+                    job.mode === "batch"
+                      ? job.quote.batch_cost_reused
+                      : undefined,
+                  )}{" "}
+                  estimated · {job.quote.model}
+                </strong>
+                <p>
+                  {job.quote.requests} remaining requests ·{" "}
+                  {job.quote.input_tokens.toLocaleString()} input /{" "}
+                  {job.quote.output_tokens.toLocaleString()} estimated output
+                  tokens
                 </p>
-              )}
-              {job.usage.openrouter_cost != null && (
                 <p className="muted">
-                  OpenRouter charge collected:{" "}
-                  {money(job.usage.openrouter_cost)}
-                  {job.usage.upstream_inference_cost != null &&
-                    ` · BYOK inference estimate: ${money(job.usage.upstream_inference_cost)} (billed separately by the host)`}
+                  Live: {money(job.quote.live_cost)}
+                  {job.quote.batch_cost !== null &&
+                    " · Batch: " +
+                      priceRange(
+                        money,
+                        job.quote.batch_cost,
+                        job.quote.batch_cost_reused,
+                      )}{" "}
+                  · Rates: {job.quote.rates.source}
                 </p>
-              )}
-              {job.quote && (
-                <div className="translation-quote">
-                  <strong>
-                    {priceRange(
-                      money,
-                      job.quote.cost,
-                      job.mode === "batch"
-                        ? job.quote.batch_cost_reused
-                        : undefined,
-                    )}{" "}
-                    estimated · {job.quote.model}
-                  </strong>
-                  <p>
-                    {job.quote.requests} remaining requests ·{" "}
-                    {job.quote.input_tokens.toLocaleString()} input /{" "}
-                    {job.quote.output_tokens.toLocaleString()} estimated output
-                    tokens
-                  </p>
+                <small>{job.quote.basis}</small>
+                {job.preparing && (
                   <p className="muted">
-                    Live: {money(job.quote.live_cost)}
-                    {job.quote.batch_cost !== null &&
-                      " · Batch: " +
-                        priceRange(
-                          money,
-                          job.quote.batch_cost,
-                          job.quote.batch_cost_reused,
-                        )}{" "}
-                    · Rates: {job.quote.rates.source}
+                    Your assistant is still preparing the text, so this estimate
+                    may change.
                   </p>
-                  <small>{job.quote.basis}</small>
-                  {job.preparing && (
+                )}
+                {job.mode === "batch" &&
+                  job.quote.provider === "openrouter" && (
                     <p className="muted">
-                      Your assistant is still preparing the text, so this
-                      estimate may change.
+                      OpenRouter uses a 24-hour window. Submitted Batches cannot
+                      be canceled through this app; pausing stops local work and
+                      future submissions.
                     </p>
                   )}
-                  {job.mode === "batch" &&
-                    job.quote.provider === "openrouter" && (
-                      <p className="muted">
-                        OpenRouter uses a 24-hour window. Submitted Batches
-                        cannot be canceled through this app; pausing stops local
-                        work and future submissions.
-                      </p>
-                    )}
-                </div>
-              )}
-              <div className="actions">
-                {!!job.requests && (
-                  <Button onClick={() => inspect(job.id)}>Inspect run</Button>
-                )}
-                {job.mode !== "agent" &&
-                  !job.superseded &&
-                  (job.approved
-                    ? !["complete", "uncertain", "canceled"].includes(
-                        job.status,
-                      )
-                    : job.status === "ready" && !job.preparing) && (
-                    <Button
-                      variant="primary"
-                      disabled={
-                        action.busy || state.active || !state.providerEnabled
-                      }
-                      pending={
-                        action.busy && action.key === runKey("start", job.id)
-                      }
-                      onClick={() =>
-                        runAction("start", job.id, async () => {
-                          await flushDrafts();
-                          await api.translation.start(
-                            state.projectId,
-                            job.id,
-                            job.approved ? "" : job.approval_token,
-                          );
-                        })
-                      }
-                    >
-                      {job.approved
-                        ? "Resume saved run"
-                        : "Approve estimate and start"}
-                    </Button>
-                  )}
-                {["running", "waiting"].includes(job.status) && (
-                  <Button
-                    disabled={action.busy || job.stop_requested}
-                    pending={
-                      action.busy && action.key === runKey("stop", job.id)
-                    }
-                    onClick={() =>
-                      runAction("stop", job.id, () =>
-                        api.translation.stop(state.projectId, job.id),
-                      )
-                    }
-                  >
-                    {job.stop_requested
-                      ? "Pause requested"
-                      : "Pause at the next safe point"}
-                  </Button>
-                )}
-                {job.quote && !job.approved && job.status === "ready" && (
-                  <Button
-                    disabled={action.busy}
-                    pending={
-                      action.busy && action.key === runKey("discard", job.id)
-                    }
-                    onClick={() =>
-                      runAction("discard", job.id, () =>
-                        api.translation.stop(state.projectId, job.id, true),
-                      )
-                    }
-                  >
-                    Discard estimate
-                  </Button>
-                )}
-                {cancellation.offer && (
-                  <Button
-                    disabled={action.busy}
-                    onClick={() => setCancelling(job.id)}
-                  >
-                    Cancel Batch run
-                  </Button>
-                )}
-                {cancellation.requested && (
-                  <Button disabled>Cancellation requested</Button>
-                )}
-                {runActions.some(
-                  (name) => action.key === runKey(name, job.id),
-                ) &&
-                  action.error && <Feedback error={action.error} />}
               </div>
-              {!!job.batches.length &&
-                (job.batches.some(unconfirmedBatch) ? (
-                  <Notice tone="warning">
-                    Batches: {batchSummary(job.batches)}.{" "}
-                    <Button
-                      variant="link"
-                      onClick={() => inspect(job.id, 0, "batches")}
+            )}
+            <div className="actions">
+              {!!job.requests && (
+                <Button onClick={() => inspect(job.id)}>Inspect run</Button>
+              )}
+              {(apiRunControls(job).approve || apiRunControls(job).resume) && (
+                <Button
+                  variant="primary"
+                  disabled={
+                    action.busy || state.active || !state.providerEnabled
+                  }
+                  pending={
+                    action.busy && action.key === runKey("start", job.id)
+                  }
+                  onClick={() =>
+                    runAction("start", job.id, () =>
+                      startRun(state.projectId, job),
+                    )
+                  }
+                >
+                  {job.approved
+                    ? "Resume saved run"
+                    : "Approve estimate and start"}
+                </Button>
+              )}
+              {apiRunControls(job).pause && (
+                <Button
+                  disabled={action.busy || job.stop_requested}
+                  pending={action.busy && action.key === runKey("stop", job.id)}
+                  onClick={() =>
+                    runAction("stop", job.id, () =>
+                      api.translation.stop(state.projectId, job.id),
+                    )
+                  }
+                >
+                  {job.stop_requested
+                    ? "Pause requested"
+                    : "Pause at the next safe point"}
+                </Button>
+              )}
+              {apiRunControls(job).discard && (
+                <Button
+                  disabled={action.busy}
+                  pending={
+                    action.busy && action.key === runKey("discard", job.id)
+                  }
+                  onClick={() =>
+                    runAction("discard", job.id, () =>
+                      api.translation.stop(state.projectId, job.id, true),
+                    )
+                  }
+                >
+                  Discard estimate
+                </Button>
+              )}
+              {apiRunControls(job).cancel && (
+                <Button
+                  disabled={action.busy || job.cancel_requested}
+                  pending={
+                    action.busy && action.key === runKey("cancel", job.id)
+                  }
+                  onClick={() =>
+                    runAction("cancel", job.id, () =>
+                      api.translation.stop(state.projectId, job.id, true),
+                    )
+                  }
+                >
+                  {job.cancel_requested
+                    ? "Cancellation requested"
+                    : apiRunControls(job).cancel}
+                </Button>
+              )}
+              {runActions.some((name) => action.key === runKey(name, job.id)) &&
+                action.error && <Feedback error={action.error} />}
+            </div>
+            {!!job.batches.length &&
+              (job.batches.some(unconfirmedBatch) ? (
+                <Notice tone="warning">
+                  Batches: {batchSummary(job.batches)}.{" "}
+                  <Button
+                    variant="link"
+                    onClick={() => inspect(job.id, 0, "batches")}
+                  >
+                    {job.batches.filter(unconfirmedBatch).length === 1
+                      ? "Attach its provider job"
+                      : "Attach their provider jobs"}
+                  </Button>
+                </Notice>
+              ) : (
+                <p className="muted">Batches: {batchSummary(job.batches)}</p>
+              ))}
+            {!!job.issues.length && (
+              <details>
+                <summary>
+                  {job.issues.length} request{" "}
+                  {job.issues.length === 1 ? "error" : "errors"}
+                </summary>
+                <ActionList compact>
+                  {shown(`${job.id}:issues`, job.issues).map((issue) => (
+                    <ActionRow
+                      key={issue.id}
+                      title={issue.id}
+                      description={issue.message}
                     >
-                      {job.batches.filter(unconfirmedBatch).length === 1
-                        ? "Attach its provider job"
-                        : "Attach their provider jobs"}
-                    </Button>
-                  </Notice>
-                ) : (
-                  <p className="muted">Batches: {batchSummary(job.batches)}</p>
-                ))}
-              {!!job.issues.length && (
-                <details>
-                  <summary>
-                    {job.issues.length} request{" "}
-                    {job.issues.length === 1 ? "error" : "errors"}
-                  </summary>
-                  <ActionList compact>
-                    {shown(`${job.id}:issues`, job.issues).map((issue) => (
-                      <ActionRow
-                        key={issue.id}
-                        title={issue.id}
-                        description={issue.message}
+                      <Button
+                        variant="link"
+                        onClick={() => inspect(job.id, issue.index)}
                       >
-                        <Button
-                          variant="link"
-                          onClick={() => inspect(job.id, issue.index)}
-                        >
-                          Inspect
-                        </Button>
-                      </ActionRow>
-                    ))}
-                  </ActionList>
-                  {showAll(`${job.id}:issues`, job.issues.length)}
-                </details>
-              )}
-              {!!job.qa_requests?.length && (
-                <details>
-                  <summary>
-                    {job.qa_requests.length === 1
-                      ? "1 request has"
-                      : `${job.qa_requests.length} requests have`}{" "}
-                    source review notes
-                  </summary>
-                  <ActionList compact>
-                    {shown(`${job.id}:notes`, job.qa_requests).map(
-                      (request) => (
-                        <ActionRow
-                          key={request.id}
-                          title={request.id}
-                          description={`${request.notes} ${request.notes === 1 ? "note" : "notes"}`}
-                        >
-                          <Button
-                            variant="link"
-                            onClick={() => inspect(job.id, request.index)}
-                          >
-                            Inspect
-                          </Button>
-                        </ActionRow>
-                      ),
-                    )}
-                  </ActionList>
-                  {showAll(`${job.id}:notes`, job.qa_requests.length)}
-                </details>
-              )}
-            </article>
-          );
-        })}
+                        Inspect
+                      </Button>
+                    </ActionRow>
+                  ))}
+                </ActionList>
+                {showAll(`${job.id}:issues`, job.issues.length)}
+              </details>
+            )}
+            {!!job.qa_requests?.length && (
+              <details>
+                <summary>
+                  {job.qa_requests.length === 1
+                    ? "1 request has"
+                    : `${job.qa_requests.length} requests have`}{" "}
+                  source review notes
+                </summary>
+                <ActionList compact>
+                  {shown(`${job.id}:notes`, job.qa_requests).map((request) => (
+                    <ActionRow
+                      key={request.id}
+                      title={request.id}
+                      description={`${request.notes} ${request.notes === 1 ? "note" : "notes"}`}
+                    >
+                      <Button
+                        variant="link"
+                        onClick={() => inspect(job.id, request.index)}
+                      >
+                        Inspect
+                      </Button>
+                    </ActionRow>
+                  ))}
+                </ActionList>
+                {showAll(`${job.id}:notes`, job.qa_requests.length)}
+              </details>
+            )}
+          </article>
+        ))}
       </Section>
       {inspected && (
         <LenRunInspector
@@ -387,14 +368,6 @@ export function RequestsPanel({ state }: { state: TranslationState }) {
             />
           </div>
         </Section>
-      )}
-      {cancelRun && (
-        <CancelBatchRunDialog
-          run={cancelRun}
-          state={state}
-          action={action}
-          onClose={() => setCancelling("")}
-        />
       )}
     </>
   );

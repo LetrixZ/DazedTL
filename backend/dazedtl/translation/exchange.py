@@ -11,30 +11,96 @@ accepted results, where an imported translation is a receipt of its own
 run's; Guided names them by their place in the game's files (guided_lines).
 The game's glossary travels with its lines, and an import only adds the terms
 the glossary lacks.
+
+The Lines page reads the same sets a file at a time: `listing` names a set's
+files, a Guided game's data files and another method's groups, and `rows`
+gives one file's lines as a person reads them, each with where it sits and
+who says it. Nothing here is polled: the page asks when it opens a file.
 """
 
+import json
+import time
 from pathlib import Path
 from typing import Any
 
+from dazedtl.freshness import signature
 from dazedtl.projects.store import working_method
 from dazedtl.settings import language_pair
 
-from . import organize, translation_file, unit_results
+from . import (
+    hand_edits,
+    left_reason,
+    organize,
+    translation_file,
+    unit_edits,
+    unit_reasons,
+    unit_results,
+)
 from .files import project_path, read_json
 from .project import MANUAL_UNITS
 from .results import run_quotes, run_typography
+
+# The most lines a search across files lists.
+SEARCH_LIMIT = 200
+# How long one read of a large game's files, counting their translated
+# lines or searching them, works before it answers with what it has, in
+# seconds: requests share the lock every status poll needs, so the page asks
+# again for the rest.
+BUDGET = 0.15
+
+
+def _scene(scene, group):
+    """A scene's name under its file's heading: without the file's own name
+    ahead of it, which leaves a table that is its own scene, such as Items,
+    none."""
+    if not scene.startswith(group):
+        return scene
+    return scene[len(group) :].lstrip("/#:. ")
 
 
 class UnitLines:
     """The lines of a units file and their translations in the accepted
     results, which Assistant-led's assistant or a Manual project's own
-    extractor wrote."""
+    extractor wrote. The Lines page reads them a group at a time, and the
+    set is kept between its reads (Exchange) so each group's translations
+    are read once (unit_results.GroupTranslations): `read` takes the
+    receipts saved now, which `listing` and `rows` then answer from. The
+    set's *method*, "len" or "manual", names the record of its hand edits
+    (unit_edits), and *places* where each unit sits in the game and how
+    carefully its text is edited (organize `places`)."""
 
-    def __init__(self, store, project_id, root, units, pair, quotes, typography=True):
+    def __init__(
+        self,
+        store,
+        project_id,
+        root,
+        units,
+        pair,
+        quotes,
+        at_work=lambda: (),
+        *,
+        method,
+        places=None,
+        typography=True,
+    ):
         self.store, self.project_id, self.root = store, project_id, Path(root)
+        # The IDs of the project's runs at work now (jobs.Jobs.at_work).
+        self.at_work = at_work
+        self._runs = unit_reasons.UnitRuns(store, project_id, at_work)
         self.units = units
         self.by_id = {unit["id"]: unit for unit in units}
         self.pair, self.quotes, self.typography = pair, quotes, typography
+        self.method, self.places = method, places or {}
+        self.groups = unit_results.GroupTranslations(
+            store,
+            project_id,
+            self.root,
+            units,
+            pair["source"],
+            pair["target"],
+            quotes,
+            typography,
+        )
 
     def lines(self):
         """Each unit's fields with its current translation, or None."""
@@ -63,6 +129,97 @@ class UnitLines:
             for unit in self.units
         ]
 
+    def read(self):
+        self.groups.refresh()
+        self._runs = unit_reasons.UnitRuns(self.store, self.project_id, self.at_work)
+
+    def names(self):
+        """The groups Lines lists as files, in the units file's order."""
+        return list(self.groups.groups)
+
+    def listing(self):
+        """The groups Lines lists as files, each with its lines and how
+        many hold a translation. Counting a large game's groups for the
+        first time reads every receipt, so one call counts for about
+        BUDGET seconds, one group at least, and leaves the rest None for
+        the next call."""
+        until = time.monotonic() + BUDGET
+        listed, counted = [], False
+        for group, units in self.groups.groups.items():
+            translated = None
+            if self.groups.known(group) or not counted or time.monotonic() < until:
+                counted = counted or not self.groups.known(group)
+                translated = len(self.groups.of(group))
+            listed.append(
+                {
+                    "name": group,
+                    "title": "",
+                    "section": "",
+                    "lines": len(units),
+                    "translated": translated,
+                }
+            )
+        return listed
+
+    def rows(self, name):
+        """The lines of the group *name*, in play order, each with what
+        Lines says of its hand edit (unit_edits `notes`)."""
+        if name not in self.groups.groups:
+            raise ValueError("Lines doesn't list this file.")
+        found = self.groups.of(name)
+        units = self.groups.groups[name]
+        notes = unit_edits.notes(self, units)
+        rows = []
+        for unit in units:
+            said = notes[unit["id"]]
+            translated = unit["id"] in found
+            rows.append(
+                {
+                    "id": unit["id"],
+                    "file": name,
+                    "scene": _scene(unit["scene"], name),
+                    "label": unit["speaker"] or "",
+                    "source": unit["source"],
+                    "translation": found.get(unit["id"]),
+                    "translated": translated,
+                    "edited": said["edited"],
+                    "note": said["note"],
+                    # A dropped edit is said while its line waits for a
+                    # translation.
+                    **(
+                        {"dropped": said["dropped"]}
+                        if "dropped" in said and not translated
+                        else {}
+                    ),
+                }
+            )
+        return rows
+
+    def edited(self):
+        """The groups holding lines with a hand edit in force."""
+        held, _dropped = unit_edits.marks(self)
+        return frozenset(self.by_id[identity]["group"] for identity in held)
+
+    def at_provider(self, identity):
+        """Whether a request holding the unit *identity* is at the provider
+        (unit_reasons.UnitRuns `at_provider`)."""
+        return self._runs.at_provider(identity, self.by_id[identity]["source"])
+
+    def reasons(self, name):
+        """Why each of rows(name) is not translated (left_reason), None for
+        a translated one: what the project's runs left of its unit
+        (unit_reasons), read once for each read() that asks."""
+        found = self.groups.of(name)
+        units = self.groups.groups[name]
+        # Another read of Lines may start meanwhile (read).
+        left = self._runs.left(
+            {unit["id"]: unit for unit in units if unit["id"] not in found}
+        )
+        return [
+            None if unit["id"] in found else left.get(unit["id"], left_reason.NOT_SENT)
+            for unit in units
+        ]
+
     def problems(self, translations):
         return unit_results.import_problems(
             self.root,
@@ -84,11 +241,13 @@ class UnitLines:
             self.pair["target"],
             name,
         )
+        # The import is the user's newer word on a line edited by hand.
+        unit_edits.replaced(self.root, self.method, translations)
 
 
 def units_file(root, relative):
     """The validated units of the units file at *relative* in the game."""
-    return organize.units_input(read_json(project_path(root, relative)))
+    return unit_edits.units_of(root, relative)[0]
 
 
 # What each run organize compiled reads its lines from and writes them as,
@@ -130,18 +289,6 @@ def assistant_run(store, project_id, jobs=None):
         if (organized := _ORGANIZED[key]) is not None:
             return job, organized
     return None
-
-
-def assistant_units(store, project_id, root):
-    """The units the assistant last organized: the units file of the newest
-    run its organize compiled, or None before one."""
-    found = assistant_run(store, project_id)
-    if found is None:
-        return None
-    try:
-        return units_file(root, found[1]["units"])
-    except OSError, ValueError, KeyError, IndexError, TypeError:
-        return None
 
 
 def glossary_entries(root):
@@ -204,15 +351,70 @@ def glossary_counts(root, entries):
     return added, counts
 
 
+# What a line says whose source the game changed under the user's edit, in
+# Guided and in the methods that name lines by unit.
+_DROPPED = (
+    "The game's text changed, so your edit \u201c{}\u201d was dropped. "
+    "Translate sends this line."
+)
+_UNIT_DROPPED = (
+    "This line's Japanese changed, so your edit \u201c{}\u201d was dropped. "
+    "The next estimate sends this line."
+)
+
+
 class Exchange:
     """Translation files for the projects the Translation service and
-    Guided hold. *guided_lines* gives a Guided project's line set."""
+    *guided* hold (translation/guided), and the Lines page's reads and
+    edits of their lines."""
 
-    def __init__(self, translation, guided_lines):
+    def __init__(self, translation, guided):
         self.translation = translation
-        self.guided_lines = guided_lines
+        self.guided = guided
+        # The unit line set last read and what it was read from, so the
+        # Lines page's reads of one game parse its units file once.
+        self._units: tuple[Any, UnitLines] | None = None
 
-    def _lines(self, project_id):
+    def _unit_lines(self, project_id, root, relative, pair, quotes, method, typography):
+        """The line set of the units file at *relative* in the game, kept
+        while that file, the language pair, *quotes*, the *method* and the
+        run's *typography* stay as they were, reading the receipts saved
+        now."""
+        path = project_path(root, relative)
+        key = (
+            project_id,
+            str(path),
+            signature(path.stat()),
+            pair["source"],
+            pair["target"],
+            quotes,
+            method,
+            typography,
+        )
+        if self._units is None or self._units[0] != key:
+            units, places = unit_edits.units_of(root, relative)
+            lines = UnitLines(
+                self.translation.jobs.store,
+                project_id,
+                root,
+                units,
+                pair,
+                quotes,
+                lambda: self.translation.jobs.at_work(project_id),
+                method=method,
+                places=places,
+                typography=typography,
+            )
+            self._units = (key, lines)
+        lines = self._units[1]
+        lines.read()
+        return lines
+
+    def _found(self, project_id):
+        """The project's record, game folder, language pair and line set,
+        or in the set's place what the method still lacks: "file" before a
+        Manual project's text file is loaded and "organize" before an
+        Assistant-led one's text is organized."""
         record, project = self.translation.project(project_id)
         root = project.root
         settings = self.translation.settings
@@ -224,31 +426,210 @@ class Exchange:
                 record,
                 root,
                 pair,
-                self.guided_lines(project_id, pair, settings.convert_quotes()),
+                self.guided.translation_lines(
+                    project_id, pair, settings.convert_quotes()
+                ),
             )
-        typography = True
+        quotes = settings.convert_quotes()
         if method == "manual":
             if not project_path(root, MANUAL_UNITS, exists=False).is_file():
-                raise ValueError("Load your text file first.")
-            units = units_file(root, MANUAL_UNITS)
-        else:
-            found = assistant_run(self.translation.jobs.store, project_id)
-            units = assistant_units(self.translation.jobs.store, project_id, root)
-            if found is None or units is None:
-                raise ValueError(
-                    "Your assistant hasn't organized the game's text yet, so there are no lines to export or import."
-                )
-            typography = found[1].get("typography", True)
-        lines = UnitLines(
-            self.translation.jobs.store,
-            project_id,
-            root,
-            units,
-            pair,
-            settings.convert_quotes(),
-            typography=typography,
-        )
+                return record, root, pair, "file"
+            return (
+                record,
+                root,
+                pair,
+                self._unit_lines(
+                    project_id, root, MANUAL_UNITS, pair, quotes, "manual", True
+                ),
+            )
+        found = assistant_run(self.translation.jobs.store, project_id)
+        try:
+            if found is None:
+                raise ValueError
+            lines = self._unit_lines(
+                project_id,
+                root,
+                found[1]["units"],
+                pair,
+                quotes,
+                "len",
+                found[1].get("typography", True),
+            )
+        except OSError, ValueError, KeyError, IndexError, TypeError:
+            return record, root, pair, "organize"
         return record, root, pair, lines
+
+    def _lines(self, project_id):
+        """_found(), refused while the method has no lines yet."""
+        record, root, pair, lines = self._found(project_id)
+        if lines == "file":
+            raise ValueError("Load your text file first.")
+        if isinstance(lines, str):
+            raise ValueError(
+                "Your assistant hasn't organized the game's text yet, so there are no lines to export or import."
+            )
+        return record, root, pair, lines
+
+    def files(self, project_id):
+        """The files the Lines page lists, in order, and what the method
+        still `lacks` while it has none. A Guided file's counts are None:
+        the Translate task's count in the project's state counts it. A
+        large game's unit files are counted over several calls
+        (UnitLines.listing), each giving the counts read so far and whether
+        `more` are left for the next. An Assistant-led game's lines saved
+        by hand that its assistant writes in are `waiting`."""
+        lines = self._found(project_id)[-1]
+        if isinstance(lines, str):
+            return {"lacks": lines, "files": [], "more": False}
+        files = lines.listing()
+        units = isinstance(lines, UnitLines)
+        more = units and any(listed["translated"] is None for listed in files)
+        late = unit_edits.waiting(lines) if units else {}
+        return {
+            "lacks": None,
+            "files": files,
+            "more": more,
+            "editable": True,
+            "waiting": {
+                "lines": len(late),
+                "files": [
+                    name
+                    for name in lines.names()
+                    if any(lines.by_id[key]["group"] == name for key in late)
+                ],
+            }
+            if units and lines.method == "len"
+            else None,
+        }
+
+    def line(self, project_id, file, line):
+        """The editor of the line *line*, a row of rows(), of the file
+        *file* (hand_edits `view`, unit_edits `view`)."""
+        lines = self._lines(project_id)[-1]
+        if isinstance(lines, UnitLines):
+            return unit_edits.view(lines, file, line)
+        return hand_edits.view(lines, file, line)
+
+    def edit(self, project_id, file, line, parts, remove=False):
+        """Starts saving the texts an editor changed, *parts*, as the line
+        *line*, or with *remove* taking the line's edit back (hand_edits
+        `start`, unit_edits `start`): the operation that saves it, what its
+        row says once saved at once, or why it is refused."""
+        lines = self._lines(project_id)[-1]
+        if isinstance(lines, UnitLines):
+            return unit_edits.start(
+                self.translation,
+                self.guided,
+                lines,
+                project_id,
+                file,
+                line,
+                parts,
+                remove,
+            )
+        return hand_edits.start(
+            lines.guided, lines, project_id, file, line, parts, remove
+        )
+
+    def rows(
+        self,
+        project_id,
+        file=None,
+        query="",
+        untranslated=False,
+        after=None,
+        edited=False,
+    ):
+        """The lines of one of files()'s files in play order, or with no
+        *file* those of every file, in file order: the ones whose source or
+        translation holds *query*, whatever its case, with *untranslated*
+        only those not translated yet and with *edited* only those the user
+        edited by hand, read from the files that hold any. Across files it
+        gives nothing until one of the three narrows them, lists
+        SEARCH_LIMIT lines at most, saying whether there are `more`, and
+        reads a large game's files for about BUDGET seconds a call: `next`
+        then is what to pass as *after* for the lines of the `left` files.
+        A line that is not translated says why (`reason`, left_reason
+        `sentence`, or that the game's new text dropped the user's edit of
+        it), and an opened file sums its left lines by reason
+        (`reasons`, left_reason `summary`), whatever narrows its rows."""
+        lines = self._found(project_id)[-1]
+        wanted = query.strip().casefold()
+        done = {"rows": [], "more": False, "next": None, "left": 0, "reasons": None}
+        if isinstance(lines, str) or (
+            file is None and not wanted and not untranslated and not edited
+        ):
+            return done
+
+        def found(name, reasons=None):
+            # rows refuses a file Lines doesn't list.
+            listed = lines.rows(name)
+            kept = [
+                index
+                for index, row in enumerate(listed)
+                if not (untranslated and row["translated"])
+                and not (edited and not row.get("edited"))
+                and (
+                    not wanted
+                    or wanted in row["source"].casefold()
+                    or wanted in (row["translation"] or "").casefold()
+                )
+            ]
+            # A search asks only the files it finds lines in why.
+            if kept and reasons is None:
+                reasons = lines.reasons(name)
+            for index in kept:
+                reason = (reasons or [])[index]
+                row = {key: value for key, value in listed[index].items()}
+                dropped = row.pop("dropped", None)
+                said = _UNIT_DROPPED if isinstance(lines, UnitLines) else _DROPPED
+                yield {
+                    **row,
+                    "edited": row.get("edited", False),
+                    "note": row.get("note", ""),
+                    "reason": said.format(" ".join(dropped.split()))
+                    if dropped
+                    else reason and left_reason.sentence(reason),
+                }
+
+        if file is not None:
+            lines.rows(file)
+            reasons = lines.reasons(file)
+            return {
+                **done,
+                "rows": list(found(file, reasons)),
+                "reasons": left_reason.summary(
+                    reason for reason in reasons if reason is not None
+                ),
+            }
+        names = lines.names()
+        if edited:
+            mine = lines.edited()
+            names = [name for name in names if name in mine]
+        first, held = 0, 0
+        if after is not None:
+            try:
+                last, held = json.loads(after)
+                first = names.index(last) + 1
+            except ValueError, TypeError:
+                # Its files changed under the search, which its page starts
+                # again when the game's state says so.
+                return done
+        until = time.monotonic() + BUDGET
+        rows = []
+        for index in range(first, len(names)):
+            if index > first and time.monotonic() >= until:
+                return {
+                    **done,
+                    "rows": rows,
+                    "next": json.dumps([names[index - 1], held + len(rows)]),
+                    "left": len(names) - index,
+                }
+            for row in found(names[index]):
+                if held + len(rows) == SEARCH_LIMIT:
+                    return {**done, "rows": rows, "more": True}
+                rows.append(row)
+        return {**done, "rows": rows}
 
     def export(self, project_id, path):
         """Writes the project's lines with their current translations and

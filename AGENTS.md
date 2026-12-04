@@ -2,14 +2,14 @@
 
 ## Changes
 
-- Preserve existing user changes and the sibling DazedMTLTool repository.
-- Work on the `dev` branch; `main` changes only through `node scripts/release.mjs`.
+- Never edit the main checkout, which runs the user's DazedTL: before the first edit, make a worktree branched from `dev` and run `node scripts/setup.mjs` there.
+  Preserve user changes and the sibling DazedMTLTool repository; `main` changes only through `node scripts/release.mjs`.
 - Land one feature or fix at a time: merge it into `dev` and verify it there before starting the next.
-  Run sessions in parallel only for areas that share no files, and never collect several feature branches to merge together at release time.
+  Run sessions in parallel only for areas that share no files, and never collect feature branches to merge at release time.
 - Put problems you notice outside the task under New in the bug list (`~/DazedTranslations/DazedTL-bugs.md`) instead of fixing them; the `dazedtl-triage` skill works through it.
-- Run every session and subagent you start or propose on Fable 5.2 or Opus 5.5 as the `scope` skill picks, never Sonnet or Haiku, and pass its effort explicitly by how hard the task is: `xhigh` for highly complex tasks and the queue coordinator; `high` for most tasks; `medium` for easier ones, such as a known one-area fix, a merge or a push; `low` for trivial mechanical ones.
+- Run every session and subagent you start or propose on Fable 5.2 or Opus 5.5 as the `scope` skill picks, never Sonnet or Haiku, and pass its effort explicitly: `xhigh` for highly complex tasks; `high` for most; `medium` for easier ones, such as a known one-area fix, a merge or a push; `low` for trivial mechanical ones.
   Keep at most three delegated sessions or subagents running at once, and start a follow-up without asking only when it is mandatory: a real bug a user can hit that gives wrong output or text, costs money, loses or corrupts saved data, leaks a credential, or fails a run.
-  Put every other follow-up under New in the bug list for triage instead of queuing it.
+  Put every other follow-up under New in the bug list instead of queuing it.
   A landing's evaluator (dazedtl-land skill, Evaluate step) takes its author's place in the three-agent count while its author waits, and counts as one when its author is not delegated.
   `start_session` cannot start a session above its starter's effort and model, so a session using it runs at the highest it hands out.
 - Before fixing a bug, read the git history of the code involved.
@@ -33,11 +33,11 @@
 
 ## Testing
 
-- Run `node scripts/test.mjs` for foundation or shared behavior changes, and `node scripts/build.mjs` for any code change; it runs the formatting, lint and type checks.
+- Run `node scripts/test.mjs` for foundation or shared behavior changes, and `node scripts/build.mjs` for any code change.
   [Checks](docs/development.md#checks) lists what each covers, focused test commands, and the formatter.
 - Run the [live test](docs/development.md#live-test) for platform-specific changes, which [platformPaths](scripts/land-lock.mjs) marks (add any it lacks); only a release's [CI](docs/development.md#ci) runs it on Windows.
 - Test every new feature end to end on Linux, as a user would, before reporting it done.
-- Reproduce bugs and test features end to end from a [test scenario](docs/development.md#test-scenarios).
+- Reproduce bugs and test features in screens and flows end to end from a [test scenario](docs/development.md#test-scenarios), driving each check in one script.
   When none fits, add a scenario, game variant or stand-in mode there instead of building a private kit of games, profiles, providers or drivers.
 - Turn each bug's reproduction into a test that fails without the fix and commit it with the fix, unless the bug is a kind the skip rule below lists.
 - Give each new test a concrete failure it catches, at the cheapest level that catches it reliably: extend an overlapping case when it stays readable, keep application tests to a few critical journeys, and test parsing, reconciliation and other isolated logic directly.

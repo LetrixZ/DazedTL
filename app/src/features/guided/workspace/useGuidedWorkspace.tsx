@@ -834,7 +834,9 @@ export function useGuidedWorkspace({
                   (item) => item.id === request.runId,
                 );
                 if (!run) throw new Error("That run is no longer saved.");
-                setResume(run);
+                if (request.kind === "resume") setResume(run);
+                else if (run.approval) setSubmission(run);
+                else throw new Error("That run no longer waits for approval.");
               }
             },
             "",

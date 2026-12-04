@@ -1262,6 +1262,19 @@
     }
   }
 
+  /** Opens screen `name` the way the game does: a shop with goods to
+   * sell, and SceneGlossary's screen, which reads the glossary its opener
+   * chose and stops the game without one, on the game's first glossary,
+   * as its menu command and GLOSSARY_CALL choose it. */
+  function openScreen(name) {
+    if (name === "Scene_Glossary" && $gameParty.setSelectedGlossaryType) {
+      $gameParty.clearGlossaryIndex();
+      $gameParty.setSelectedGlossaryType(null, 0);
+    }
+    SceneManager.push(window[name]);
+    if (name === "Scene_Shop") SceneManager.prepareNextScene(goods(), false);
+  }
+
   /** Opens one screen with every list's rows shown in turn and sends its
    * boxes; a screen that would not open is a box unseen. */
   async function survey(name, config) {
@@ -1276,8 +1289,7 @@
       if (name === "Scene_Battle") return await surveyBattle(config);
       if (typeof window[name] !== "function")
         return unseen(name, `The game has no ${name}.`);
-      SceneManager.push(window[name]);
-      if (name === "Scene_Shop") SceneManager.prepareNextScene(goods(), false);
+      openScreen(name);
       if (!(await until(() => isScene(name), 10)))
         return unseen(
           name,
@@ -2326,9 +2338,7 @@
   }
 
   stops.shop = async () => {
-    const goods_ = goods();
-    SceneManager.push(Scene_Shop);
-    SceneManager.prepareNextScene(goods_, false);
+    openScreen("Scene_Shop");
     if (
       !(await until(() => isScene("Scene_Shop") && activeWindows().length, 20))
     )
@@ -2362,7 +2372,7 @@
       }
     }
     await leave("Scene_Map");
-    return { status: "done", note: `${goods_.length} goods` };
+    return { status: "done", note: `${goods().length} goods` };
   };
 
   /** Fights with the first command of each window, or a skill now and then,
@@ -2517,7 +2527,7 @@
       // A screen that fails keeps its name here, so its errors and a crash
       // name it.
       doing(`screen ${name}`);
-      SceneManager.push(window[name]);
+      openScreen(name);
       if (await until(() => isScene(name), 10)) {
         await settle();
         await exploreScene(name);
@@ -2666,7 +2676,7 @@
     } else if (step.do === "scene") {
       if (typeof window[step.scene] !== "function")
         return { status: "failed", note: `The game has no ${step.scene}.` };
-      SceneManager.push(window[step.scene]);
+      openScreen(step.scene);
       if (await until(() => isScene(step.scene), 10)) {
         await settle();
         const part = await exploreScene(step.scene);

@@ -10,6 +10,7 @@ from contextlib import closing
 from functools import lru_cache
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from dazedtl.freshness import Digests, signature, signature_settled
@@ -27,6 +28,8 @@ BATCH_ENDED = {
     "canceled",
     "abandoned",
 }
+# The states a run's worker leaves it in for good; any other is still working.
+RUN_ENDED = frozenset({"complete", "failed", "stopped", "interrupted", "canceled"})
 
 # The engine's names pass translates the speakers of every file in one list and
 # records its requests under this name (engine util/speakers.NAMES_FILE).
@@ -227,6 +230,7 @@ _FIELDS = (
     "clarification_of",
     "retry_of",
     "kept_lines",
+    "lines",
 )
 
 
@@ -319,6 +323,7 @@ def _read_ledger(root, consumed, filename):
                 "response",
                 "raw_response",
                 "kept_lines",
+                "lines",
             ):
                 entry[key] = json.loads(entry[key]) if entry[key] is not None else None
             params = entry.pop("params")
@@ -1133,9 +1138,18 @@ def request_view(root, job):
     from .request_scope import requests as source_requests
 
     rows = []
+    # What an ended Batch left of each line (line_record), which opening a
+    # file reads without this queue.
+    notes = None
+    if job.get("mode") == "batch" and job.get("status") in RUN_ENDED:
+        from .line_record import Notes
+
+        notes = Notes(job)
 
     def add(items, ledger, offset=0):
         for item in items:
+            if notes is not None:
+                notes.add(item)
             lines = file_lines(item)
             row = {
                 "index": item["index"] + offset,
@@ -1178,6 +1192,7 @@ def request_view(root, job):
         "files": file_requests(latest, receipts),
         "attention": attention(latest),
         "revision": digest(groups)[:16],
+        "lines": notes.record() if notes is not None else None,
     }
 
 
@@ -1860,47 +1875,78 @@ def payload(root, index, job=None, prepared=False):
     such as an unconfirmed submission, as in the request rows. Prepared
     numbers only the queue, as its submission review counts it, without the
     Live names pass before a Batch."""
-    job = job or {}
     if type(index) is not int or index < 0:
         raise ValueError("Choose a valid request index.")
-    requests = queue(root)
-    if prepared and not requests:
-        raise ValueError("This run kept no prepared requests to preview.")
-    names = [] if prepared else queued_names(root, requests)
-    total = len(names) + len(requests)
-    if index < len(names):
-        return ledger_payload(root, names, index, total)
-    if requests:
-        keys = list(requests)
-        position = index - len(names)
-        if position >= len(keys):
-            raise ValueError("This request is no longer available.")
-        key = keys[position]
-        entry = requests[key]
-        from .request_scope import requests as source_requests
+    return Payloads(root, job, prepared).get(index)
 
-        row = next(
-            item for item in source_requests(root, job) if item["index"] == position
-        )
-        history = saved(evidence_root(root), "batch_history.json").get("batches", [])
-        custom_id = next(
-            (
-                custom
-                for batch in history
-                for custom, value in batch.get("custom_ids", {}).items()
-                if value == key
-            ),
-            None,
-        )
-        error = next(
-            (
-                error
-                for batch in history
-                for error in (batch.get("provider_errors") or [])
-                if custom_id is not None and error.get("custom_id") == custom_id
-            ),
-            None,
-        )
+
+class Payloads:
+    """A run's saved requests as payload reads each, reading what they share,
+    such as the run's request rows and Batch history, once: reading every
+    request costs about what reading one does."""
+
+    def __init__(self, root, job=None, prepared=False):
+        self.root = root
+        self.job = job or {}
+        self.requests = queue(root)
+        if prepared and not self.requests:
+            raise ValueError("This run kept no prepared requests to preview.")
+        self.names = [] if prepared else queued_names(root, self.requests)
+        self.keys = list(self.requests)
+        self.ledger = None
+        if self.requests:
+            self.total = len(self.names) + len(self.requests)
+        else:
+            self.ledger = ledger_records(root)
+            if self.ledger is None:
+                raise ValueError(
+                    "Exact payloads were not recorded for this older Live run."
+                )
+            self.total = len(self.ledger)
+        self._shared = None
+
+    def shared(self):
+        if self._shared is None:
+            from .batch_refusals import records as clarification_records
+            from .request_scope import requests as source_requests
+
+            history = saved(evidence_root(self.root), "batch_history.json").get(
+                "batches", []
+            )
+            custom_ids, errors = {}, {}
+            for batch in history:
+                for custom, value in batch.get("custom_ids", {}).items():
+                    custom_ids.setdefault(value, custom)
+                for error in batch.get("provider_errors") or []:
+                    errors.setdefault(error.get("custom_id"), error)
+            self._shared = SimpleNamespace(
+                rows={
+                    row["index"]: row for row in source_requests(self.root, self.job)
+                },
+                history=history,
+                custom_ids=custom_ids,
+                errors=errors,
+                clarifications=clarification_records(
+                    evidence_root(self.root), details=True
+                ),
+            )
+        return self._shared
+
+    def get(self, index):
+        if index < len(self.names):
+            return ledger_payload(self.root, self.names, index, self.total)
+        if not self.requests:
+            return ledger_payload(self.root, self.ledger, index, self.total)
+        position = index - len(self.names)
+        if position >= len(self.keys):
+            raise ValueError("This request is no longer available.")
+        key = self.keys[position]
+        entry = self.requests[key]
+        shared = self.shared()
+        row = shared.rows[position]
+        history = shared.history
+        custom_id = shared.custom_ids.get(key)
+        error = shared.errors.get(custom_id) if custom_id is not None else None
         if error is not None:
             from .provider_responses import stored_reason
 
@@ -1909,7 +1955,7 @@ def payload(root, index, job=None, prepared=False):
             error = {**error, "message": stored_reason(error.get("message"))}
         value = batch_payload(
             index,
-            total,
+            self.total,
             entry,
             custom_id,
             entry["params"],
@@ -1920,25 +1966,21 @@ def payload(root, index, job=None, prepared=False):
         unused = row.get("unused")
         if unused:
             # Link only the requests whose validated responses the file uses.
-            states = {
-                item["index"]: item["state"] for item in source_requests(root, job)
-            }
             unused = {
                 **unused,
                 "appliedRequests": [
-                    number + len(names)
+                    number + len(self.names)
                     for number in unused["appliedRequests"]
-                    if states.get(number) in {"validated", "saved"}
+                    if number in shared.rows
+                    and shared.rows[number]["state"] in {"validated", "saved"}
                 ],
             }
         value["unused"] = unused
         value["keptLines"] = row.get("keptLines")
         from dazedtl.translation.refusals import MESSAGE, refused
 
-        from .batch_refusals import records as clarification_records
-
         attempts, responses = [], []
-        for record in clarification_records(evidence_root(root), details=True):
+        for record in shared.clarifications:
             matching = [
                 (batch, item)
                 for batch in record["batches"]
@@ -1964,7 +2006,7 @@ def payload(root, index, job=None, prepared=False):
                 )
                 detail = batch_payload(
                     index,
-                    total,
+                    self.total,
                     entry,
                     original_id,
                     entry["params"],
@@ -1995,7 +2037,7 @@ def payload(root, index, job=None, prepared=False):
                 error = row.get("error") if response is not None else None
                 detail = batch_payload(
                     index,
-                    total,
+                    self.total,
                     entry,
                     item["custom_id"],
                     item["params"],
@@ -2015,10 +2057,6 @@ def payload(root, index, job=None, prepared=False):
             value["exact"] = {"original": value["exact"], "clarifications": attempts}
         value["responseAttempts"] = responses
         return value
-    rows = ledger_records(root)
-    if rows is None:
-        raise ValueError("Exact payloads were not recorded for this older Live run.")
-    return ledger_payload(root, rows, index, len(rows))
 
 
 def ledger_bodies(root, rows):

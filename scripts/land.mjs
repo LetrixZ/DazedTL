@@ -5,7 +5,8 @@
 // push of dev runs CI's checks on Windows, the next landing says when they
 // are red and goes on, and the next release runs all of CI on Windows before
 // it ships (release.mjs). Runs on Linux and macOS.
-// A wait on the user's DazedTL or a slow landing lock is told to the user on
+// It waits only for a DazedTL started before launches ran a checkout's app
+// from its copy (run-copy.mjs). That wait or a slow landing lock is told to the user on
 // the desktop too, since agents run this in the background. Each landing carries a record of its evaluation by an agent
 // other than its author, or of its author's checked criteria where the
 // evaluation rule (land-lock.mjs evaluationDue) calls for none, kept in the
@@ -26,7 +27,7 @@
 // or a check failed and 2 on a merge conflict. --finish never waits without
 // a limit: it exits 3 when dev moved after the hand-off's checks, so the
 // worker merges dev and hands off again, 4 at once while the user's DazedTL
-// runs from the main checkout, and 5 when the main checkout cannot take it
+// runs from the main checkout itself rather than its copy, and 5 when the main checkout cannot take it
 // now, such as with uncommitted changes or while another session holds the
 // lock over 10 minutes.
 import fs from "node:fs";
@@ -59,7 +60,7 @@ import {
   reviewLog,
   withLock,
 } from "./land-lock.mjs";
-import { repository } from "./release.mjs";
+import { mirrorTargets } from "./release.mjs";
 import { variants } from "./testkit/games.mjs";
 import { e2eOptions, scenarioOptions } from "./testkit/options.mjs";
 import { failureReport, tail, testsWithRetry } from "./testkit/retry.mjs";
@@ -70,7 +71,7 @@ const appPoll = 30_000;
 const pushRetry = 60_000;
 const pushTimeout = 5 * 60_000;
 const icon = path.join(import.meta.dirname, "..", "resources", "icon.png");
-const reviewShape = `{"reviewer": "independent", "reviews": 1, "head": "<hash of the last commit evaluated>", "e2e": ["<scenario> [--game <variants>]", "live"], "findings": [{"summary": "...", "severity": "blocking", "outcome": "fixed", "review": 1}, {"summary": "...", "severity": "minor", "outcome": "fixed", "review": 2}]}, or where no evaluation is due, {"reviewer": "none", "head": "<hash>", "criteria": ["<each criterion you checked>"], "e2e": [...]}`;
+const reviewShape = `{"reviewer": "independent", "reviews": 1, "head": "<hash of the last commit evaluated>", "e2e": ["<scenario> [--game <variants>]", "live"], "findings": [{"summary": "...", "severity": "blocking", "outcome": "fixed", "review": 1}, {"summary": "...", "severity": "blocking", "outcome": "fixed", "review": 2}]}, or where no evaluation is due, {"reviewer": "none", "head": "<hash>", "criteria": ["<each criterion you checked>"], "e2e": [...]}`;
 /** The finding kinds of records from before findings carried a severity. */
 const olderKinds = ["bug", "risk", "quality"];
 /** The subject of the commit holding what the formatter changed. */
@@ -439,13 +440,17 @@ export function untrailedFixes(git, base, then = "") {
   ].join("\n");
 }
 
-/** Whether the user's own DazedTL runs from the main checkout. */
+/**
+ * Whether the user's own DazedTL runs from the main checkout itself, as one
+ * started before launches used the checkout's copy does, or one whose copy
+ * could not be made: its backend loads code from files a landing rewrites.
+ */
 export function appRunning(
   /** @type {string} */ main,
   /** @type {string} */ processes,
 ) {
-  const electron = path.join(main, "app", "node_modules", "electron");
-  return processes.split("\n").some((line) => line.includes(electron));
+  const backend = path.join(main, "backend", "dazedtl", "api", "server.py");
+  return processes.split("\n").some((line) => line.includes(backend));
 }
 
 /**
@@ -458,11 +463,11 @@ export function appRunning(
 export async function waitForApp(main, { processes, wait }, tell) {
   if (!appRunning(main, processes())) return false;
   tell(
-    `Your DazedTL is open from ${main}; this lands when it closes (checking every ${appPoll / 1000} s).`,
+    `Your DazedTL runs from ${main} itself; this lands once you close or restart it (checking every ${appPoll / 1000} s).`,
   );
   do await wait(appPoll);
   while (appRunning(main, processes()));
-  tell("Your DazedTL closed; landing now.");
+  tell("Your DazedTL no longer runs from the checkout; landing now.");
   return true;
 }
 
@@ -502,21 +507,6 @@ function notifyDesktop(
     "error",
     () => {},
   );
-}
-
-/**
- * Where each mirror is pushed: the "all" remote's push URL for it, which
- * holds the SSH address, or else the URL release/mirrors.json names.
- * @param {{ name: string, url: string }[]} list
- * @param {string[]} pushUrls
- */
-export function pushTargets(list, pushUrls) {
-  return list.map((mirror) => ({
-    name: mirror.name,
-    url:
-      pushUrls.find((url) => repository(url) === repository(mirror.url)) ??
-      mirror.url,
-  }));
 }
 
 /**
@@ -926,20 +916,6 @@ async function runChecks(deps, top, branch, time) {
 }
 
 /**
- * Where dev is pushed: the mirrors the main checkout's release/mirrors.json
- * names, at the "all" remote's push URLs. Read before dev moves, so a branch
- * never chooses where its own landing is pushed.
- * @param {ReturnType<typeof gitIn>} atMain
- * @param {string} main
- */
-function mirrorTargets(atMain, main) {
-  const pushUrls = lines(
-    atMain(["remote", "get-url", "--push", "--all", "all"]).stdout,
-  );
-  return pushTargets(mirrors(main), pushUrls);
-}
-
-/**
  * Fast-forwards the main checkout's dev to `head`. Returns null once it
  * moved, else why not: "busy" while the main checkout is off dev or has
  * changes, which clears by itself; "moved" when dev moved past the landing;
@@ -1087,6 +1063,7 @@ async function underLock(
 
   // The fast-forward rewrites the files the user's DazedTL runs from.
   if (await waitForApp(main, deps, tell)) time.lap("app wait");
+  // Read before dev moves, so a branch never chooses where it is pushed.
   const targets = mirrorTargets(atMain, main);
   const refused = moveDev(atMain, main, head);
   if (refused) return outcome(1, ...refused.report);
@@ -1273,7 +1250,7 @@ function sealedGit(/** @type {string} */ cwd) {
 }
 
 const appOpenLine = (/** @type {string} */ main) =>
-  `Your DazedTL is open from ${main}; nothing landed. Finish again once it closes.`;
+  `Your DazedTL runs from ${main} itself; nothing landed. Finish again once it is closed or restarted.`;
 
 /**
  * Lands the hand-off in `dir` on the main checkout's dev, with the review

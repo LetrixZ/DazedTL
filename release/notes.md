@@ -10,6 +10,12 @@
 - **Translate:** Assistant-led knows the SAS5 engine, with tools for its .sec5 text, .exe UI resources and .iar images, and keeps ASCII tildes.
 - **Release:** while a ZIP build packs a large file, it now shows how much of that file is written.
 - **Checkpoints:** your assistant can now correct a game version recorded wrong or as `initial-unversioned`, and every checkpoint stays as it was.
+- **Lines:** a sidebar page lists every line of the game beside its translation, file by file, with search across files and a Not translated filter.
+- **Lines:** a line not yet translated says why, such as a provider error or a refusal, and the open file sums its reasons.
+- **Lines:** in Guided steps, click a translation to edit it; Save writes the game, and later runs, Apply and Text QA keep your edit.
+- **Lines:** in Assistant-led and Manual too, click a translation to edit it; later runs keep your edit and never send its line again.
+- **Runs:** a run's status and buttons show beside the page title and on Lines; Checkpoints lists paid runs; Save diagnostics writes a bug-report file.
+- **Window title:** a game with Forge installed adds its cheats key after your translator name, such as `| Cheats: F10`.
 
 ### Changed
 
@@ -17,6 +23,7 @@
 - **Translate:** every character is treated as fictional and of no age, and no line is softened over one.
 - **Assistant-led:** your assistant now hands each part of the work, and in Assistant only the translation too, to subagents of its own.
 - **Guided steps:** your assistant now hands each copied task, except Text QA and a thorough Names & glossary task, to a subagent of its own.
+- **Projects:** the app answers faster while a translation runs in a project with a long history of saved runs.
 
 ### Fixed
 
@@ -35,3 +42,8 @@
 - **Images:** an image applied to a decoded folder no longer reads as in the game, nor as changed when its report is read again.
 - **Images:** an image task names each variant family once, so copying a big game's investigation task no longer fails as too large.
 - **Release:** the assistant's patch waits for a GameUpdate repository instead of shipping the updater without one, or builds once GameUpdate is off.
+- **Translate:** a file left at Needs review with lines in Japanese, such as a question or narration, sends them instead of saying Nothing to translate.
+- **Event text:** CBR_eroStatus report lines translated with the `_subject=` pattern now keep quotes, underscores and equals signs without breaking the game's script.
+- **Speaker names:** a speaker scan saved before numbered portrait codes were read now asks to be scanned again, so its names list includes those speakers.
+- **Speaker names:** names shown in 【】 or the name box that hold marks such as ？ or ！ are found and translated in a Batch.
+- **Assistant-led and Text QA:** read `\N[2]` or ？？？ before speech as names and coloured notices as text, like Guided; reviews in progress need preparing again.

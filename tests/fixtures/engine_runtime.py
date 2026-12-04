@@ -415,6 +415,7 @@ try:
             CHOICE_COLLECTION,
             CODE_NAMEPLATES,
             LEFT_ROWS,
+            MARKED_NAMES,
             PAGE_PACKING,
             SAME_LINE_SPEAKERS,
             SOURCE_TEXT,
@@ -1220,7 +1221,7 @@ try:
 
         calls, names = [], []
 
-        def translate(text, history, *args):
+        def translate(text, history, *args, **_places):
             calls.append((deepcopy(text), history))
             return [
                 [
@@ -1232,9 +1233,11 @@ try:
                 [0, 0],
             ]
 
-        def speaker(value):
+        def speaker(value, **_kwargs):
             names.append(value)
             return ["Hana", [0, 0]]
+
+        scan_speaker = parser.getSpeaker
 
         def parse(commands):
             calls.clear()
@@ -1833,6 +1836,126 @@ try:
             with patch.object(parser, "CODE_NAMEPLATES", False):
                 parse(codes)
             assert calls == [(["[Hana]: ね。"], "")], calls
+            # With First-line names on, a v6 run read any short row before
+            # speech as its speaker, a question before its note or narration
+            # before a quote included. The speaker step never collects such a
+            # row and a Batch keeps it as it is, so it stayed in Japanese and
+            # Translate found nothing to send. Under v7 a short row is read as
+            # a speaker only when the speaker step can resolve it, as the
+            # export lists it.
+            v6 = {**letters, "leftRows": "event-left-rows-v6"}
+            question = "お風呂で体の汚れを落としますか？"
+            note = "（体の精液がすべて洗い流されます）"
+            narration = "肝心の異形生命体はというと、長年目を付けていた好みのメスが"
+            quoted = "「ついに自分のモノになった」と思ったらしく、"
+            with patch.object(parser, "FIRSTLINESPEAKERS", True):
+                for rows in ((question, note), (narration, quoted)):
+                    message = [name(""), *(command(401, [row]) for row in rows)]
+                    (block,) = blocks.blocks(message)
+                    assert [
+                        (text.rows, text.name)
+                        for text in blocks.sent_texts(
+                            message,
+                            block,
+                            blocks.Reading.of({"FIRSTLINESPEAKERS": True}),
+                        )
+                    ] == [((1, 2), "")]
+                    speech = rows[1].replace("「", '"').replace("」", '"')
+                    for generation, sent, named in (
+                        (v6, [f"[Hana]: {speech}"], [rows[0]] * 2),
+                        (newer, [f"{rows[0]}\n{speech}"], []),
+                    ):
+                        configure_states({"engine": "MVMZ"}, temporary, generation)
+                        result = parse(message)
+                        assert calls == [(sent, "")] and names == named, (calls, names)
+                # The rows a v6 Batch left: its note translated, the question
+                # written back as its own source. A v7 run sends it alone.
+                left = [
+                    name(""),
+                    command(401, [question], _original=question, _rows=1),
+                    command(
+                        401, ["(It washes away the semen.)"], _original=note, _rows=1
+                    ),
+                ]
+                configure_states({"engine": "MVMZ"}, temporary, v6)
+                parse(left)
+                assert calls == [] and names == [question] * 2, (calls, names)
+                configure_states({"engine": "MVMZ"}, temporary, newer)
+                result = parse(left)
+                assert calls == [([question], "")] and names == [], (calls, names)
+                assert [
+                    (c["parameters"][0], c.get("_original"), c.get("_rows"))
+                    for c in result[1:-1]
+                ] == [("Hello.", question, 1), (*left[2]["parameters"], note, 1)], (
+                    result
+                )
+            # A notice between colour codes was read as a coloured nameplate
+            # whatever First-line names says, and stayed in Japanese the same
+            # way. Under v7 it is read as one only when the speaker step can
+            # resolve it.
+            notice = "\\c[20]研究所内に異形生命体が放牧されました。\\c[0]"
+            battle = "※戦闘にはなりません。"
+            coloured = [
+                name(""),
+                command(401, [notice], _original=notice, _rows=1),
+                command(
+                    401, ["*This will not lead to battle."], _original=battle, _rows=1
+                ),
+            ]
+            configure_states({"engine": "MVMZ"}, temporary, v6)
+            parse(coloured)
+            assert calls == [] and names == [notice[6:-5]] * 2, (calls, names)
+            configure_states({"engine": "MVMZ"}, temporary, newer)
+            result = parse(coloured)
+            assert calls == [([notice], "")] and names == [], (calls, names)
+            assert [(c["parameters"][0], c.get("_original")) for c in result[1:-1]] == [
+                ("Hello.", notice),
+                (*coloured[2]["parameters"], battle),
+            ], result
+            # The speaker step's scan checked every name it was given with
+            # plausible_speaker, so it never collected a name the game marks
+            # in 【】 or the name box that holds a ？, ！ or …, such as
+            # 【スライム？】, and a Batch kept it in Japanese. A run from
+            # marked-names-v1 and the Guided speaker scan collect a marked
+            # name holding source text and check only a name a row's shape
+            # suggests, such as a question or a coloured notice.
+            scan = [
+                name(""),
+                command(401, ["【スライム？】"]),
+                command(401, ["「ねえ」"]),
+                name("ボブ！"),
+                command(401, ["おい。"]),
+                name(""),
+                command(401, ["【リナ…】「待って」"]),
+                name(""),
+                command(401, [question]),
+                command(401, [note]),
+                name(""),
+                command(401, [notice]),
+                command(401, [battle]),
+            ]
+            marked = {**newer, "markedNames": MARKED_NAMES}
+            for generation, guided, collected in (
+                (newer, False, []),
+                (marked, False, ["スライム？", "ボブ！", "リナ…"]),
+                (None, True, ["スライム？", "ボブ！", "リナ…"]),
+            ):
+                configure_states({"engine": "MVMZ"}, temporary, generation)
+                parser._speakerCache.clear()
+                with patch.multiple(
+                    parser,
+                    FIRSTLINESPEAKERS=True,
+                    getSpeaker=scan_speaker,
+                    SPEAKER_PARSE_MODE=True,
+                    SPEAKER_COLLECTED=[],
+                ):
+                    if guided:
+                        parser.MARKED_NAMES = True
+                    parse(scan)
+                    assert parser.SPEAKER_COLLECTED == collected, (
+                        generation,
+                        parser.SPEAKER_COLLECTED,
+                    )
             # Assistant-led's writer keeps each text its own source, so the
             # translation file export lists and a v6 run sends the same texts,
             # each with its own Japanese, under any First-line names setting.
@@ -2018,7 +2141,7 @@ try:
                 FIXTEXTWRAP=True,
                 WIDTH=55,
                 translateAI=extensions.point(
-                    lambda text, *_: [[english for _value in text], [0, 0]]
+                    lambda text, *_, **_places: [[english for _value in text], [0, 0]]
                 ),
             ):
                 result = parse(help_lines)
@@ -2157,7 +2280,10 @@ try:
                 SPACES_108=["text_indicator"],
                 KEEP_356=["D_TEXT [マップ表示名] 24"],
                 translateAI=extensions.point(
-                    lambda text, *_: [[english[value] for value in text], [0, 0]]
+                    lambda text, *_, **_places: [
+                        [english[value] for value in text],
+                        [0, 0],
+                    ]
                 ),
             ):
                 result = parse(
@@ -2202,7 +2328,10 @@ try:
                     {"plugin": "QuestLog", "command": "add", "args": ["title"]}
                 ],
                 translateAI=extensions.point(
-                    lambda text, *_: [[english[value] for value in text], [0, 0]]
+                    lambda text, *_, **_places: [
+                        [english[value] for value in text],
+                        [0, 0],
+                    ]
                 ),
             ):
                 result = parse(
@@ -2236,6 +2365,39 @@ try:
                 ["SignText 3 Old\u00a0sign"],
                 ["<Label:World map>"],
                 ["QuestLog", "add", "追加", {"title": "Quest log", "id": "q1"}],
+            ], result
+            # CBR_eroStatus splits each change on _ and =, reading @_, @= and
+            # @@ as the characters themselves, inside the script's strings: a
+            # subject reads as translated, quotes and all, on its one row.
+            english["「データを弄った人へ」"] = '"For whoever_edited=it" @you\nnow'
+            english["@です"] = "It's @home"
+            with patch.multiple(
+                parser,
+                CODE355655=True,
+                ENABLED_PATTERNS_355655={"_subject="},
+                CUSTOM_355655=[],
+                translateAI=extensions.point(
+                    lambda text, *_, **_places: [
+                        [english[value] for value in text],
+                        [0, 0],
+                    ]
+                ),
+            ):
+                result = parse(
+                    [
+                        command(355, ["$gameSystem.CBR_eroSta_change(["]),
+                        command(655, ['"3_t=14_subject=「データを弄った人へ」",']),
+                        command(655, ['"3_t=15_subject=@@です_x=10",']),
+                        command(655, ['"3_t=16_subject=",']),
+                        command(655, ["]);"]),
+                    ]
+                )
+            assert [row["parameters"][0] for row in result[:5]] == [
+                "$gameSystem.CBR_eroSta_change([",
+                '"3_t=14_subject=\\"For whoever@_edited@=it\\" @@you now",',
+                '"3_t=15_subject=It\'s @@home_x=10",',
+                '"3_t=16_subject=",',
+                "]);",
             ], result
             # VX Ace evaluates a text variable's script with Ruby, where the
             # template literal MV/MZ reads ran a shell command. An Ace
@@ -2287,7 +2449,7 @@ try:
             sources = {True: '"#{name}の部屋";', False: "`${name}の部屋`;"}
             texts = {True: "'#{name}の部屋';", False: "'${name}の部屋';"}
 
-            def variable(text, *_):
+            def variable(text, *_, **_places):
                 requests.extend(text)
                 return [[replies[value] for value in text], [0, 0]]
 
@@ -2335,7 +2497,7 @@ try:
 
             payloads = []
 
-            def queued(text, *_args):
+            def queued(text, *_args, **_places):
                 payloads.append(deepcopy(text))
                 return [deepcopy(text), [0, 0]]
 
@@ -2401,7 +2563,7 @@ try:
             # first visit leaves it untranslated as collect and estimate do.
             menus = []
 
-            def untranslated(text, *_args):
+            def untranslated(text, *_args, **_places):
                 if text == ["特別な品", "やめる"]:
                     menus.append(text)
                 return [list(text), [0, 0]]
@@ -2421,7 +2583,7 @@ try:
             # play order. A reply of the wrong length writes nothing of it.
             sent = []
 
-            def answer(text, history, *_args):
+            def answer(text, history, *_args, **_places):
                 sent.append((list(text), history))
                 packed = isinstance(history, dict) and history["instructions"][
                     0
@@ -2587,7 +2749,7 @@ try:
                 events = [None, {"pages": [{"list": [*commands, command(0, [])]}]}]
                 (folder / "Map001.json").write_text(json.dumps({"events": events}))
 
-            def record(text, history, *_args, glossary_names=()):
+            def record(text, history, *_args, glossary_names=(), **_places):
                 requests.append((list(text), history, glossary_names))
                 return [["EN:" + value for value in text], [0, 0]]
 
@@ -2715,7 +2877,7 @@ try:
                     lambda _reply, sent: [line.replace("やあ", "Hi") for line in sent]
                 ),
                 SPEAKER_CONTEXT=context,
-                getSpeaker=lambda _name: ["Al]Ice", [0, 0]],
+                getSpeaker=lambda _name, **_kwargs: ["Al]Ice", [0, 0]],
             )
             assert got[0][1] == ["Hi"], (context, got)
 
@@ -2915,32 +3077,48 @@ try:
         speaker_glossary = saves / "glossary.txt"
         speaker_glossary.write_text("# Game Characters\n", "utf-8")
 
-        def finalize(*replaced):
+        def finalize(*replaced, names=(("アリス", "Alice"),)):
             parser._speakerCache.clear()
             with (
                 patch.multiple(
                     parser,
                     SPEAKER_PARSE_MODE=True,
-                    SPEAKER_COLLECTED=["アリス"],
+                    SPEAKER_COLLECTED=[source for source, _reply in names],
                     NAMESLIST=[],
                     active_glossary_path=lambda: speaker_glossary,
-                    translateAI=lambda *_args, **_kwargs: [["Alice"], [0, 0]],
+                    translateAI=lambda *_args, **_kwargs: [
+                        [reply for _source, reply in names],
+                        [0, 0],
+                    ],
                 ),
                 patch.object(platform, "replace", *replaced),
                 patch.object(engine_system, "replace", *replaced),
                 redirect_stdout(StringIO()),
             ):
                 saved = parser.finalizeSpeakerParse()
+                pending = parser.pendingSpeakerNames()
             parser._speakerCache.clear()
             left = sorted(path.name for path in saves.iterdir())
             assert left == ["glossary.txt", "translated"], left
-            return saved, "Alice" in speaker_glossary.read_text("utf-8")
+            return saved, pending
 
         def held(*_args):
             raise PermissionError("The glossary is held.")
 
-        assert finalize(held) == (False, False)
-        assert finalize(platform.replace) == (True, True)
+        assert finalize(held) == (False, ["アリス"])
+        assert finalize(platform.replace) == (True, [])
+
+        # A name the game marks reaches this step whatever it holds
+        # (MARKED_NAMES), so a reply holding marks of its own is the nameplate,
+        # not a sentence to cut: ??? (Girl) was cut to nothing and failed the
+        # whole list, and Mina (?) was saved as a row nothing reads back.
+        speaker_glossary.write_text("# Game Characters\n", "utf-8")
+        marked = (
+            ("？？？（少女）", "??? (Girl)"),
+            ("ミナ（？）", "Mina (?)"),
+            ("ボブ", "Bob"),
+        )
+        assert finalize(platform.replace, names=marked) == (True, [])
 
         # New lines get the QA lint fixes that need no reviewer, keeping codes,
         # line breaks and a dakuten apostrophe; a collect pass's untranslated
@@ -5136,9 +5314,15 @@ try:
             prefix = re.match(r"^(\[[^\n]*?\]:\s*)", text)
             return (prefix[1] if prefix else "") + reply
 
-        def answer_all(text, *_args, **_kwargs):
+        # The place each value sent was given, None for one given none.
+        sent_places: list[str | None] = []
+
+        def answer_all(text, *_args, line_places=None, **_kwargs):
             values = list(text) if isinstance(text, list) else [text]
             sent.extend(values)
+            places = [None] * len(values) if line_places is None else line_places
+            assert len(places) == len(values), (values, places)
+            sent_places.extend(places)
             answers = [replied(value) for value in values]
             return [answers if isinstance(text, list) else answers[0], [0, 0]]
 
@@ -5163,11 +5347,13 @@ try:
                 **settings,
             }
             sent.clear()
+            sent_places.clear()
             with (
                 patch.multiple(parser, **options),
                 patch.dict(os.environ, {"DAZED_GAME_ROOT": str(lines_game)}),
                 # As openFiles reads a file, against its staged original.
                 parser._MIRRORS.opened(parser._mirror(file, document)),
+                parser._PLACES.opened(document),
             ):
                 if kind in parsers:
                     result = parsers[kind](document, file)
@@ -5352,7 +5538,40 @@ try:
                             file, document, phase, markers, variables=variables
                         )
                     )
+                    # Where Lines shows each text the engine sends of the
+                    # file. A run's records name a line a request left by the
+                    # place the engine gave it, so each line sent carries its
+                    # own; a speaker's name carries none and is told by its text.
+                    listed = file_lines.lines(
+                        file,
+                        document,
+                        phase,
+                        markers,
+                        variables,
+                        None if phase == "database" else blocks.Reading(),
+                    )
+                    shown = {
+                        file_lines._pointer(paths[0]): text
+                        for line in listed
+                        for (text, _source), paths, name in zip(
+                            line.sent(),
+                            line.places(),
+                            line.names or [""] * len(line.sent()),
+                        )
+                        if not name
+                        and not file_lines.name_box(paths)
+                        and line.kind != "name change"
+                    }
                     sends = engine_pass(file, translated, vxace)
+                    placed = [place for place in sent_places if place is not None]
+                    assert set(placed) <= set(shown), (file, placed)
+                    assert len(set(placed)) == len(placed), (file, placed)
+                    unplaced = {
+                        place: text
+                        for place, text in shown.items()
+                        if place not in placed and holds_source(text)
+                    }
+                    assert not unplaced, (folder.name, file, unplaced)
                     # Players read the names, nicknames and profiles events
                     # change, as the Ace fixture's common event does.
                     changed = [
@@ -5467,6 +5686,69 @@ try:
                 "[Tested 2]: うわっ、うん〇を踏んだ！",
                 "え？",
             ]
+            # A line the user edited by hand to keep Japanese, Sakura (桜),
+            # reads left without its edit and is sent. A run that froze the
+            # edit in the folder its worker runs in (source_text STAGED)
+            # reads the line finished and sends nothing, and a run frozen
+            # before hand edits sends it as it always did.
+            from dazedtl.settings.preferences import HAND_EDITS
+            from util.source_text import STAGED
+
+            def edited():
+                return {
+                    "displayName": "",
+                    "events": [
+                        None,
+                        {
+                            "id": 1,
+                            "name": "",
+                            "note": "",
+                            "pages": [
+                                {
+                                    "list": [
+                                        step(101, "", 0, 0, 2),
+                                        {
+                                            **step(401, "Sakura (桜) bloomed."),
+                                            "_original": "桜が咲いた。",
+                                            "_rows": 1,
+                                        },
+                                        step(0),
+                                    ]
+                                }
+                            ],
+                        },
+                    ],
+                }
+
+            staged = Path.cwd() / STAGED
+            assert not staged.exists()
+            for frozen, hand_edits, sends in (
+                (False, {"handEdits": HAND_EDITS}, True),
+                (True, {"handEdits": HAND_EDITS}, False),
+                (True, {}, True),
+            ):
+                if frozen:
+                    staged.write_text(
+                        json.dumps([["桜が咲いた。", "Sakura (桜) bloomed."]]),
+                        "utf-8",
+                    )
+                configure_states(
+                    {"engine": "MVMZ"},
+                    temporary,
+                    {**policy, "sourceText": SOURCE_TEXT, **hand_edits},
+                )
+                found = engine_pass("Map004.json", edited(), False)
+                assert bool(found) is sends, (frozen, hand_edits, found)
+                left = file_lines.count("Map004.json", edited(), "dialogue", markers)
+                assert left["translated"] == (0 if sends else 1), (
+                    frozen,
+                    hand_edits,
+                    left,
+                )
+                staged.unlink(missing_ok=True)
+            configure_states(
+                {"engine": "MVMZ"}, temporary, {**policy, "sourceText": SOURCE_TEXT}
+            )
             # Translated into Chinese, a line's hanzi are its own text and
             # only its kana read as Japanese left: read as Japanese, every
             # line was sent again and counted left. A name kept letter for

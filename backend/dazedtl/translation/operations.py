@@ -446,6 +446,15 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
         # The staged text holds none of Text QA's corrections, which the
         # write keeps where the game holds them.
         corrections = qa_corrections(guided_folder(workspace, job["project_id"]))
+        # Nor need it hold the user's hand edits, which the write keeps.
+        from .unit_edits import kept
+
+        edits = kept(
+            workspace,
+            job["project_id"],
+            source,
+            {output.relative_to(Path(source).resolve()).as_posix()},
+        )
         if action == "rebase_rpgmaker":
             result = engine.rebase_rpgmaker(
                 source,
@@ -454,10 +463,11 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
                 output,
                 arguments.get("expected_original_commit"),
                 corrections,
+                edits,
             )
         else:
             result = engine.write_rpgmaker(
-                source, original, staged, output, corrections
+                source, original, staged, output, corrections, edits
             )
         outdate_patch(state)
     elif action == "checkpoint":

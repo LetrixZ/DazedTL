@@ -85,15 +85,16 @@ test("a landing waits for a live lock, takes over a dead or unrenewed one and te
   assert.equal(git(["rev-parse", "-q", "--verify", lockRef]).stdout, "");
 });
 
-test("a landing tells the user once when it starts waiting for their DazedTL and once when it closes", async () => {
-  const electron = path.join("/main", "app", "node_modules", "electron");
+test("a landing waits for a DazedTL that runs from the checkout itself, telling the user once when it starts and once when it ends", async () => {
+  const backend = path.join("/main", "backend", "dazedtl", "api", "server.py");
   let polls = 3;
   let waits = 0;
   const told: string[] = [];
   const waited = await waitForApp(
     "/main",
     {
-      processes: () => (polls-- > 0 ? `${electron}/dist/electron .` : ""),
+      processes: () =>
+        polls-- > 0 ? `/main/.venv/bin/python -I -u ${backend}` : "",
       wait: async () => waits++,
     },
     (line) => told.push(line),
@@ -101,15 +102,24 @@ test("a landing tells the user once when it starts waiting for their DazedTL and
   assert.equal(waited, true);
   assert.equal(waits, 3);
   assert.equal(told.length, 2);
-  // A closed DazedTL holds nothing up and tells nothing.
-  assert.equal(
-    await waitForApp(
-      "/main",
-      { processes: () => "", wait: async () => assert.fail() },
-      () => assert.fail(),
-    ),
-    false,
-  );
+  // A closed DazedTL, or one running from the checkout's copy, holds nothing
+  // up and tells nothing, though its Electron is the checkout's.
+  const copy = path.join("/main", ".runtime", "run");
+  for (const processes of [
+    "",
+    [
+      `/main/app/node_modules/electron/dist/electron ${copy}/app`,
+      `${copy}/.venv/bin/python -I -u ${copy}/backend/dazedtl/api/server.py`,
+    ].join("\n"),
+  ])
+    assert.equal(
+      await waitForApp(
+        "/main",
+        { processes: () => processes, wait: async () => assert.fail() },
+        () => assert.fail(),
+      ),
+      false,
+    );
 });
 
 test("a landing's timing line gives the total and each stage reached", () => {
@@ -785,7 +795,7 @@ test("a sandboxed worker hands off a checked branch without writing the main che
     },
     processes: () =>
       appOpen
-        ? `${path.join(main, "app", "node_modules", "electron")}/dist/electron .`
+        ? `python ${path.join(main, "backend", "dazedtl", "api", "server.py")}`
         : "",
     read: null,
     wait: async () => {},
@@ -1007,7 +1017,7 @@ test("the platform rule marks every file a fix for Windows alone changed since 2
     "backend/dazedtl/engine/gameupdate/gameupdate/patch.ps1", // 1082c082
     "backend/dazedtl/engine/data/skills/game-translation/tools/Game Archives/KiriKiri XP3/pack_xp3.py", // bd5b26ca
     "scripts/project.py", // a895322f
-    "scripts/qa_upgrade.py",
+    "scripts/backups.py",
     "scripts/testkit/group.mjs", // aae8644d
     "scripts/testkit/scenarios.mjs",
     ".github/workflows/ci.yml",

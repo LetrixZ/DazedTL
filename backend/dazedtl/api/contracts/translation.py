@@ -522,6 +522,131 @@ class TranslationFileExport(TypedDict):
     glossary: int
 
 
+class RunDiagnostics(TypedDict):
+    """Where a run's diagnostics file was saved and how many requests it
+    holds."""
+
+    path: str
+    requests: int
+
+
+class LinesFile(TypedDict):
+    """A file the Lines page lists (translation/exchange `files`): a Guided
+    game's data file or another method's group, the name its game gives it,
+    the heading it lists under, and its lines and how many are translated.
+    A Guided file's counts are None, where the Translate task's own apply,
+    and so is a group's `translated` until it is counted (LinesFiles
+    `more`)."""
+
+    name: str
+    title: str
+    section: str
+    lines: int | None
+    translated: int | None
+
+
+class LinesWaiting(TypedDict):
+    lines: int
+    files: list[str]
+
+
+class LinesFiles(TypedDict):
+    # What the method still needs before it has lines: its text organized,
+    # or its text file loaded.
+    lacks: Literal["organize", "file"] | None
+    files: list[LinesFile]
+    # Whether some files' translated lines are still to count, which the
+    # next read goes on with.
+    more: bool
+    # Whether the page edits these lines (translation/hand_edits,
+    # unit_edits).
+    editable: bool
+    # An Assistant-led game's lines saved by hand that the game doesn't
+    # hold yet, which its assistant writes in (unit_edits `waiting`), and
+    # the files they are in; None for another method's.
+    waiting: LinesWaiting | None
+
+
+class LinesRow(TypedDict):
+    """A line as a person reads it: where it sits in words (`scene`), who
+    says it or what it is (`label`), its translation, None while it holds
+    none, whether the user edited it by hand, what Lines says beside it
+    (`note`: Game code for text the game reads as code, and Saved, not in
+    the game yet for an edit its assistant writes in, unit_edits `notes`),
+    and for a line that is not translated the sentence saying why
+    (`reason`, translation/left_reason, or that the game's new text dropped
+    their edit)."""
+
+    id: str
+    file: str
+    scene: str
+    label: str
+    source: str
+    translation: str | None
+    translated: bool
+    edited: bool
+    note: str
+    reason: str | None
+
+
+class LinePart(TypedDict):
+    """One text of a line in its editor (translation/hand_edits `view`): a
+    name box (`name`) or the line's text, what the editor opens with
+    (`text`), the text the game holds, which a save names it by (`loaded`),
+    the codes it must keep, drawn as chips, whether it may hold line
+    breaks, and what a choice plugin reads around a choice's label."""
+
+    id: str
+    name: bool
+    source: str
+    text: str
+    loaded: str
+    codes: list[str]
+    breaks: bool
+    before: str
+    after: str
+
+
+class LineEditor(TypedDict):
+    id: str
+    file: str
+    # Why the line can't be edited, empty for one that can.
+    locked: str
+    edited: bool
+    # Why only the words of text the game reads as code change, empty for
+    # plain text (unit_edits `view`).
+    care: str
+    parts: list[LinePart]
+
+
+class LineSave(TypedDict):
+    """A save of a line: the operation that writes it, None where nothing
+    changed, it was saved at once, with what its row says beside it if
+    anything (`saved`, unit_edits `start`), or it was refused, with why
+    (`problem`), the codes the text lacks (`missing`) and the text they
+    are missing from (`part`)."""
+
+    operation: str | None
+    saved: str
+    problem: str
+    missing: list[str]
+    part: str | None
+
+
+class LinesRows(TypedDict):
+    rows: list[LinesRow]
+    # An opened file's lines that are not translated, summed by reason in
+    # words; None of a search across files or a file with none.
+    reasons: str | None
+    # A search found more lines than it lists.
+    more: bool
+    # What the next read passes as `after` for the `left` files this one
+    # didn't reach, on a game too large to search in one read; None once
+    # all are read.
+    next: str | None
+    left: int
+
+
 class ManualLoad(TranslationFileImport):
     loaded: ManualFile
 

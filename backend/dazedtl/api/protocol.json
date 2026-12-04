@@ -1,5 +1,5 @@
 {
-  "version": "2de9b39d39e81c66",
+  "version": "3173030873c2d0f5",
   "methods": {
     "workspace_snapshot": {
       "refresh": false,
@@ -470,6 +470,26 @@
       "duringClose": false
     },
     "project_translation_import": {
+      "refresh": true,
+      "duringClose": false
+    },
+    "project_run_diagnostics": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "project_lines_files": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "project_lines": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "project_line": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "project_line_save": {
       "refresh": true,
       "duringClose": false
     },

@@ -5,10 +5,17 @@ import copy
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from dazedtl.api.contracts.validation import check_response
 from dazedtl.storage import write_json
-from dazedtl.translation import progress_report, translation_file, unit_results
+from dazedtl.translation import exchange as exchange_module
+from dazedtl.translation import (
+    left_reason,
+    progress_report,
+    translation_file,
+    unit_results,
+)
 from dazedtl.translation.exchange import Exchange
 from dazedtl.translation.files import read_json
 from dazedtl.translation.game_update import ABSENT
@@ -16,6 +23,7 @@ from dazedtl.translation.manual import Manual
 from dazedtl.translation.manual import loaded as loaded_file
 from dazedtl.translation.project import WORK
 from dazedtl.translation.results import Results
+from util import hand_edits
 from util import rpgmaker_blocks as blocks
 from util.rpgmaker_blocks import Reading
 
@@ -239,6 +247,236 @@ class TranslationFileTests(unittest.TestCase):
         self.assertFalse((self.game / "gameupdate").exists())
         self.assertTrue((self.game / "README.md").is_file())
 
+    def test_lines_lists_a_units_files_and_finds_their_lines(self):
+        exchange = Exchange(self.service, None)
+        # Until the assistant organizes the text there is nothing to list,
+        # which is no error: the page says what the method still lacks.
+        self.assertEqual(
+            exchange.files(self.identity),
+            {"lacks": "organize", "files": [], "more": False},
+        )
+        self.assertEqual(
+            exchange.rows(self.identity, None, "はい"),
+            {"rows": [], "more": False, "next": None, "left": 0, "reasons": None},
+        )
+        selected = self.project.read()
+        self.service.save(
+            self.identity,
+            selected["revision"],
+            {**selected["options"], "mode": "agent"},
+        )
+        units = WORK + "/work/source-units.json"
+        said = {"kind": "dialogue", "group": "Map001", "speaker": "村長"}
+        write_json(
+            self.game / units,
+            {
+                "version": 1,
+                "units": [
+                    {"id": "m/1", "scene": "Map001/event3/page0", "source": "はい。"}
+                    | said,
+                    {"id": "m/2", "scene": "Map001/event3/page0", "source": "いいえ。"}
+                    | said,
+                    {"id": "m/3", "scene": "Map001/event4/page0", "source": "うん。"}
+                    | {**said, "speaker": None},
+                    {"id": "n/1", "scene": "Map002/event1/page0", "source": "ねえ。"}
+                    | {**said, "group": "Map002"},
+                    {"id": "i/1", "scene": "Items", "group": "Items", "source": "薬"},
+                ],
+            },
+        )
+        run = self.prepared(self.service.organize(self.identity, units))["run"]["id"]
+        # The second map's request gets no reply, so its line stays
+        # untranslated.
+        english = {"m/1": "Yes.", "m/2": "No.", "m/3": "Yeah.", "i/1": "Herb"}
+        _job, plan = self.service.jobs.store.load(run, self.identity)
+        for request in plan["requests"]:
+            if "n/1" not in request["sources"]:
+                Results(self.game).accept(
+                    request,
+                    {identity: english[identity] for identity in request["sources"]},
+                    {"kind": "fixture"},
+                )
+        listed = exchange.files(self.identity)
+        check_response("project_lines_files", listed)
+        self.assertIsNone(listed["lacks"])
+        self.assertEqual(
+            [
+                (file["name"], file["lines"], file["translated"])
+                for file in listed["files"]
+            ],
+            [("Map001", 3, 3), ("Map002", 1, 0), ("Items", 1, 1)],
+        )
+        shown = exchange.rows(self.identity, "Map001")
+        check_response("project_lines", shown)
+        # A scene is named under its file without the file's own name, and a
+        # table that is its own scene has none.
+        self.assertEqual(
+            [
+                (row["scene"], row["label"], row["source"], row["translation"])
+                for row in shown["rows"]
+            ],
+            [
+                ("event3/page0", "村長", "はい。", "Yes."),
+                ("event3/page0", "村長", "いいえ。", "No."),
+                ("event4/page0", "", "うん。", "Yeah."),
+            ],
+        )
+        self.assertEqual(exchange.rows(self.identity, "Items")["rows"][0]["scene"], "")
+        # A search reads every file, by source or by translation whatever
+        # its case, and a filter keeps the lines still to translate.
+        found = exchange.rows(self.identity, None, " YE ")
+        self.assertEqual([row["id"] for row in found["rows"]], ["m/1", "m/3"])
+        self.assertEqual(
+            [row["id"] for row in exchange.rows(self.identity, None, "薬")["rows"]],
+            ["i/1"],
+        )
+        self.assertEqual(
+            [
+                row["id"]
+                for row in exchange.rows(self.identity, None, untranslated=True)["rows"]
+            ],
+            ["n/1"],
+        )
+        self.assertEqual(
+            [
+                [row["id"] for row in exchange.rows(self.identity, *asked)["rows"]]
+                for asked in (("Map001", "はい"), ("Map001", "", True))
+            ],
+            [["m/1"], []],
+        )
+        # Every file's lines are asked for only by a search or the filter.
+        self.assertEqual(
+            exchange.rows(self.identity),
+            {"rows": [], "more": False, "next": None, "left": 0, "reasons": None},
+        )
+        # A line that is not translated says why, an opened file sums its
+        # lines by reason, and a search's rows say theirs too.
+        unsent = left_reason.sentence(left_reason.NOT_SENT)
+        asked = exchange.rows(self.identity, "Map002")
+        self.assertEqual(
+            (asked["rows"][0]["reason"], asked["reasons"]),
+            (unsent, "1 line left: not sent yet"),
+        )
+        self.assertEqual((shown["rows"][0]["reason"], shown["reasons"]), (None, None))
+        self.assertEqual((found["rows"][0]["reason"], found["reasons"]), (None, None))
+        self.assertEqual(
+            exchange.rows(self.identity, None, "ねえ")["rows"][0]["reason"], unsent
+        )
+        with self.assertRaisesRegex(ValueError, "doesn't list this file"):
+            exchange.rows(self.identity, "Map999")
+        # A search across files stops at its limit and says more matched.
+        with patch.object(exchange_module, "SEARCH_LIMIT", 1):
+            self.assertEqual(
+                (
+                    [
+                        row["id"]
+                        for row in exchange.rows(self.identity, None, "ye")["rows"]
+                    ],
+                    exchange.rows(self.identity, None, "ye")["more"],
+                    exchange.rows(self.identity, None, "薬")["more"],
+                ),
+                (["m/1"], True, False),
+            )
+        # A large game's search answers a few files per read, each naming
+        # where the next goes on, and together they find what one read does.
+        with patch.object(exchange_module, "BUDGET", 0):
+            found, after = [], None
+            for _read in range(3):
+                part = exchange.rows(self.identity, None, "e", after=after)
+                found.append(([row["id"] for row in part["rows"]], part["left"]))
+                after = part["next"]
+            self.assertEqual(
+                (found, after), ([(["m/1", "m/3"], 2), ([], 1), (["i/1"], 0)], None)
+            )
+            with patch.object(exchange_module, "SEARCH_LIMIT", 2):
+                part = exchange.rows(self.identity, None, "e")
+                last = exchange.rows(self.identity, None, "e", after=part["next"])
+                last = exchange.rows(self.identity, None, "e", after=last["next"])
+            self.assertEqual(
+                (last["rows"], last["more"], last["next"]), ([], True, None)
+            )
+        counts = lambda value: [file["translated"] for file in value["files"]]
+        # A large game's files are counted a few per read, so no read holds
+        # the backend long: each gives the counts so far and says more are
+        # left, and the last one is complete.
+        with patch.object(exchange_module, "BUDGET", 0):
+            slow = Exchange(self.service, None)
+            reads = [slow.files(self.identity) for _read in range(3)]
+        self.assertEqual(
+            [(counts(read), read["more"]) for read in reads],
+            [([3, None, None], True), ([3, 0, None], True), ([3, 0, 1], False)],
+        )
+        # Each file's translations are read once and kept until a receipt
+        # holding its lines is saved: the second map's reply costs only that
+        # map's lines, and every file reads as the whole game's export does.
+        read = []
+        whole = unit_results._translations
+
+        def spy(results, listing, found, units, *rest):
+            read.append({unit["group"] for unit in units})
+            return whole(results, listing, found, units, *rest)
+
+        with patch.object(unit_results, "_translations", spy):
+            exchange.files(self.identity)
+            exchange.rows(self.identity, "Map001")
+            self.assertEqual(read, [])
+            for request in plan["requests"]:
+                if "n/1" in request["sources"]:
+                    Results(self.game).accept(
+                        request, {"n/1": "Hey."}, {"kind": "fixture"}
+                    )
+            self.assertEqual(counts(exchange.files(self.identity)), [3, 1, 1])
+            self.assertEqual(read, [{"Map002"}])
+        _record, _root, _pair, lines = exchange._found(self.identity)
+        self.assertEqual(
+            {
+                row["id"]: row["translation"]
+                for name in ("Map001", "Map002", "Items")
+                for row in lines.rows(name)
+            },
+            {row["id"]: row["translation"] for row in lines.lines()},
+        )
+        # A units file written again is read again.
+        document = read_json(self.game / units)
+        document["units"].append(
+            {"id": "i/2", "scene": "Items", "group": "Items", "source": "剣"}
+        )
+        write_json(self.game / units, document)
+        self.assertEqual(
+            [file["lines"] for file in exchange.files(self.identity)["files"]],
+            [3, 1, 2],
+        )
+
+    def test_lines_shows_a_manual_projects_file_once_it_is_loaded(self):
+        self.engine.git_status = lambda *_args: {}
+        self.projects.choose_method(self.identity, "manual")
+        exchange = Exchange(self.service, None)
+        self.assertEqual(
+            exchange.files(self.identity),
+            {"lacks": "file", "files": [], "more": False},
+        )
+        source = self.file(
+            "extracted.json",
+            [
+                line("a/1", "はい。", "Yes.", kind="dialogue", speaker="リリ"),
+                line("b/1", "いいえ。", kind="dialogue", speaker="リリ"),
+            ],
+        )
+        Manual(self.service).load(self.identity, str(source))
+        listed = exchange.files(self.identity)["files"]
+        self.assertEqual(
+            [(file["name"], file["lines"], file["translated"]) for file in listed],
+            [("a", 1, 1), ("b", 1, 0)],
+        )
+        self.assertEqual(
+            [
+                (row["label"], row["source"], row["translation"], row["translated"])
+                for name in ("a", "b")
+                for row in exchange.rows(self.identity, name)["rows"]
+            ],
+            [("リリ", "はい。", "Yes.", True), ("リリ", "いいえ。", None, False)],
+        )
+
     def test_an_import_lands_on_lines_whose_id_and_source_match(self):
         selected = self.project.read()
         self.service.save(
@@ -275,6 +513,19 @@ class TranslationFileTests(unittest.TestCase):
             encoding="utf-8",
         )
         exchange = Exchange(self.service, None)
+        # Two lines edited by hand: the import gives one other words, the
+        # user's newer word on it, and refuses the other, whose edit stays.
+        for identity, loaded, text in (
+            ("a/2", "No.", "Nah."),
+            ("a/1", "\\C[2]Yes\\C[0].", "\\C[2]Yes\\C[0]!"),
+        ):
+            said = exchange.edit(
+                self.identity,
+                "a",
+                identity,
+                [{"id": identity, "loaded": loaded, "text": text}],
+            )
+            self.assertEqual(said["problem"], "", identity)
         exchange.export(self.identity, str(self.root / "shared.json"))
         shared = read_json(self.root / "shared.json")
         self.assertEqual(
@@ -338,12 +589,13 @@ class TranslationFileTests(unittest.TestCase):
         self.assertEqual(
             exported,
             {
-                "a/1": "\\C[2]Yes\\C[0].",
+                "a/1": "\\C[2]Yes\\C[0]!",
                 "a/2": "Nope.",
                 "a/3": "-Chapter One-",
                 "b/1": "Yeah.",
             },
         )
+        self.assertEqual(list(hand_edits.read(self.game, "len")), ["a/1"])
         glossary = (self.game / ".dazedtl/glossary.txt").read_text(encoding="utf-8")
         self.assertIn("ミカ (Mika)", glossary)
         self.assertIn("リリ (Lili) - female", glossary)
@@ -592,8 +844,17 @@ class _Inputs:
                 return self.path(group, name)
         return self.game / "data" / name
 
+    def game_copy(self, name):
+        return self.game / "data" / name
+
     def original_document(self, _name):
         return self.original
+
+    def original_names(self, names, **_options):
+        return {name: self.original["displayName"] or None for name in names}
+
+    def identities(self, names):
+        return {name: {"original": "blob"} for name in names}
 
     def drawn_variables(self, _names):
         return frozenset()
@@ -609,13 +870,22 @@ class _Inputs:
 class _Guided:
     def __init__(self, game, folder, original=ORIGINAL, options=None):
         self.native = {
+            "id": "game",
             "source": str(game),
             "phase1_comments": False,
             "engine_options": options or {},
         }
         self.working = _Inputs(folder, game, original)
         self.backend = type(
-            "Backend", (), {"phase_files": lambda _self, _native, phase: []}
+            "Backend",
+            (),
+            {
+                "phase_files": lambda _self, _native, phase: [],
+                "guided_titles": lambda _self, _native: {"Map001.json": "Village"},
+                "workflows": type(
+                    "Workflows", (), {"folder": lambda _self, _id: folder}
+                )(),
+            },
         )()
         self.idled = 0
 
@@ -701,6 +971,157 @@ class GuidedLineTests(unittest.TestCase):
                 **{identity: row["translation"] for identity, row in exported.items()},
                 f"{head}/9": '"Goodbye."',
             },
+        )
+
+    def test_lines_shows_a_file_as_translate_counts_its_lines(self):
+        from dazedtl.translation import file_lines
+        from dazedtl.translation.guided_lines import GuidedLines
+
+        # The map's own name is translated, so only the original game file
+        # says what it was.
+        translated = {**copy.deepcopy(TRANSLATED), "displayName": "Village"}
+        original = {**copy.deepcopy(ORIGINAL), "displayName": "はじまりの村"}
+        lines = GuidedLines(self.game("mine", translated, original), "mine", PAIR, True)
+        self.assertEqual(
+            lines.listing(),
+            [
+                {
+                    "name": "Map001.json",
+                    "title": "Village",
+                    "section": "Maps & events",
+                    "lines": None,
+                    "translated": None,
+                }
+            ],
+        )
+        rows = lines.rows("Map001.json")
+        # A message is one row under the speaker its name box names, each
+        # choice is a row, and the lines of an event page share its heading.
+        page = "EV001 \u00b7 Page 1"
+        self.assertEqual(
+            [
+                (row["scene"], row["label"], row["source"], row["translation"])
+                for row in rows
+            ],
+            [
+                (page, "リリ", "こんにちは。\n元気？", "Hello.\nHow are you?"),
+                (page, "Choice", "はい", "Yes"),
+                (page, "Choice", "いいえ", "No"),
+                (page, "", "さようなら。", None),
+                ("Map properties", "Map name", "はじまりの村", "Village"),
+            ],
+        )
+        counted = file_lines.count(
+            "Map001.json", translated, "dialogue", frozenset(), lambda: original
+        )
+        # The count's own reader adds the translated map name it keeps
+        # apart, as these rows do.
+        self.assertEqual(
+            (len(rows), sum(row["translated"] for row in rows), counted["mapName"]),
+            (counted["lines"] + 1, counted["translated"] + 1, "Village"),
+        )
+        # An event is numbered by its own ID, which a VX Ace map's list
+        # doesn't hold it at, after the name the game gives it.
+        ace = copy.deepcopy(ORIGINAL)
+        ace["events"] = [{**ace["events"][1], "id": 7, "name": "村長"}]
+        shown = GuidedLines(self.game("ace", ace, ace), "ace", PAIR, True)
+        self.assertEqual(
+            {row["scene"] for row in shown.rows("Map001.json")},
+            {"村長 (EV007) \u00b7 Page 1"},
+        )
+        with self.assertRaisesRegex(ValueError, "doesn't list this file"):
+            lines.rows("Map002.json")
+        # A file's rows are read once and kept, for a search across a large
+        # game's files, until the file is written again.
+        guided = self.game("kept", translated, original)
+        first = GuidedLines(guided, "kept", PAIR, True).rows("Map001.json")
+        self.assertIs(
+            GuidedLines(guided, "kept", PAIR, True).rows("Map001.json"), first
+        )
+        retitled = {**translated, "displayName": "Hamlet"}
+        write_json(guided.working.newest("Map001.json"), retitled)
+        self.assertEqual(
+            GuidedLines(guided, "kept", PAIR, True).rows("Map001.json")[-1][
+                "translation"
+            ],
+            "Hamlet",
+        )
+
+    def test_lines_keeps_text_qas_corrections_and_a_translation_file_none(self):
+        from dazedtl.translation import guided_lines
+
+        guided = self.game("qa", TRANSLATED)
+        guided.working.prepare(["Map001.json"])
+        game = guided.working.game_copy("Map001.json")
+
+        def said(document):
+            return document["events"][1]["pages"][0]["list"][1]["parameters"]
+
+        def correct(text):
+            held = read_json(game)
+            said(held)[0] = text
+            write_json(game, held)
+
+        def carry(document, held, operations):
+            self.assertEqual(operations, [{"file": "Map001.json"}])
+            said(document)[0] = said(held)[0]
+
+        def shown():
+            lines = guided_lines.GuidedLines(guided, "qa", PAIR, True)
+            exported = {row["id"]: row["translation"] for row in lines.lines()}
+            return (
+                lines.rows("Map001.json")[0]["translation"],
+                exported["Map001.json#/events/1/pages/0/list/0"],
+            )
+
+        correct("Hi.\nAll well?")
+        applied = {"Map001.json": [{"file": "Map001.json"}]}
+        with (
+            patch.object(guided_lines, "qa_corrections", return_value=applied),
+            patch("util.qa.apply.carry", carry),
+        ):
+            # The page shows the game's corrected line, and the file a
+            # translator takes away the working copy's, as before.
+            self.assertEqual(shown(), ("Hi.\nAll well?", "Hello.\nHow are you?"))
+            # The game's copy changing shows at the next read.
+            correct("Hey.\nAll well?")
+            self.assertEqual(shown()[0], "Hey.\nAll well?")
+        # A file Text QA never corrected reads no game copy.
+        self.assertEqual(shown()[0], "Hello.\nHow are you?")
+
+    def test_a_database_line_is_headed_by_its_field_and_labeled_by_its_entry(self):
+        from types import SimpleNamespace
+
+        from dazedtl.translation.guided_lines import _where
+
+        def where(name, document, *path, kind="text"):
+            return _where(name, document, SimpleNamespace(paths=[path], kind=kind))
+
+        # A database file lists a field's lines together, so the field heads
+        # them and each names its entry, by the name the game shipped.
+        items = [None, {"id": 1, "name": "Herb", "_original": {"name": "薬草"}}]
+        self.assertEqual(
+            where("Items.json", items, 1, "description"), ("Description", "薬草 (1)")
+        )
+        # VX Ace keys its map list by ID.
+        self.assertEqual(
+            where("MapInfos.json", {"3": {"name": "村"}}, "3", "name"),
+            ("Name", "村 (3)"),
+        )
+        self.assertEqual(
+            where("System.json", {}, "terms", "messages", "actionFailure"),
+            ("Terms \u00b7 Messages", "Action failure"),
+        )
+        self.assertEqual(where("System.json", {}, "gameTitle"), ("", "Game title"))
+        events = [None, {"id": 1, "name": "宿屋", "list": []}]
+        self.assertEqual(
+            where("CommonEvents.json", events, 1, "list", 0),
+            ("宿屋 (Common event 1)", ""),
+        )
+        troops = [None, {"id": 1, "name": "", "pages": [{"list": []}]}]
+        self.assertEqual(
+            where("Troops.json", troops, 1, "pages", 2, "list", 0, kind="choice"),
+            ("Troop 1 \u00b7 Page 3", "Choice"),
         )
 
     def test_a_first_line_speaker_is_its_own_line_and_stays_one_on_apply(self):

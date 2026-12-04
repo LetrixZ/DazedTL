@@ -54,6 +54,14 @@ SPEAKER_CONTEXT = "event-speaker-context-v1"
 # Name「text, is sent only as the [Speaker]: prefix, so the model does not
 # write it into the message a second time.
 SAME_LINE_SPEAKERS = "event-same-line-speakers-v1"
+# The speaker step's scan collects every name the game marks, in 【】, the
+# name box or a plugin's name, that holds source text, and checks only a name
+# a row's shape suggests (engine util/speakers MessageSpeakers.guessed) with
+# plausible_speaker, so 【スライム？】 or a name box reading ボブ！ is translated
+# with the other names, where a run frozen without it checked every name and
+# a Batch kept those in Japanese, Needs review with nothing for Translate to
+# send.
+MARKED_NAMES = "marked-names-v1"
 # A line holding a plugin's \m[N]\z[N] codes is a nameplate only when a name
 # comes before them. A message opening with the codes, as in
 # \m[2]\z[1454]あら…, read as an empty nameplate, so its first line was never
@@ -68,8 +76,17 @@ CODE_NAMEPLATES = "event-code-nameplates-v1"
 # was refused. Those rows are sent and written as texts of their own. A run
 # frozen without it sends the first row's source alone for them and writes
 # its translation over them all, emptying them, as it did when approved.
-LEFT_ROWS = "event-left-rows-v6"
+LEFT_ROWS = "event-left-rows-v7"
 # Each left-rows policy a saved run may hold, by the engine level it enables:
+# v7 reads a row only its shape marks as a speaker, a short row before
+# speech with First-line names on, a row between colour codes or one ending
+# in ：, as one only when the speaker step can resolve it (engine
+# util/speakers `inferred_name`), as a translation file lists it, so
+# narration before a quote, a question before its note, such as
+# お風呂で体の汚れを落としますか？, a coloured notice or a name such as スライム？
+# is sent as text, where v6 sent it to the speaker step, which never
+# collects it, and a Batch kept it in Japanese, Needs review with nothing for
+# Translate to send;
 # v6 reads every text of a message or scrolling text, its rows, its source,
 # its speakers and whether it is sent, its skip check's included, from the
 # one split a translation file lists them by (engine util/rpgmaker_blocks
@@ -113,7 +130,8 @@ LEFT_ROWS_LEVELS = {
     "event-left-rows-v3": 3,
     "event-left-rows-v4": 4,
     "event-left-rows-v5": 5,
-    LEFT_ROWS: 6,
+    "event-left-rows-v6": 6,
+    LEFT_ROWS: 7,
 }
 # Small RPG Maker event pages of one file share a request, each page labelled,
 # because each request otherwise repeats the full system prompt: a 970-map
@@ -217,6 +235,7 @@ FROZEN_POLICIES = {
     "choiceCollection": CHOICE_COLLECTION,
     "speakerContext": SPEAKER_CONTEXT,
     "sameLineSpeakers": SAME_LINE_SPEAKERS,
+    "markedNames": MARKED_NAMES,
     "codeNameplates": CODE_NAMEPLATES,
     "leftRows": LEFT_ROWS,
     "pagePacking": PAGE_PACKING,
@@ -252,11 +271,33 @@ RUN_STOPS = "repeated-errors-v1"
 # run frozen without it sends every failed call again whole, each try up to
 # three times in the SDK, as it did when approved.
 RESENDS = "unprocessed-only-v1"
+# A run records, beside each request, the place in its file of every line the
+# request holds (engine util/line_places; compatibility/run_evidence), so
+# Lines can say of each line a request left why it was left
+# (compatibility/line_record). No request holds a place. A run frozen without
+# it records none from start to end, resumed after an update too, and Lines
+# says what its requests left of each file as a whole.
+LINE_NAMES = "line-names-v1"
+# A run reads a line the user edited by hand as finished, whatever source
+# text they left in it, from the edits staged in its folder
+# (compatibility/manual stage_sources; engine util/source_text keep_staged),
+# so it sends none of them. A run frozen without it stages and reads none, so
+# it sends what it was approved to send.
+HAND_EDITS = "hand-edits-v1"
 # The policies every new run freezes in its request policy alone, unlike
-# FROZEN_POLICIES: they shape only how a reply or a provider's error is read,
-# never what a request holds or an estimate counts, so its estimate, which its
-# Guided settings identify, stays current.
-REPLY_POLICIES = {"smallKana": SMALL_KANA, "runStops": RUN_STOPS, "resends": RESENDS}
+# FROZEN_POLICIES, so an update that brings one in leaves an estimate, which
+# its Guided settings identify, current. They shape how a reply or a
+# provider's error is read or what the run records beside a request, never
+# what a request holds or an estimate counts; handEdits changes requests
+# only for a game edited by hand, and an edit outdates the estimates of its
+# file by changing the file.
+REPLY_POLICIES = {
+    "smallKana": SMALL_KANA,
+    "runStops": RUN_STOPS,
+    "resends": RESENDS,
+    "lineNames": LINE_NAMES,
+    "handEdits": HAND_EDITS,
+}
 
 DEFAULT_OPTIONS = {
     "entriesPerRequest": None,

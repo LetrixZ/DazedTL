@@ -31,9 +31,13 @@ from util.paths import DATA_DIR
 # match early.
 # ============================================================================
 
+# A control code's name after its backslash: letters, then the number some
+# plugins give their codes, as LL_StandingPictureMV's \F1[name] to \F8[name].
+_CODE_NAME = r"[A-Za-z]+\d*"
+
 # Inner text of [Speaker] - allows \C[n], \c[n], \i[n], \n[actorId], etc.
 # The control-code branch (\X[...]) keeps the inner [..] from ending the bracket early.
-SPEAKER_BRACKET_INNER = r"(?:\\[A-Za-z]+\[[^\]]*\]|[^\]\n])+"
+SPEAKER_BRACKET_INNER = rf"(?:\\{_CODE_NAME}\[[^\]]*\]|[^\]\n])+"
 
 # A bare [Speaker]: / [Speaker]| / [Speaker]： prefix.
 _PREFIX_PATTERN = rf"^\[{SPEAKER_BRACKET_INNER}\]\s*[|:：]\s*"
@@ -134,7 +138,7 @@ _INLINE_NAME_EXCLUDES = r'\s「」。、！？…\\\n“”"(:\[\]'
 _INLINE_NAME = rf"[^{_INLINE_NAME_EXCLUDES}]{{1,20}}"
 _INLINE_SEPARATOR = r"[:：]?\s*"
 # A code with a number, such as \C[2] or \N[1], before, after or as a name.
-_NAME_CODE = r"\\+[A-Za-z]+\[\d+\]"
+_NAME_CODE = rf"\\+{_CODE_NAME}\[\d+\]"
 NAME_CODE_RE = re.compile(_NAME_CODE)
 _INLINE_FORMS = {
     ANY: re.compile(
@@ -178,8 +182,8 @@ def inline_speaker(text: str, form: str = ANY) -> InlineSpeaker | None:
 # on the same row.
 # ============================================================================
 
-# Codes such as \c[1], \n[2], \F[tt07] or \FF[\w[3]].
-MARKUP_RE = re.compile(r"[\\]+[A-Za-z]+\[(?:[^\[\]]|\[[^\]]*\])*\]")
+# Codes such as \c[1], \n[2], \F[tt07], \F1[hana] or \FF[\w[3]].
+MARKUP_RE = re.compile(rf"[\\]+{_CODE_NAME}\[(?:[^\[\]]|\[[^\]]*\])*\]")
 # Actor and variable codes that are the speaker, such as \n[1] or \v[7].
 _VARIABLE_NAME_RE = re.compile(r"[\\]+[nNvV]\[\d+\]")
 
@@ -245,6 +249,21 @@ def plausible_speaker(name: str) -> bool:
     return True
 
 
+def inferred_name(row: str) -> bool:
+    """Whether *row*, which only its shape marks as a speaker, names one: a
+    short row before speech with First-line names on (FIRSTLINESPEAKERS), a
+    row between colour codes or one ending in ：. It does only when the
+    speaker step can resolve it: a name holding no source text, such as
+    \\N[2] or ？？？, which it keeps as it is, or one its scan collects
+    (`plausible_speaker`), which a Batch translates. Any other row is text,
+    since a Batch keeps a name its scan never collects in Japanese: a
+    question before its note, narration before a quote, a coloured notice,
+    but also スライム？ or \\{\\{ニーナ, which a text with its speech
+    translates."""
+    shown = display_name(row)
+    return not holds_source(shown) or plausible_speaker(shown)
+
+
 def standalone_speaker(name: str, holds: Callable[[str], bool] = holds_source) -> bool:
     """Whether a [Name] row names a speaker, *holds* saying whether text
     holds source text.
@@ -267,11 +286,13 @@ def standalone_speaker(name: str, holds: Callable[[str], bool] = holds_source) -
 _CODE_NAMEPLATE = re.compile(r"(.*?)[\\]+m\[\d+?\][\\]+z\[\d+?\]")
 # A name between colour codes, such as \C[2]【アリス】\C[0].
 COLOURED_NAME_RE = re.compile(
-    r"^[\\]+[cC]\[\d+\]【?(.+?)】?[\\]+[cC]\[\d+\](?:[\\]+[A-Za-z]+(?:\[[^\]]*\])?)*[\\]*$"
+    rf"^[\\]+[cC]\[\d+\]【?(.+?)】?[\\]+[cC]\[\d+\](?:[\\]+{_CODE_NAME}(?:\[[^\]]*\])?)*[\\]*$"
 )
 _BRACKETED_SPEECH = re.compile(r"^\s*【([^】]+)】(.+)", re.DOTALL)
 # A row that ends with 】 or with codes such as \n[2] or \FF[\w[3]].
-_BRACKETS_END = re.compile(r"(】\s*|(?:[\\]+[A-Za-z]+(?:\[(?:[^\[\]]|\[[^\]]*\])*\])+\s*)$)")
+_BRACKETS_END = re.compile(
+    rf"(】\s*|(?:[\\]+{_CODE_NAME}(?:\[(?:[^\[\]]|\[[^\]]*\])*\])+\s*)$)"
+)
 _COLON_NAME = re.compile(r"(.+)：$")
 _BRACKETED_ROW = re.compile(rf"^\[({SPEAKER_BRACKET_INNER})\]\s*$", re.IGNORECASE)
 _SAME_LINE = re.compile(r"^\s*【([^】]+)】(?:\s*[：:])?(.+)", re.DOTALL)
@@ -291,6 +312,10 @@ class MessageSpeakers(NamedTuple):
     same_line: re.Match | None
     # The row holds only the names; the speech starts on the next row.
     own_line: bool
+    # Only the row's shape names them: a short row before speech, a row
+    # between colour codes or ending in ：, a [Name] row or a name in front of
+    # the speech, where 【Name】 and Name\m[N]\z[N] are the game's own marks.
+    guessed: bool
 
 
 def message_speakers(
@@ -301,6 +326,7 @@ def message_speakers(
     inline: bool,
     code_nameplates: bool,
     standalone: Callable[[str], bool] | None,
+    marked: Callable[[str], bool] | None = None,
 ) -> MessageSpeakers | None:
     """The speakers *line*, the first row of a message or of scrolling text,
     names as the MV/MZ parser reads them, or None. *following* is the next
@@ -309,8 +335,10 @@ def message_speakers(
     reads a short row before speech as its speaker (FIRSTLINESPEAKERS) and
     *inline* a name in front of the speech (INLINE401SPEAKERS).
     *code_nameplates* reads a Name\\m[N]\\z[N] row as a nameplate only when
-    a name comes before the codes, and *standalone*, when given, decides
-    which [Name] rows name a speaker; the run's policy sets both."""
+    a name comes before the codes, *standalone*, when given, decides which
+    [Name] rows name a speaker, and *marked*, when given, which rows only
+    their shape marks as a name, colour codes around them or a ： after
+    them; the run's policy sets them."""
     names: list[str] = []
     found_inline = None
     match = _CODE_NAMEPLATE.search(line)
@@ -325,10 +353,12 @@ def message_speakers(
             names = [bracketed.group(1).strip()]
         elif re.match(r"^\s*【", line) and _BRACKETS_END.search(line):
             names = [name.strip() for name in re.findall(r"【(.*?)】", line)]
-    if not names:
-        names = COLOURED_NAME_RE.findall(line)
-    if not names:
-        names = _COLON_NAME.findall(line)
+    explicit = bool(names)
+    for shape in (COLOURED_NAME_RE, _COLON_NAME):
+        if not names:
+            names = [
+                name for name in shape.findall(line) if marked is None or marked(name)
+            ]
     if not names:
         row = _BRACKETED_ROW.match(line)
         if row and (standalone is None or standalone(row.group(1))):
@@ -358,6 +388,7 @@ def message_speakers(
         following is not None
         and not (found_inline and alone)
         and not (same_line and alone),
+        not explicit,
     )
 
 
