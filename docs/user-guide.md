@@ -209,6 +209,7 @@ In Guided steps the translations go into your working copies, so apply them in T
 **Lines** in the sidebar shows every line beside its translation, file by file.
 **Search lines…** searches the open file or **All files**, and **Not translated** lists the lines left, each saying why.
 Click a translation to edit it; runs and Text QA keep your edit until the game's text changes or you **Remove my edit**; **Edited by you** lists them.
+A map's game-code text that **Other event text** translates follows its command, marked **Game code**, read only and counted apart.
 **Save** writes the game; Manual saves it for your export.
 An Assistant-led line its assistant hasn't located waits for **Copy prompt to resume** above the list.
 
@@ -245,8 +246,8 @@ Every change DazedTL makes to the game is a checkpoint on the Project page's **C
 - **Save a copy…** saves the whole game as it was then into a new folder.
 
 Undoing is a checkpoint too, as are edits you make outside DazedTL.
-**Runs** lists paid runs, their cost and outcome.
-In **History**, **Undo** takes out a whole batch at once, such as Text QA's corrections or the playtest's fixes.
+**Runs** lists each paid run's cost, outcome and buttons.
+Text QA's corrections or the playtest's fixes are one change each, which **Undo this change** takes out whole.
 
 ### Game updates
 
@@ -357,7 +358,7 @@ Text from a plugin command or script in an event comes from **Event text sources
 A menu or label a plugin draws itself belongs to **Plugin files**: copy its task again and tell your assistant where you saw the text.
 
 **Japanese left after Apply.**
-Run [Text QA](#4-check): its **Never translated** list shows text still in Japanese, and for MV and MZ games the playtest names the task that translates what players see.
+[Lines](#lines) lists text still in Japanese under **Not translated**, each saying why, and for MV and MZ games the playtest names the task that translates what players see.
 Lines that failed keep their original text until you translate them again; text inside pictures is the **Images** task.
 
 **The assistant can't see the game folder or reach DazedTL.**

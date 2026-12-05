@@ -11,7 +11,9 @@ on; an actor name, nickname or profile an event changes; a map display
 name; an event's note label), and the database fields and
 system terms Text QA's never-translated report lists
 (util/rpgmaker_qa_preflight `visible_texts`). What another task translates,
-or no task does, is left out.
+or no task does, is left out; Other event text's lines in an event file,
+the game code its engine reads (util/rpgmaker_code_text), are read apart,
+under that task's own phase (`code`).
 
 A line is in scope when its source holds Japanese (util/source_text): the
 source the engine keeps in `_original`, else the text itself. The engine
@@ -27,7 +29,7 @@ that the engine sends only the lines left.
 """
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any, NamedTuple
 
 from . import refusals
@@ -520,6 +522,125 @@ def _is_blob(raw: bytes, blob: str | None) -> bool:
     return found.hexdigest() == blob
 
 
+_UNREAD = object()
+
+
+class Copy:
+    """A copy of a game data file, *document*, read against the original
+    game file it was translated from, once for all of the file's lines: the
+    original's document, read by *original* when a line first needs it; the
+    values holding a refusal note (note_pointers); and each place in the
+    copy at its place in the original, each command list paired once
+    (util/original_values `commands`). *differs* false says the copy holds
+    no note and reads as its own original (may_hold_notes()): neither is
+    then read."""
+
+    def __init__(
+        self,
+        document: Any,
+        original: Callable[[], Any] = lambda: None,
+        *,
+        differs: Callable[[], bool] = lambda: True,
+    ):
+        self.document = document
+        self._read = original
+        self._differs: Callable[[], bool] | bool = differs
+        self._original: Any = _UNREAD
+        self._notes: frozenset[str] | None = None
+        # Whether each list on a path is a command list, and each command
+        # list's pairs, by the list's identity: every line of a file asks
+        # about the same few, such as all of CommonEvents.json's about its
+        # list of events.
+        self._lists: dict[int, bool] = {}
+        self._pairs: dict[int, tuple[list, list, dict[int, int]]] = {}
+
+    def original(self) -> Any:
+        """The original game file's document, or None when unknown."""
+        if self._original is _UNREAD:
+            self._original = self._read() if self._different() else None
+        return self._original
+
+    def notes(self) -> frozenset[str]:
+        """note_pointers() of the copy."""
+        if self._notes is None:
+            self._notes = (
+                note_pointers(self.document, self.original)
+                if self._different()
+                else frozenset()
+            )
+        return self._notes
+
+    def _different(self) -> bool:
+        if not isinstance(self._differs, bool):
+            self._differs = bool(self._differs())
+        return self._differs
+
+    def place(self, path: tuple) -> tuple:
+        """*path*'s place in the original, or *path* where the original
+        holds no such place."""
+        theirs = self.original()
+        if theirs is None:
+            return tuple(path)
+        from util.original_values import at
+
+        node, found = self.document, []
+        for part in path:
+            other = part
+            if isinstance(theirs, list) and self._listed(node):
+                other = self._paired(node, theirs).get(part)
+                if other is None:
+                    return tuple(path)
+            found.append(other)
+            node, theirs = at(node, (part,)), at(theirs, (other,))
+            if theirs is None:
+                return tuple(path)
+        return tuple(found)
+
+    def originals(
+        self, lists: Iterable[tuple[list, Any, list[int]]]
+    ) -> Callable[[Any], Any]:
+        """The original game file's command of each command at the given
+        positions of the copy's command *lists*, each given as (commands,
+        what its place in that file holds, positions): paired as place()
+        pairs them, else None."""
+        pairs: dict[int, tuple[Any, Any]] = {}
+        for commands, theirs, positions in lists:
+            if not isinstance(theirs, list):
+                continue
+            paired = self._paired(commands, theirs)
+            for mine in positions:
+                other = paired.get(mine)
+                if (
+                    other is not None
+                    and isinstance(commands[mine], dict)
+                    and isinstance(theirs[other], dict)
+                ):
+                    pairs[id(commands[mine])] = (commands[mine], theirs[other])
+
+        def of(node: Any) -> Any:
+            pair = pairs.get(id(node))
+            return pair[1] if pair is not None and pair[0] is node else None
+
+        return of
+
+    def _listed(self, node: Any) -> bool:
+        from util.rpgmaker_blocks import is_command_list
+
+        if id(node) not in self._lists:
+            self._lists[id(node)] = is_command_list(node)
+        return self._lists[id(node)]
+
+    def _paired(self, commands: list, theirs: list) -> dict[int, int]:
+        """Each position in *commands* paired with one in *theirs*."""
+        from util.original_values import commands as paired
+
+        kept = self._pairs.get(id(commands))
+        if kept is None or kept[0] is not commands or kept[1] is not theirs:
+            kept = (commands, theirs, dict(paired(commands, theirs)))
+            self._pairs[id(commands)] = kept
+        return kept[2]
+
+
 # Raise when count() or read_counts() return other counts for the same bytes
 # and inputs, such as after a change to what counts as a line or as
 # translated: the counts the profile keeps (translation/derived) are then read
@@ -617,6 +738,134 @@ def count(
         else:
             result["otherNotes"] = other
     return result
+
+
+class CodeLine(NamedTuple):
+    """One code line of an event file (util/rpgmaker_code_text `Part`): its
+    family and where it comes from in words (`label`), the paths of its
+    command and of the value holding it, the text the engine sends of the
+    game's own value (`source`), the text the value holds now, and whether
+    it is "translated", "untranslated", "resent" (translated, yet read as
+    left, so Translate sends it on every run) or holds a refusal "note"."""
+
+    family: str
+    label: str
+    command: tuple
+    path: tuple
+    source: str
+    text: str
+    state: str
+
+
+def code(name: str, copy: Copy, settings: dict) -> list[CodeLine]:
+    """Each code line of an event file's *copy*, in file order: the parts
+    Other event text's engine reads of the game's own commands by its
+    *settings* (util/rpgmaker_code_text SETTINGS), each command as the
+    original game file has it, else as its `_original` keeps it. A line is
+    left while the engine reads the part from the file now, against the same
+    sources, so the lines left are what Translate sends; a part read now
+    that the game's own command doesn't give is listed too, as its own
+    source. Lines Maps & events count are none of these: these count apart,
+    under the task's own phase (`advanced`). A part the engine reads but
+    sends to no provider, holding no source letter, is no line
+    (util/rpgmaker_code_text `sends`)."""
+    from util import rpgmaker_blocks as blocks
+    from util import rpgmaker_code_text as code_text
+    from util.original_values import at
+
+    if not (
+        _MAP.fullmatch(name) or name in {"CommonEvents.json", "Troops.json"}
+    ) or not any(settings.get(family) is True for family in code_text.FAMILIES):
+        return []
+    readable = _events(name, copy.document)
+    # Two walks, as the engine makes one for each list: the game's own
+    # commands read as never translated, and the file's now. A walk keeps a
+    # 355's script by the command itself, so one of each reads every list.
+    before = code_text.Options(settings)
+    # Only a command the reader reads gives a line, and translation keeps
+    # each command's code: a file or list holding none is passed by before
+    # its original is read, paired or restored.
+    lists = [
+        (listed, commands, read)
+        for listed, commands in blocks.command_lists(readable)
+        if (read := code_text.read_positions(commands, before))
+    ]
+    if not lists:
+        return []
+
+    def noted(path: tuple) -> bool:
+        # A file's notes are looked for once it gives a line: most give none.
+        notes = copy.notes()
+        return bool(notes) and _pointer(path) in notes
+
+    theirs = copy.original()
+    theirs = _events(name, theirs) if theirs is not None else None
+    # Read as the engine reads from its source-text level 4: a value keeping
+    # no source of its own takes the original file's. Only the commands read
+    # ask for theirs.
+    sources = code_text.Sources(
+        copy.originals(
+            (commands, at(theirs, listed), read) for listed, commands, read in lists
+        )
+    )
+    now = code_text.Options(settings, sources=sources)
+    found: list[CodeLine] = []
+    for listed, commands, read in lists:
+        # A command the reader skips stands for itself restored, whose code
+        # it keeps: all a 655 reads of the commands before it.
+        restored = list(commands)
+        for index in read:
+            restored[index] = sources.restored(commands[index])
+        for index in read:
+            command = commands[index]
+            try:
+                was = {
+                    (part.family, part.path, part.label): part
+                    for part in code_text.parts(restored, index, before)
+                    if code_text.sends(part)
+                }
+                current = {
+                    (part.family, part.path, part.label): part
+                    for part in code_text.parts(commands, index, now)
+                    if code_text.sends(part)
+                }
+            except AttributeError, IndexError, KeyError, TypeError, ValueError:
+                # Data shaped unlike RPG Maker's has no code lines.
+                continue
+            place = (*listed, index)
+            for key, part in was.items():
+                path = (*place, *part.path)
+                text = code_text.held(command, part)
+                if noted(path):
+                    state = "note"
+                elif key not in current:
+                    state = "translated"
+                elif text != code_text.held(restored[index], part):
+                    state = "resent"
+                else:
+                    state = "untranslated"
+                found.append(
+                    CodeLine(
+                        part.family, part.label, place, path, part.sent, text, state
+                    )
+                )
+            for key, part in current.items():
+                if key in was:
+                    continue
+                path = (*place, *part.path)
+                state = "note" if noted(path) else "untranslated"
+                found.append(
+                    CodeLine(
+                        part.family,
+                        part.label,
+                        place,
+                        path,
+                        part.sent,
+                        part.sent,
+                        state,
+                    )
+                )
+    return found
 
 
 def left(

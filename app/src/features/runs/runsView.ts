@@ -1,7 +1,7 @@
 /**
  * The run strip's one definition: which run a screen's strip shows, its one
- * status, and the actions it offers, each the old button's own condition
- * (docs/architecture.md, Run history and inspection). The Runs list in
+ * status, and the actions it offers, each with its own condition
+ * (docs/architecture.md, Run strip and Runs list). The Runs list in
  * Checkpoints reads the same actions.
  */
 import type {
@@ -159,7 +159,7 @@ export function guidedStrip(
       job.mode === "batch"
         ? "Not sure the Batch was sent"
         : "Not sure a request was sent",
-      `It may still be at the provider, and ${plural(job.process?.uncertain || 0, "request")} may have been billed. ${sentence(job.message)}Check Run history before translating these files again.`,
+      `It may still be at the provider, and ${plural(job.process?.uncertain || 0, "request")} may have been billed. ${sentence(job.message)}Check the provider before translating these files again.`,
     );
   if (activeRun(job) || controls?.cancellable.length || controls?.queue)
     return strip(
@@ -185,10 +185,10 @@ export const stripNeeded = (strip: Strip | null): strip is Strip =>
   (["active", "waiting"].includes(strip.status) || strip.actions.length > 0);
 
 /**
- * An Assistant-led or Manual run's actions, each the condition of its button
- * in Requests, one definition for the strip and that panel.
+ * An Assistant-led or Manual run's actions, one definition for its strip and
+ * its row in the Runs list.
  */
-export function apiRunControls(run: TranslationJob) {
+function apiRunControls(run: TranslationJob) {
   const own = run.mode !== "agent" && !run.superseded;
   return {
     /** Approve its waiting estimate and start it. */
@@ -540,10 +540,7 @@ export function runRows(
   );
   return [
     ...(guided?.runs || [])
-      .filter(
-        (run) =>
-          !run.temporary && !["estimate", "offline"].includes(run.mode || ""),
-      )
+      .filter(listedGuided)
       .map((run) => guidedRow(run, method === "guided", busy)),
     ...(translation?.jobs || [])
       .filter(
@@ -556,4 +553,19 @@ export function runRows(
         apiRow(job, translation!, method !== "guided" && attempt.has(job.id)),
       ),
   ].sort((a, b) => b.created.localeCompare(a.created));
+}
+
+/** The Guided runs the Runs list holds: paid runs, never an estimate, an
+ * offline pass or a Batch preparation nothing approved yet. */
+function listedGuided(run: Job) {
+  return !run.temporary && !["estimate", "offline"].includes(run.mode || "");
+}
+
+/**
+ * Whether the Runs list holds the Guided run `id` names, so a link to it
+ * shows that run; a failed estimate has no run there.
+ */
+export function runsListShows(runs: readonly Job[], id: string | undefined) {
+  const run = id ? runs.find((item) => item.id === id) : undefined;
+  return !!run && listedGuided(run);
 }

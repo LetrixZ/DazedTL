@@ -381,12 +381,12 @@ try:
         result.get("log"),
     )
     assert result["estimate"]["input_tokens"] > 0
-    # The renderer inspects this finished estimate; its view must match the Job
+    # The renderer shows this finished estimate; its view must match the Job
     # contract the renderer's types are generated from.
     from dazedtl.api import views
     from dazedtl.api.contracts.validation import check_response
 
-    check_response("guided_inspect", views.job(app.guided.run_view(job["id"])))
+    check_response("guided_resume", views.job(app.guided.run_view(job["id"])))
     assert (game / "Items.json").read_bytes() == original
     # The run freezes the base rules rendered for its languages.
     from util.prompt_pair import render_for_run
@@ -5316,13 +5316,22 @@ try:
 
         # The place each value sent was given, None for one given none.
         sent_places: list[str | None] = []
+        # Each request whole, as sent, while the passes the engine-requests
+        # files pin record them.
+        recorded: list | None = None
 
-        def answer_all(text, *_args, line_places=None, **_kwargs):
+        def answer_all(text, *args, line_places=None, **kwargs):
             values = list(text) if isinstance(text, list) else [text]
             sent.extend(values)
             places = [None] * len(values) if line_places is None else line_places
             assert len(places) == len(values), (values, places)
             sent_places.extend(places)
+            if recorded is not None:
+                # As JSON, since a deep copy of the engine's line lists adds a
+                # place for each line it copies in.
+                recorded.append(
+                    json.loads(json.dumps([text, args, kwargs, line_places]))
+                )
             answers = [replied(value) for value in values]
             return [answers if isinstance(text, list) else answers[0], [0, 0]]
 
@@ -5618,6 +5627,403 @@ try:
                     )
                     again = engine_pass(file, translated, vxace)
                     assert not again, (report, again)
+
+            # What the engine sends for the text a game's code reads, with
+            # every event-text switch and registry entry on, what it writes
+            # back for the stand-in's replies and what a second pass over that
+            # sends, held in tests/fixtures/engine-requests
+            # (docs/development.md#recorded-fixtures). The code-read game
+            # variant holds cases of each code-read handler; the other games
+            # show the switches change nothing else.
+            def check_engine_requests(policy: dict):
+                import difflib
+
+                from dazedtl.compatibility.event_text import CODES, validate_options
+                from dazedtl.settings.preferences import FROZEN_POLICIES, REPLY_POLICIES
+                from util.rpgmaker_profiles import PHASE2_CONFIG
+                from util.rpgmaker_qa_preflight import pointer
+                from util.skills.contexts import _load, ctx
+
+                # Instructions are named by their context, so the files pin
+                # which one a request carries and its wording lives in one
+                # place.
+                contexts = {}
+                for section, entries in sorted(_load().items()):
+                    for key in sorted(entries) if isinstance(entries, dict) else ():
+                        name = f"{section}.{key}"
+                        try:
+                            contexts.setdefault(ctx(name), name)
+                        except KeyError:
+                            pass  # One with a value to fill in.
+
+                def named(value):
+                    if isinstance(value, str):
+                        return {"ctx": contexts[value]} if value in contexts else value
+                    if isinstance(value, list):
+                        return [named(item) for item in value]
+                    if isinstance(value, dict):
+                        return {key: named(item) for key, item in value.items()}
+                    return value
+
+                def requests(calls):
+                    return [
+                        {
+                            "text": text,
+                            "args": named(args),
+                            **({"kwargs": kwargs} if kwargs else {}),
+                            "places": places,
+                        }
+                        for text, args, kwargs, places in calls
+                    ]
+
+                def changes(before, after, path=()):
+                    """Where *after* differs from *before*, as [pointer, value]:
+                    a list whose length changed whole, and a key removed as
+                    [pointer]."""
+                    if isinstance(before, dict) and isinstance(after, dict):
+                        removed = [key for key in before if key not in after]
+                        return [
+                            change
+                            for key, value in after.items()
+                            for change in (
+                                changes(before[key], value, (*path, key))
+                                if key in before
+                                else [[pointer((*path, key)), value]]
+                            )
+                        ] + [[pointer((*path, key))] for key in removed]
+                    if isinstance(before, list) and isinstance(after, list):
+                        if len(before) != len(after):
+                            return [[pointer(path), after]]
+                        return [
+                            change
+                            for index, pair in enumerate(zip(before, after))
+                            for change in changes(*pair, (*path, index))
+                        ]
+                    return [] if before == after else [[pointer(path), after]]
+
+                def unoriginal(value):
+                    if isinstance(value, dict):
+                        return {
+                            key: unoriginal(item)
+                            for key, item in value.items()
+                            if key != "_original"
+                        }
+                    if isinstance(value, list):
+                        return [unoriginal(item) for item in value]
+                    return value
+
+                def record(file, document, vxace, settings):
+                    """Each request a pass over *document* sends, as sent."""
+                    global recorded
+                    parser.resetSpeakerState()
+                    recorded = []
+                    try:
+                        engine_pass(file, document, vxace, **settings)
+                        return recorded
+                    finally:
+                        recorded = None
+
+                # Only these handlers send their text again, as they read no
+                # translation; and gaps the bug list holds: a script line a
+                # game's own pattern captures is read without its source, so
+                # a kaomoji its reply kept reads left; a comment whose marker
+                # is Japanese always reads left; and a comment of a game
+                # translated without source records is read without the
+                # original.
+                resenders = {"AdvExtentionllk", "LL_GalgeChoiceWindow"}
+                gaps = {
+                    (355, "Notice.show('See you (・ω・)ﾉ');"),
+                    (108, "NW名前指定 Tested_2"),
+                }
+                gaps_off = {*gaps, (108, "info:See you (・ω・)ﾉ")}
+
+                def resent(document, place, off):
+                    """Whether the event command holding *place* is one a
+                    second pass sends again."""
+                    node, parts = document, place.split("/")[1:]
+                    while parts[0] != "list":
+                        part, *parts = parts
+                        node = node[int(part) if isinstance(node, list) else part]
+                    command = node["list"][int(parts[1])]
+                    key = (command["code"], command["parameters"][0])
+                    return key[1] in resenders or key in (gaps_off if off else gaps)
+
+                code_read = fixtures / "game-variants/code-read"
+                variant = json.loads((code_read / "variant.json").read_text("utf-8"))
+                switches = {
+                    **dict.fromkeys(CODES, True),
+                    "CODE122_VAR_RANGES": "1-9999",
+                    "ENABLED_PLUGINS_357": set(parser.HEADER_MAPPINGS_357),
+                    "ENABLED_PATTERNS_355655": set(parser.PATTERNS_355655),
+                    "VOCAB": "",
+                }
+                # What the app runs, its event-text phase (desktop/backend
+                # workflow.py phase_workflow), and the same with dialogue on,
+                # so the dialogue's history and speakers meet the code reads.
+                advanced = {**PHASE2_CONFIG, **switches}
+                configs = {
+                    "advanced": advanced,
+                    "combined": {**PHASE1_CONFIG, "CODE408": True, **switches},
+                }
+                # The code-read game with its own event-text settings, as a
+                # run applies them, also read as a VX Ace game, whose scripts
+                # write a variable's string in Ruby, and translated without
+                # source records, so the source is the original the run
+                # stages.
+                own = validate_options(variant["eventText"], ENGINE_ROOT)
+                own = {
+                    key: set(value) if key.startswith("ENABLED_") else value
+                    for key, value in own.items()
+                }
+                games = {
+                    "mz-game": (fixtures / "mz-game/data", False, configs),
+                    "ace": (fixtures / "ace/ace_json", True, configs),
+                    "lines-game": (lines_game / "data", False, configs),
+                    "code-read": (
+                        code_read / "data",
+                        False,
+                        {
+                            name: {**settings, **own}
+                            for name, settings in {
+                                **configs,
+                                "vx ace": {**advanced, "VXACE": True},
+                                "records off": {**advanced, "PRESERVEORIGINAL": False},
+                            }.items()
+                        },
+                    ),
+                }
+                records_off = temporary / "records-off"
+                staged = records_off / "originals/data"
+                for folder in (staged, records_off / "log", records_off / "translated"):
+                    folder.mkdir(parents=True)
+
+                # The parts the engine's first walk of each page reads with
+                # the code-text reader (util/rpgmaker_code_text) and sends to
+                # the provider (`sends`): Guided's Lines lists as left
+                # exactly these (file_lines `code`).
+                import util.rpgmaker_code_text as code_text
+                from dazedtl.translation import file_lines
+                from util.languages import sendable
+
+                read_parts = []
+                reader_parts = code_text.parts
+
+                def reading_parts(commands, index, options):
+                    found = reader_parts(commands, index, options)
+                    caller = sys._getframe(1)
+                    if (
+                        caller.f_code.co_name != "_searchCodes"
+                        or not caller.f_locals.get("setData")
+                    ):
+                        return found
+                    found = list(found)
+                    # translateAI sends a line by the module's own pattern.
+                    assert all(
+                        code_text.sends(part)
+                        == sendable(part.sent, parser.TRANSLATION_CONFIG.langRegex)
+                        for part in found
+                    ), found
+                    place = parser._place(commands[index])
+                    read_parts.extend(
+                        (place, part.family, part.path, part.label)
+                        for part in found
+                        if code_text.sends(part)
+                    )
+                    return iter(found)
+
+                def code_lines(file, document, settings, original):
+                    """Each code line Lines lists of *document*, by command,
+                    family, path and label, with its state."""
+                    values = {
+                        name: settings.get(name, getattr(parser, name))
+                        for name in code_text.SETTINGS
+                    }
+                    return {
+                        (
+                            pointer(line.command),
+                            line.family,
+                            line.path[len(line.command) :],
+                            line.label,
+                        ): line.state
+                        for line in file_lines.code(
+                            file, file_lines.Copy(document, lambda: original), values
+                        )
+                    }
+
+                def left(lines):
+                    return sorted(
+                        (key for key, state in lines.items() if state != "translated"),
+                        key=repr,
+                    )
+
+                def pin(game, file, settings, vxace):
+                    """What a pass over *file* of *game* sends and writes, and
+                    what a second pass over that sends."""
+                    path = games[game][0] / file
+                    document = json.loads(path.read_text("utf-8-sig"))
+                    off = settings.get("PRESERVEORIGINAL") is False
+                    original = None
+                    if off:
+                        document = unoriginal(document)
+                        original = deepcopy(document)
+                        (staged / file).write_text(
+                            json.dumps(document, ensure_ascii=False), "utf-8"
+                        )
+                        os.chdir(records_off)
+                    try:
+                        with patch.object(code_text, "parts", reading_parts):
+                            translated = deepcopy(document)
+                            lines = code_lines(file, document, settings, original)
+                            listed = left(lines)
+                            read_parts.clear()
+                            sends = record(file, translated, vxace, settings)
+                            assert sorted(read_parts, key=repr) == listed, (
+                                game,
+                                file,
+                                settings,
+                                read_parts,
+                                listed,
+                            )
+                            written = deepcopy(translated)
+                            # A line the pass translated stays listed, read
+                            # from its source as the game had it.
+                            after = code_lines(file, written, settings, original)
+                            assert lines.keys() <= after.keys(), (
+                                game,
+                                file,
+                                settings,
+                                lines.keys() - after.keys(),
+                            )
+                            listed = left(after)
+                            read_parts.clear()
+                            resends = record(file, translated, vxace, settings)
+                            assert sorted(read_parts, key=repr) == listed, (
+                                game,
+                                file,
+                                settings,
+                                read_parts,
+                                listed,
+                            )
+                    finally:
+                        os.chdir(lines_game)
+                    for _text, args, _kwargs, places in resends:
+                        assert game == "code-read", (game, file, resends)
+                        for place in places:
+                            if place is None:  # AdvExtentionllk's speakers.
+                                assert args[0] == ctx("names.speaker"), args
+                            else:
+                                assert resent(written, place, off), (settings, place)
+                    return {
+                        "requests": requests(sends),
+                        "written": changes(document, written),
+                        "again": requests(resends),
+                    }
+
+                stale = []
+                speakers = parser.NAMESLIST, parser.SPEAKER_COLLECTED
+                cached = dict(parser._speakerCache)
+                replies.update(variant["provider"]["reply"])
+                try:
+                    for game, (folder, vxace, game_configs) in games.items():
+                        configure_states(
+                            {"engine": "MVMZ"},
+                            temporary,
+                            {
+                                **FROZEN_POLICIES,
+                                **REPLY_POLICIES,
+                                "drawnVariables": sorted(data_drawn(folder)),
+                            },
+                        )
+                        files = [
+                            path.name
+                            for path in sorted(folder.glob("*.json"))
+                            if path.name not in DB_FILES
+                            and parser.mvmz_file_kind(path.name)
+                            in {"Map", "CommonEvents", "Troops"}
+                        ]
+                        pinned = {
+                            config: {
+                                file: pin(game, file, settings, vxace) for file in files
+                            }
+                            for config, settings in game_configs.items()
+                        }
+                        text = json.dumps(pinned, ensure_ascii=False, indent=1) + "\n"
+                        target = fixtures / "engine-requests" / f"{game}.json"
+                        held = target.read_text("utf-8") if target.is_file() else ""
+                        if os.environ.get("DAZEDTL_RECORD_REQUESTS") == "1":
+                            target.write_text(text, "utf-8", newline="\n")
+                        elif text != held:
+                            diff = difflib.unified_diff(
+                                held.splitlines(True),
+                                text.splitlines(True),
+                                f"tests/fixtures/engine-requests/{game}.json",
+                                "this checkout",
+                                n=2,
+                            )
+                            stale.append("".join(list(diff)[:60]))
+                finally:
+                    replies.clear()
+                    parser.resetSpeakerState()
+                    parser.NAMESLIST, parser.SPEAKER_COLLECTED = speakers
+                    parser._speakerCache.update(cached)
+                    configure_states(
+                        {"engine": "MVMZ"},
+                        temporary,
+                        {
+                            **policy,
+                            "sourceText": SOURCE_TEXT,
+                            "systemText": SYSTEM_TEXT,
+                            "drawnVariables": sorted(data_drawn(lines_game / "data")),
+                        },
+                    )
+                assert not stale, (
+                    "The engine sends or writes other than "
+                    "tests/fixtures/engine-requests holds; regenerate it only for "
+                    "a change meant to alter that "
+                    "(docs/development.md#recorded-fixtures).\n" + "\n".join(stale)
+                )
+
+                def read_alike(*commands, **settings):
+                    """What the advanced pass with the code-read game's own
+                    settings sends of a map holding *commands*, which reads
+                    as left exactly the code lines Lines lists so."""
+                    settings = {**advanced, **own, **settings}
+                    page = {"list": [*deepcopy(commands), step(0)]}
+                    document = {
+                        "displayName": "",
+                        "events": [None, {"id": 1, "name": "EV001", "pages": [page]}],
+                    }
+                    listed = left(code_lines("Map001.json", document, settings, None))
+                    read_parts.clear()
+                    with patch.object(code_text, "parts", reading_parts):
+                        sends = engine_pass("Map001.json", document, False, **settings)
+                    assert sorted(read_parts, key=repr) == listed, (
+                        commands,
+                        read_parts,
+                        listed,
+                    )
+                    return sends
+
+                # Rules no line of the recorded games sets apart: a
+                # variable's string is sent with its line breaks as spaces;
+                # the game's own 357 handler reads only Japanese, the skip
+                # setting off too; its own 356 pattern leaves a line KEEP_356
+                # holds and, the skip setting on, a reply that kept a
+                # kaomoji its source holds.
+                assert read_alike(step(122, 11, 11, 0, 4, '"村長の\\n家"')) == [
+                    "村長の 家"
+                ]
+                caption = step(357, "MyCaption", "show", "", {"caption": "Gate"})
+                assert read_alike(caption, IGNORETLTEXT=False) == []
+                kept = "MapCaption show 内部メモ"
+                assert read_alike(step(356, kept), KEEP_356=[kept]) == []
+                reply = {
+                    **step(356, "MapCaption show Forest(・ω・)ﾉ"),
+                    "_original": "MapCaption show 森(・ω・)ﾉ",
+                }
+                assert read_alike(reply) == []
+
+            check_engine_requests(policy)
             # The currency unit and the name the plugin draws are sent, and
             # the name only the editor shows is not.
             sends = engine_pass("System.json", deepcopy(system), False)

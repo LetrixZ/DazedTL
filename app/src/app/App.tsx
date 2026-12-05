@@ -30,11 +30,11 @@ import { CatMark } from "../ui/CatMark";
 import GuidedWorkflow from "../features/guided/GuidedWorkflow";
 import { guidedProgress, projectAmounts } from "../features/guided/progress";
 import type { GuidedIntent } from "../features/guided/workspace/model";
-import type { HistoryTab } from "../features/guided/historyView";
 import ProjectPage, {
   removeHint,
   type ProjectTab,
 } from "../features/project/ProjectPage";
+import type { CheckpointsView } from "../features/project/CheckpointsPanel";
 import { MethodDialog } from "../features/project/MethodDialog";
 import { assistantTasksHeading } from "../features/assistant/AssistantTaskList";
 import { useAssistantTasks } from "../features/assistant/useAssistantTasks";
@@ -77,8 +77,8 @@ export default function App() {
   }>();
   if (state?.screen === "guide" && !guideOpened) setGuideOpened(true);
   const [projectTab, setProjectTab] = useState<ProjectTab>("status");
-  const [historyQuery, setHistoryQuery] = useState<string>();
-  const [historyTab, setHistoryTab] = useState<HistoryTab>("runs");
+  const [checkpointsView, setCheckpointsView] =
+    useState<CheckpointsView>("changes");
   const [methodOpen, setMethodOpen] = useState(false);
   // A newly opened game asks for its method once it is observed.
   const [askMethod, setAskMethod] = useState(false);
@@ -100,8 +100,7 @@ export default function App() {
   if (owner !== project?.id) {
     setOwner(project?.id);
     setProjectTab("status");
-    setHistoryQuery(undefined);
-    setHistoryTab("runs");
+    setCheckpointsView("changes");
     setIntent(null);
     setMethodOpen(false);
     setCompareOpened(state?.screen === "compare");
@@ -204,13 +203,12 @@ export default function App() {
       setMethodOpen(false);
       application.navigate(method === "guided" ? "guided" : "translation");
     });
-  const openProject = (tab: Exclude<ProjectTab, "status">, query?: string) =>
+  // Checkpoints opens on its changes, or on the Runs list for a run.
+  const openProject = (place: "checkpoints" | "runs") =>
     void action.run(async () => {
       await flushDrafts();
-      setProjectTab(tab);
-      setHistoryQuery(query);
-      // A search names one stage's translation runs.
-      if (query) setHistoryTab("runs");
+      setProjectTab("checkpoints");
+      setCheckpointsView(place === "runs" ? "runs" : "changes");
       application.navigate("project");
     });
   // The top bar's count opens the Project page's list of copied tasks.
@@ -572,12 +570,10 @@ export default function App() {
                         void action.run(async () => {
                           await flushDrafts();
                           setProjectTab(tab);
-                          setHistoryQuery(undefined);
                         })
                       }
-                      historyQuery={historyQuery}
-                      historyTab={historyTab}
-                      onHistoryTab={setHistoryTab}
+                      checkpointsView={checkpointsView}
+                      onCheckpointsView={setCheckpointsView}
                       openTask={openTask}
                       openTranslation={openTranslation}
                       chooseMethod={() => setMethodOpen(true)}
