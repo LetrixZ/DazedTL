@@ -2,8 +2,10 @@
 
 import json
 import math
+import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 from dazedtl.compatibility.estimate_prices import (
     OUTPUT_RULES_VERSION,
@@ -713,16 +715,41 @@ def quote(
     prompts = prompts or {}
     if inputs is None:
         inputs = prompts.get("input_tokens")
-    if inputs is None:
-        inputs = sum(sent_tokens(item["params"], count_tokens) for item in requests)
-    outputs = sum(
-        output_tokens(
-            count_tokens(
-                json.dumps(provider_sources(item, configuration), ensure_ascii=False)
+    if len(requests) >= 64:
+        workers = min(8, os.cpu_count() or 1)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            if inputs is None:
+                inputs = sum(
+                    pool.map(
+                        lambda item: sent_tokens(item["params"], count_tokens), requests
+                    )
+                )
+            outputs = sum(
+                pool.map(
+                    lambda item: output_tokens(
+                        count_tokens(
+                            json.dumps(
+                                provider_sources(item, configuration),
+                                ensure_ascii=False,
+                            )
+                        )
+                    ),
+                    requests,
+                )
             )
+    else:
+        if inputs is None:
+            inputs = sum(sent_tokens(item["params"], count_tokens) for item in requests)
+        outputs = sum(
+            output_tokens(
+                count_tokens(
+                    json.dumps(
+                        provider_sources(item, configuration), ensure_ascii=False
+                    )
+                )
+            )
+            for item in requests
         )
-        for item in requests
-    )
     return price(
         {
             "requests": len(requests),

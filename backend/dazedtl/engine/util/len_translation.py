@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -315,8 +316,7 @@ def request_contexts(project: LenProject, batches: list[dict], language: str | N
         shared = shared_context(project, language)
         references = reference_context(project.game_root, sources)
         actors = None if actor_variables is None else glossary_actors(shared["glossary"])
-        result = []
-        for batch in batches:
+        def compile_batch(batch):
             values = batch["sources"]
             pack = _reference_subset(references, values)
             names = _shown_names(values, actors, actor_variables)
@@ -325,7 +325,13 @@ def request_contexts(project: LenProject, batches: list[dict], language: str | N
             request = request_context(project, **{key: value for key, value in batch.items() if key not in {"id", "sources"}},
                                       sources=values, language=language, _shared=shared, _reference_pack=pack,
                                       _actor_names=names)
-            result.append({"id": batch["id"], "sources": batch["sources"], "context": request})
+            return {"id": batch["id"], "sources": batch["sources"], "context": request}
+
+        if len(batches) >= 32:
+            with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+                result = list(pool.map(compile_batch, batches))
+        else:
+            result = [compile_batch(batch) for batch in batches]
     if shared_context(project, language)["content_sha256"] != shared["content_sha256"] or reference_context(project.game_root, sources) != references:
         raise ValueError("Guidance or references changed during compilation; retry the entire operation.")
     return result

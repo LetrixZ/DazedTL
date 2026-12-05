@@ -11,7 +11,7 @@ from typing import Any
 
 from dazedtl import system
 from dazedtl.actions import stopped_note
-from dazedtl.compatibility import original_files
+from dazedtl.compatibility import checkpoint_history, original_files
 from dazedtl.compatibility.checkpoint_commits import for_action, in_phase, running
 from dazedtl.freshness import Digests
 from dazedtl.languages import game_source
@@ -211,16 +211,48 @@ def take_census(
             if item.is_file() and not item.is_symlink():
                 yield item.relative_to(folder).as_posix(), item.read_bytes()
 
-    with (
-        snapshot.materialized(
-            files=census.wanted(names, snapshot.peek), stopped=stopped
-        ) as root,
-        system.staging_folder(tempfile.gettempdir(), "dazedtl-census-") as work,
-    ):
+    wanted_files = census.wanted(names, snapshot.peek)
+    needs_disk = not isinstance(snapshot, originals._Recorded) or any(
+        census.candidate(name, snapshot.peek) == "wolf" for name in wanted_files
+    )
+    if needs_disk:
+        with (
+            snapshot.materialized(files=wanted_files, stopped=stopped) as root,
+            system.staging_folder(tempfile.gettempdir(), "dazedtl-census-") as work,
+        ):
+            result = census.scan(
+                names,
+                lambda name: (root / name).read_bytes(),
+                engine.census_decoders(root, work),
+                dump(folder) if folder else None,
+                progress,
+                snapshot.peek,
+                game_source(source),
+                setup_files(source),
+            )
+    else:
+        assert isinstance(snapshot, originals._Recorded)
+        entries_map = snapshot.entries
+        wanted_blobs = [entries_map[name][1] for name in wanted_files]
+        by_blob = {
+            blob: original_files._BLOBS[blob]
+            for blob in wanted_blobs
+            if blob in original_files._BLOBS
+        }
+        missing = [blob for blob in wanted_blobs if blob not in by_blob]
+        if missing:
+            for blob, raw in checkpoint_history._blob_contents(snapshot.root, missing):
+                if stopped():
+                    raise InterruptedError(
+                        "Stopped before every original file was read."
+                    )
+                original_files._keep_blob(blob, raw)
+                by_blob[blob] = raw
+        blobs = {name: by_blob[entries_map[name][1]] for name in wanted_files}
         result = census.scan(
             names,
-            lambda name: (root / name).read_bytes(),
-            engine.census_decoders(root, work),
+            blobs.__getitem__,
+            engine.census_decoders(source, source),
             dump(folder) if folder else None,
             progress,
             snapshot.peek,

@@ -14,14 +14,20 @@ translation writes them in its own form without a request.
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 import uuid
 import zlib
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import cache, lru_cache
 from itertools import pairwise
 from pathlib import PurePosixPath
+
+_PARALLEL_FILES = 32
+_PARALLEL_BYTES = 2_097_152
+_WORKERS = min(8, os.cpu_count() or 1)
 
 from dazedtl.languages import (
     ENGLISH_RUN,
@@ -1514,6 +1520,32 @@ def wanted(names, head=None):
     return chosen + keys
 
 
+def _scan_read_item(args):
+    (
+        name,
+        data,
+        source,
+        language,
+        markers,
+        variables,
+        is_plugin_list,
+        mz,
+        own_plugins,
+    ) = args
+    is_tool = source == "tool"
+    if is_plugin_list:
+        rows = read(name, data, is_tool, mz=mz, own=own_plugins)
+    else:
+        rows = read(name, data, is_tool, markers, variables=variables)
+    if rows is None:
+        return None, None, name
+    return (
+        entries(rows, name, source, language),
+        entries(rows, name, source, language, marks),
+        None,
+    )
+
+
 def scan(
     names,
     load,
@@ -1555,6 +1587,12 @@ def scan(
     # list the comment markers its game shows and the plugins it lists and
     # loads.
     plugin_lists, known, games = {}, set(), {}
+    loaded_cache: dict[str, bytes] = {}
+
+    def cached_load(name):
+        if name not in loaded_cache:
+            loaded_cache[name] = load(name)
+        return loaded_cache[name]
 
     def plugin_list(name, data):
         known.add(name.casefold())
@@ -1573,18 +1611,18 @@ def scan(
             data = plugin_lists.get(key)
             text = decode_text(data() if callable(data) else data) if data else None
             mz = key.removesuffix(PLUGIN_LIST) + MZ_CORE in known
-            entries = read_plugin_list(text or "", mz)
-            loaded = entries.loaded()
+            entries_list = read_plugin_list(text or "", mz)
+            loaded = entries_list.loaded()
             games[key] = (
-                comment_markers(entries),
+                comment_markers(entries_list),
                 mz,
                 {
                     entry["name"].casefold()
-                    for entry in entries
+                    for entry in entries_list
                     if isinstance(entry.get("name"), str)
                 },
                 {entry["name"].casefold() for entry in loaded},
-                entries,
+                entries_list,
             )
         return games[key]
 
@@ -1617,17 +1655,17 @@ def scan(
             return frozenset()
         folder = PurePosixPath(name).parent
         plugins = beside_data(folder)
-        entries = game(plugins.as_posix().casefold())[4]
-        if not entries:
+        entries_list = game(plugins.as_posix().casefold())[4]
+        if not entries_list:
             return frozenset()
         files = {each.casefold(): each for each in names}
 
         def text(each):
-            return decode_text(load(each)) if each else None
+            return decode_text(cached_load(each)) if each else None
 
         system = _json(decode_text(data) or "")
         return drawn(
-            entries,
+            entries_list,
             lambda name: plugin(
                 text(
                     files.get(
@@ -1653,9 +1691,14 @@ def scan(
         return lowered.endswith("/" + PLUGIN_LIST) or "/js/plugins/" in lowered
 
     for name in names:
-        plugin_list(name, lambda name=name: load(name))
+        plugin_list(name, lambda name=name: cached_load(name))
 
-    def take(name, data, source):
+    # Collect (slot_index, task_args) for plain files and inline results for
+    # Marshal files, then run plain files in parallel when large enough.
+    ordered_results: list[tuple[list | None, list | None, str | None] | None] = []
+    plain_tasks: list[tuple[int, tuple]] = []
+
+    def queue_take(name, data, source):
         if never_loaded(name):
             return
         if PurePosixPath(name).suffix.casefold() in {".rxdata", ".rvdata", ".rvdata2"}:
@@ -1663,22 +1706,61 @@ def scan(
                 rows = read_marshal(name, marshal_tree(decoders.marshal(data)))
             except ValueError:
                 rows = None
-        elif ("/" + name.casefold()).endswith("/" + PLUGIN_LIST):
+            if rows is None:
+                ordered_results.append((None, None, name))
+            else:
+                ordered_results.append(
+                    (
+                        entries(rows, name, source, language),
+                        entries(rows, name, source, language, marks),
+                        None,
+                    )
+                )
+            return
+        is_plugin_list = ("/" + name.casefold()).endswith("/" + PLUGIN_LIST)
+        if is_plugin_list:
             _markers, mz, _listed, _loaded, _entries = game(name.casefold())
-            rows = read(name, data, source == "tool", mz=mz, own=own_plugins)
+            markers, variables = frozenset(), frozenset()
         else:
-            rows = read(
-                name,
-                data,
-                source == "tool",
-                markers_for(name),
-                variables=variables_for(name, data),
+            mz = False
+            markers = markers_for(name)
+            variables = variables_for(name, data)
+        slot = len(ordered_results)
+        ordered_results.append(None)
+        plain_tasks.append(
+            (
+                slot,
+                (
+                    name,
+                    data,
+                    source,
+                    language,
+                    markers,
+                    variables,
+                    is_plugin_list,
+                    mz,
+                    own_plugins,
+                ),
             )
-        if rows is None:
-            unreadable.append(name)
+        )
+
+    def flush_plain():
+        if not plain_tasks:
+            return
+        total_bytes = sum(len(item[1][1]) for item in plain_tasks)
+        args_list = [item[1] for item in plain_tasks]
+        if len(plain_tasks) >= _PARALLEL_FILES and total_bytes >= _PARALLEL_BYTES:
+            try:
+                with ProcessPoolExecutor(max_workers=_WORKERS) as pool:
+                    outputs = list(pool.map(_scan_read_item, args_list))
+            except OSError, PermissionError:
+                with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+                    outputs = list(pool.map(_scan_read_item, args_list))
         else:
-            found.extend(entries(rows, name, source, language))
-            unsent.extend(entries(rows, name, source, language, marks))
+            outputs = [_scan_read_item(args) for args in args_list]
+        for (slot, _), output in zip(plain_tasks, outputs, strict=True):
+            ordered_results[slot] = output
+        plain_tasks.clear()
 
     compiled = compiled_only(names)
     for count, name in enumerate(names, 1):
@@ -1704,10 +1786,10 @@ def scan(
         elif how == "wolf":
             wolf.append(name)
         elif how == "read":
-            take(name, load(name), "tool")
+            queue_take(name, cached_load(name), "tool")
         elif how == "open":
             suffix = PurePosixPath(name).suffix.casefold()
-            data = load(name)
+            data = cached_load(name)
             try:
                 if suffix == ".asar":
                     members = [
@@ -1733,7 +1815,19 @@ def scan(
                 plugin_list(member, body)
             for member, body in members:
                 if candidate(member) == "read":
-                    take(member, body, "tool")
+                    queue_take(member, body, "tool")
+    flush_plain()
+    for item in ordered_results:
+        assert item is not None
+        item_found, item_unsent, item_unreadable = item
+        if item_unreadable is not None:
+            unreadable.append(item_unreadable)
+        else:
+            assert item_found is not None and item_unsent is not None
+            found.extend(item_found)
+            unsent.extend(item_unsent)
+    ordered_results.clear()
+    loaded_cache.clear()
     if wolf:
         progress("Reading Wolf data with WolfDawn")
         archives = [
@@ -1765,9 +1859,19 @@ def scan(
         if _rpgmaker_data(name) or plugin_file(name):
             waiting.append((name, data))
         else:
-            take(name, data, "assistant_dump")
+            queue_take(name, data, "assistant_dump")
     for name, data in waiting:
-        take(name, data, "assistant_dump")
+        queue_take(name, data, "assistant_dump")
+    flush_plain()
+    for item in ordered_results:
+        assert item is not None
+        item_found, item_unsent, item_unreadable = item
+        if item_unreadable is not None:
+            unreadable.append(item_unreadable)
+        else:
+            assert item_found is not None and item_unsent is not None
+            found.extend(item_found)
+            unsent.extend(item_unsent)
     result = {
         "version": VERSION,
         # Each count's own ID, which work counted against it saves to name

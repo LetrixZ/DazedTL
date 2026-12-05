@@ -36,7 +36,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -59,10 +59,11 @@ _SUBJECTS = {
     UPDATE: "Official release files",
 }
 # Files hashed by one Git process, so progress and a stop come between them.
-_CHUNK = 2000
+_CHUNK = 1000
+_CHUNK_BYTES = 64 * 1024 * 1024
 # Git processes hashing at once: zlib on one core takes nearly all of a
 # record's time, and a few at a time keep a disk busy without thrashing it.
-_HASHERS = min(4, os.cpu_count() or 1)
+_HASHERS = min(8, os.cpu_count() or 1)
 # Files already compressed, such as images, audio and archives, which zlib
 # can't shrink, so Git keeps them as they are, three times faster.
 _COMPRESSED = frozenset(
@@ -79,9 +80,13 @@ _COMPRESSED = frozenset(
         ".webm",
         ".ogv",
         ".woff2",
+        ".flac",
+        ".mkv",
+        ".mov",
         ".rpgmvp",
         ".rpgmvo",
         ".rpgmvm",
+        ".rpgmvw",
         ".png_",
         ".ogg_",
         ".m4a_",
@@ -92,6 +97,17 @@ _COMPRESSED = frozenset(
         ".rgssad",
         ".rgss2a",
         ".rgss3a",
+        ".xp3",
+        ".wolf",
+        ".pak",
+        ".bundle",
+        ".unity3d",
+        ".asar",
+        ".rpa",
+        ".pck",
+        ".utoc",
+        ".ucas",
+        ".bank",
     ]
 )
 # Blobs at least this large are written by a Git process of their own rather
@@ -295,37 +311,36 @@ def has_files(folder):
 def inventory(folder, stopped=lambda: False):
     """Every file of `folder` a record holds, with what says it changed:
     size, modification time and mode."""
-
-    def failed(error):
-        raise error
-
+    root = Path(folder)
     files = {}
-    for directory, names, entries in os.walk(folder, onerror=failed):
+    stack = [root]
+    while stack:
         if stopped():
             raise InterruptedError("Stopped before the original files were recorded.")
-        here = Path(directory)
-        if here == folder:
-            names[:] = [name for name in names if held(name)]
-            entries = [name for name in entries if held(name)]
-        for name in names + entries:
-            path = here / name
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or (
-                os.name == "nt"
-                and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-            ):
-                raise ValueError(
-                    f"{path.relative_to(folder).as_posix()} is a symbolic link"
-                    " or junction, which DazedTL can't keep as an original file."
-                )
-        for name in entries:
-            path = here / name
-            info = path.stat()
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError("DazedTL keeps regular files only.")
-            relative = _relative(path.relative_to(folder).as_posix())
-            executable = os.name != "nt" and bool(info.st_mode & stat.S_IXUSR)
-            files[relative] = (info.st_size, info.st_mtime_ns, executable)
+        here = stack.pop()
+        is_root = here == root
+        with os.scandir(here) as entries:
+            for entry in entries:
+                if is_root and not held(entry.name):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) or (
+                    os.name == "nt"
+                    and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+                ):
+                    rel = (Path(entry.path).relative_to(root)).as_posix()
+                    raise ValueError(
+                        f"{rel} is a symbolic link"
+                        " or junction, which DazedTL can't keep as an original file."
+                    )
+                if stat.S_ISDIR(info.st_mode):
+                    stack.append(Path(entry.path))
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("DazedTL keeps regular files only.")
+                relative = _relative(Path(entry.path).relative_to(root).as_posix())
+                executable = os.name != "nt" and bool(info.st_mode & stat.S_IXUSR)
+                files[relative] = (info.st_size, info.st_mtime_ns, executable)
     return files
 
 
@@ -565,14 +580,30 @@ def identities(
 ):
     """The blob each file of `folder` named in `names` would be, kept in the
     game's Git only with `keep`, hashed by a few Git processes at once;
-    `done` hears how many are hashed after each round of chunks."""
+    `done` hears how many are hashed after each chunk completes."""
     groups = {True: [], False: []}
     for name in names:
         groups[PurePosixPath(name).suffix.casefold() in _COMPRESSED].append(name)
+
+    def make_chunks(group, compressed):
+        chunk, chunk_bytes = [], 0
+        for name in group:
+            try:
+                size = (Path(folder) / name).stat().st_size
+            except OSError:
+                size = 0
+            if chunk and (len(chunk) >= _CHUNK or chunk_bytes + size > _CHUNK_BYTES):
+                yield chunk, compressed
+                chunk, chunk_bytes = [], 0
+            chunk.append(name)
+            chunk_bytes += size
+        if chunk:
+            yield chunk, compressed
+
     chunks = [
-        (group[start : start + _CHUNK], compressed)
+        item
         for compressed, group in groups.items()
-        for start in range(0, len(group), _CHUNK)
+        for item in make_chunks(group, compressed)
     ]
 
     def hashed(chunk, compressed):
@@ -594,19 +625,36 @@ def identities(
 
     result = {}
     with ThreadPoolExecutor(_HASHERS) as pool:
-        # A few chunks at a time, so a stop comes between them.
-        for start in range(0, len(chunks), _HASHERS):
+        pending = iter(chunks)
+        in_flight = set()
+        while len(in_flight) < _HASHERS:
             if stopped():
                 raise InterruptedError(
                     "Stopped before the original files were recorded."
                     if keep
                     else "Stopped before the game's files were compared."
                 )
-            for value in pool.map(
-                lambda item: hashed(*item), chunks[start : start + _HASHERS]
-            ):
-                result.update(value)
-            done(len(result))
+            try:
+                chunk, compressed = next(pending)
+            except StopIteration:
+                break
+            in_flight.add(pool.submit(hashed, chunk, compressed))
+        while in_flight:
+            done_futures, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done_futures:
+                result.update(future.result())
+                done(len(result))
+                if stopped():
+                    raise InterruptedError(
+                        "Stopped before the original files were recorded."
+                        if keep
+                        else "Stopped before the game's files were compared."
+                    )
+                try:
+                    chunk, compressed = next(pending)
+                except StopIteration:
+                    continue
+                in_flight.add(pool.submit(hashed, chunk, compressed))
     return result
 
 

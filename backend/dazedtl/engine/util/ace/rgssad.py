@@ -16,11 +16,17 @@ without its scripts, so a rebuilt archive must hold all of them.
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import mmap
+import os
 import re
 import struct
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+
+_WORKERS = min(8, os.cpu_count() or 1)
 
 HEADER = b"RGSSAD\0"
 V1_KEY = 0xDEADCAFE
@@ -125,9 +131,9 @@ def _entries_v1(data: bytes) -> Iterator[tuple[str, int, int, int]]:
         position += size
 
 
-def entries(data: bytes) -> list[tuple[str, int, int, int]]:
+def entries(data: bytes | mmap.mmap) -> list[tuple[str, int, int, int]]:
     """The archived files as (name, offset, size, key)."""
-    if not data.startswith(HEADER) or len(data) < 8:
+    if len(data) < 8 or data[: len(HEADER)] != HEADER:
         raise ArchiveError("This is not an RGSS archive.")
     version = data[7]
     if version == 3:
@@ -205,12 +211,30 @@ def rebuild(
             out.write(bytes(b ^ key_bytes[i % 4] for i, b in enumerate(raw)))
             offset += size
         out.write(struct.pack("<I", key))
-        for (_, file_key), path, size in zip(rows, paths, sizes, strict=True):
+        def _encrypt_entry(file_key: int, path: Path, size: int) -> bytes:
             data = path.read_bytes()
             if len(data) != size:
                 raise ArchiveError(f"{path.name} changed while the archive was built.")
             # The cipher is a XOR stream, so encrypting is decrypting.
-            out.write(decrypt(data, file_key))
+            return decrypt(data, file_key)
+
+        limit = _WORKERS * 2
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            pending: deque = deque()
+            items = iter(zip(rows, paths, sizes, strict=True))
+            for _ in range(limit):
+                try:
+                    (_raw, file_key), path, size = next(items)
+                except StopIteration:
+                    break
+                pending.append(pool.submit(_encrypt_entry, file_key, path, size))
+            while pending:
+                out.write(pending.popleft().result())
+                try:
+                    (_raw, file_key), path, size = next(items)
+                except StopIteration:
+                    continue
+                pending.append(pool.submit(_encrypt_entry, file_key, path, size))
     return len(rows)
 
 
@@ -223,26 +247,82 @@ def safe_path(name: str) -> Path:
     return Path(*parts)
 
 
+def _write_decrypted(chunk: bytes, key: int, path: Path) -> Path:
+    path.write_bytes(decrypt(chunk, key))
+    return path
+
+
 def extract(
     archive: Path, out: Path | None = None, *, overwrite: bool = False, log: Log = print
 ) -> list[Path]:
     """Extracts every file; existing files are kept unless ``overwrite``."""
-    data = Path(archive).read_bytes()
-    target = Path(out) if out is not None else Path(archive).parent
-    written = []
+    archive_path = Path(archive)
+    target = Path(out) if out is not None else archive_path.parent
+    written: list[Path] = []
     skipped = 0
-    for name, offset, size, key in entries(data):
-        if offset + size > len(data):
-            raise ArchiveError(
-                "An archived file runs past the end of the archive: " + name
-            )
-        path = target / safe_path(name)
-        if path.exists() and not overwrite:
-            skipped += 1
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(decrypt(data[offset : offset + size], key))
-        written.append(path)
+    with archive_path.open("rb") as stream:
+        total_size = os.fstat(stream.fileno()).st_size
+        if total_size == 0:
+            raise ArchiveError("This is not an RGSS archive.")
+        mapped: mmap.mmap | None = None
+        try:
+            mapped = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+            buf: bytes | mmap.mmap = mapped
+        except (OSError, ValueError):
+            buf = stream.read()
+        try:
+            parsed = entries(buf)
+            todo: list[tuple[int, int, int, Path]] = []
+            for name, offset, size, key in parsed:
+                if offset + size > total_size:
+                    raise ArchiveError(
+                        "An archived file runs past the end of the archive: " + name
+                    )
+                path = target / safe_path(name)
+                if path.exists() and not overwrite:
+                    skipped += 1
+                    continue
+                todo.append((offset, size, key, path))
+            for parent in {path.parent for _, _, _, path in todo}:
+                parent.mkdir(parents=True, exist_ok=True)
+            if len(todo) <= 1:
+                for offset, size, key, path in todo:
+                    written.append(_write_decrypted(bytes(buf[offset : offset + size]), key, path))
+            else:
+                limit = _WORKERS * 4
+                with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+                    pending: deque = deque()
+                    items = iter(todo)
+                    for _ in range(limit):
+                        try:
+                            offset, size, key, path = next(items)
+                        except StopIteration:
+                            break
+                        pending.append(
+                            pool.submit(
+                                _write_decrypted,
+                                bytes(buf[offset : offset + size]),
+                                key,
+                                path,
+                            )
+                        )
+                    while pending:
+                        written.append(pending.popleft().result())
+                        try:
+                            offset, size, key, path = next(items)
+                        except StopIteration:
+                            continue
+                        pending.append(
+                            pool.submit(
+                                _write_decrypted,
+                                bytes(buf[offset : offset + size]),
+                                key,
+                                path,
+                            )
+                        )
+        finally:
+            if mapped is not None:
+                mapped.close()
     log(
         f"Extracted {len(written)} files"
         + (f", kept {skipped} existing" if skipped else "")

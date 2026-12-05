@@ -7,6 +7,7 @@ project helper, which share its one dispatch, keep their answers meanwhile.
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 from dazedtl import system
@@ -531,9 +532,21 @@ def compile_run(
     if cfg["mode"] != "agent":
         # A Batch runner counts each request's tokens when it packs them.
         limits = engine.batch_limits(cfg) if frozen["batch"] else None
-        for index, request in enumerate(requests, 1):
-            progress(f"Building provider requests: {index:,} of {len(requests):,}")
-            request["params"] = engine.payload(request, cfg)
+        if len(requests) >= 64:
+            workers = min(8, os.cpu_count() or 1)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                payloads = list(
+                    pool.map(lambda req: engine.payload(req, cfg), requests)
+                )
+            for request, payload in zip(requests, payloads, strict=True):
+                request["params"] = payload
+            progress(
+                f"Building provider requests: {len(requests):,} of {len(requests):,}"
+            )
+        else:
+            for index, request in enumerate(requests, 1):
+                progress(f"Building provider requests: {index:,} of {len(requests):,}")
+                request["params"] = engine.payload(request, cfg)
     results = Results(root)
     pending = [row for row in requests if not results.get(row)]
     estimate = shared = None

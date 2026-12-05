@@ -46,6 +46,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import filterfalse
@@ -619,17 +621,76 @@ def _diff(root, older, newer):
 
 
 def _blob_contents(root, blobs):
-    """Each blob's bytes, read in chunks of one Git process each."""
-    from util.version_update.text_changes import _blobs
-
+    """Each blob's bytes, streamed from one `git cat-file --batch` process."""
     unique = list(dict.fromkeys(blobs))
-    for start in range(0, len(unique), BLOB_CHUNK):
-        chunk = unique[start : start + BLOB_CHUNK]
-        read = _blobs(Path(root), chunk)
-        for blob in chunk:
-            if blob not in read:
+    if not unique:
+        return
+    process = system.popen(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    stdin, stdout = process.stdin, process.stdout
+    payload = ("\n".join(unique) + "\n").encode()
+    write_error: list[BaseException] = []
+
+    def feed():
+        try:
+            stdin.write(payload)
+            stdin.close()
+        except BrokenPipeError:
+            pass
+        except BaseException as exc:  # noqa: BLE001
+            write_error.append(exc)
+
+    writer = threading.Thread(target=feed, daemon=True)
+    writer.start()
+
+    def read_exact(stream, size):
+        chunks = []
+        remaining = size
+        while remaining > 0:
+            chunk = stream.read(remaining)
+            if not chunk:
                 raise ValueError("Git could not read a saved file of the game.")
-            yield blob, read[blob]
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    try:
+        for expected in unique:
+            line = stdout.readline()
+            header = line.rstrip(b"\r\n").split()
+            if len(header) < 3 or header[1] != b"blob":
+                raise ValueError("Git could not read a saved file of the game.")
+            size = int(header[2])
+            data = read_exact(stdout, size)
+            trailer = stdout.read(1)
+            if trailer == b"\r":
+                stdout.read(1)
+            elif trailer != b"\n":
+                raise ValueError("Git could not read a saved file of the game.")
+            yield expected, data
+        writer.join(timeout=5)
+        if write_error:
+            raise ValueError(
+                "Git could not read a saved file of the game."
+            ) from write_error[0]
+        if process.wait() != 0:
+            raise ValueError("Git could not read a saved file of the game.")
+    finally:
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        writer.join(timeout=1)
 
 
 def _apply(game, root, plan, stopped, state):

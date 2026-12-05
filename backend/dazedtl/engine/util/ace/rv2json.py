@@ -19,6 +19,7 @@ creates the JSON and ``-u`` updates the data from it.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import json
 import math
 import os
@@ -60,6 +61,9 @@ MAP_FILE = re.compile(r"Map\d\d\d")
 # It removes them from the stored name too, so every pack renamed the script
 # in the editor; the port only leaves them out of the file name.
 SCRIPT_NAME_UNSAFE = re.compile(rb'[<>:"/\\|?*]')
+_PARALLEL_FILES = 16
+_PARALLEL_BYTES = 1_048_576
+_WORKERS = min(8, os.cpu_count() or 1)
 
 Log = Callable[[str], None]
 
@@ -1550,6 +1554,23 @@ def _interpolated(value: Any) -> str:
     return str(value)
 
 
+def _create_one(args: tuple[Path, Path, str]) -> str | None:
+    path, out_path, name = args
+    value = load_data(path)
+    warning = f"Data file {name} does not exist, skipping ..." if value is None else None
+    try:
+        text = generate(to_tree(value))
+    except ConversionError as exc:
+        raise ConversionError(path.name + ": " + str(exc)) from None
+    out_path.write_text(text, encoding="utf-8", newline="\n")
+    return warning
+
+
+def _write_script(args: tuple[Path, bytes]) -> None:
+    path, compressed = args
+    path.write_bytes(zlib.decompress(compressed))
+
+
 def create(
     root: Path,
     *,
@@ -1566,24 +1587,37 @@ def create(
     out = root / json_dir
     out.mkdir(parents=True, exist_ok=True)
     kept = _existing(out) if keep else set()
-    for name in data_files(folder):
-        if (name + ".json").casefold() in kept:
-            continue
-        path = data_path(folder, name)
-        value = load_data(path)
-        if value is None:
-            log("Data file " + name + " does not exist, skipping ...")
+    todo = [
+        (data_path(folder, name), out / (name + ".json"), name)
+        for name in data_files(folder)
+        if (name + ".json").casefold() not in kept
+    ]
+    total_bytes = 0
+    if len(todo) >= _PARALLEL_FILES:
+        for path, _, _ in todo:
+            try:
+                total_bytes += path.stat().st_size
+            except OSError:
+                pass
+            if total_bytes >= _PARALLEL_BYTES:
+                break
+    if len(todo) >= _PARALLEL_FILES and total_bytes >= _PARALLEL_BYTES:
         try:
-            text = generate(to_tree(value))
-        except ConversionError as exc:
-            raise ConversionError(path.name + ": " + str(exc)) from None
-        (out / (name + ".json")).write_text(text, encoding="utf-8", newline="\n")
+            with ProcessPoolExecutor(max_workers=_WORKERS) as pool:
+                warnings = list(pool.map(_create_one, todo))
+        except (OSError, PermissionError):
+            warnings = [_create_one(item) for item in todo]
+    else:
+        warnings = [_create_one(item) for item in todo]
+    for warning in warnings:
+        if warning:
+            log(warning)
     scripts = load_data(data_path(folder, "Scripts"))
     if isinstance(scripts, list):
         target = out / "scripts"
         target.mkdir(exist_ok=True)
         kept = _existing(target) if keep else set()
-        count = 0
+        script_todo: list[tuple[Path, bytes]] = []
         for script in scripts:
             if not (
                 isinstance(script, list)
@@ -1594,9 +1628,14 @@ def create(
             path = _script_file(target, script)
             if path.name.casefold() in kept:
                 continue
-            path.write_bytes(zlib.decompress(script[2].data))
-            count += 1
-        log(f"Dumping of {count} scripts done")
+            script_todo.append((path, script[2].data))
+        if len(script_todo) >= 8:
+            with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+                list(pool.map(_write_script, script_todo))
+        else:
+            for item in script_todo:
+                _write_script(item)
+        log(f"Dumping of {len(script_todo)} scripts done")
     return out
 
 
@@ -1613,6 +1652,29 @@ def _backup(path: Path, backups: Path, log: Log) -> None:
     if not target.exists():
         shutil.copy2(path, target)
         log("Created backup for " + path.name)
+
+
+def _update_one(args: tuple[Path, Path, Path, Any]) -> Path:
+    path, json_path, output, edited = args
+    value = load_data(path)
+    if edited is None:
+        try:
+            edited = json.loads(json_path.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError as exc:
+            raise ConversionError(
+                f"{json_path.name} is not valid JSON ({exc})."
+            ) from None
+    updater = _Updater()
+    try:
+        update_value(updater, value, edited)
+    except ConversionError as exc:
+        raise ConversionError(json_path.name + ": " + str(exc)) from None
+    except (TypeError, AttributeError, IndexError, KeyError) as exc:
+        raise ConversionError(
+            f"{json_path.name} does not match the data ({exc})."
+        ) from None
+    _replace(output, rm.dump(value))
+    return output
 
 
 def update(
@@ -1648,9 +1710,8 @@ def update(
         target = root / out
     in_place = target.resolve() == folder.resolve()
     target.mkdir(parents=True, exist_ok=True)
-    updater = _Updater()
-    written = []
     wanted = None if only is None else {name.casefold() for name in only}
+    todo: list[tuple[Path, Path, Path, Any]] = []
     for name in data_files(folder):
         if wanted is not None and name.casefold() not in wanted:
             continue
@@ -1660,30 +1721,38 @@ def update(
         json_path = source / (name + ".json")
         if not json_path.is_file():
             continue
-        value = load_data(path)
-        if value is None:
+        if not path.is_file():
             log("Data file " + name + " does not exist, skipping ...")
             continue
-        try:
-            edited = json.loads(json_path.read_text(encoding="utf-8-sig"))
-        except json.JSONDecodeError as exc:
-            raise ConversionError(
-                f"{json_path.name} is not valid JSON ({exc})."
-            ) from None
-        if edit:
+        edited = None
+        if edit is not None:
+            try:
+                edited = json.loads(json_path.read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError as exc:
+                raise ConversionError(
+                    f"{json_path.name} is not valid JSON ({exc})."
+                ) from None
             edit(json_path.name, edited)
+        todo.append((path, json_path, target / path.name, edited))
+
+    total_bytes = 0
+    if len(todo) >= _PARALLEL_FILES:
+        for path, _, _, _ in todo:
+            try:
+                total_bytes += path.stat().st_size
+            except OSError:
+                pass
+            if total_bytes >= _PARALLEL_BYTES:
+                break
+    if len(todo) >= _PARALLEL_FILES and total_bytes >= _PARALLEL_BYTES:
         try:
-            update_value(updater, value, edited)
-        except ConversionError as exc:
-            raise ConversionError(json_path.name + ": " + str(exc)) from None
-        except (TypeError, AttributeError, IndexError, KeyError) as exc:
-            raise ConversionError(
-                f"{json_path.name} does not match the data ({exc})."
-            ) from None
-        # The file's own name, so an in-place update replaces it.
-        output = target / path.name
-        _replace(output, rm.dump(value))
-        written.append(output)
+            with ProcessPoolExecutor(max_workers=_WORKERS) as pool:
+                written = list(pool.map(_update_one, todo))
+        except (OSError, PermissionError):
+            written = [_update_one(item) for item in todo]
+    else:
+        written = [_update_one(item) for item in todo]
+
     if wanted is None or "scripts" in wanted:
         written.extend(
             _update_scripts(
@@ -1750,6 +1819,14 @@ def update_value(updater: _Updater, value: Any, json_value: Any) -> None:
         updater.update(value, json_value)
 
 
+def _compress_script(path: Path) -> bytes:
+    code = path.read_bytes()
+    # Windows RV2JSON writes in text mode, doubling CRs; reading in
+    # text mode undoes that, so do the same here.
+    code = code.replace(b"\r\r\n", b"\r\n")
+    return zlib.compress(code)
+
+
 def _update_scripts(
     folder: Path, dump_dir: Path, target: Path, backup: bool, log: Log
 ) -> list[Path]:
@@ -1766,21 +1843,23 @@ def _update_scripts(
         return []
     if backup:
         _backup(script_file, target / "backups", log)
-    count = 0
+    targets: list[tuple[list, Path]] = []
     for script in scripts:
         if not (isinstance(script, list) and len(script) >= 3):
             continue
         path = _script_file(dump_dir, script)
         if path.is_file():
-            code = path.read_bytes()
-            # Windows RV2JSON writes in text mode, doubling CRs; reading in
-            # text mode undoes that, so do the same here.
-            code = code.replace(b"\r\r\n", b"\r\n")
-            script[2] = RString(zlib.compress(code), None)
-            count += 1
+            targets.append((script, path))
+    if len(targets) >= 8:
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            compressed = list(pool.map(_compress_script, [p for _, p in targets]))
+    else:
+        compressed = [_compress_script(p) for _, p in targets]
+    for (script, _), blob in zip(targets, compressed, strict=True):
+        script[2] = RString(blob, None)
     output = target / script_file.name
     _replace(output, rm.dump(scripts))
-    log(f"Updating of {count} scripts done")
+    log(f"Updating of {len(targets)} scripts done")
     return [output]
 
 

@@ -3,10 +3,12 @@
 import base64
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -1279,50 +1281,72 @@ class ImageService:
                 set(),
             )
             key = self.adapter.key(root, profile)
-            batch = {}
-            for entry in self.adapter.inventory(root, profile, event.is_set):
-                if event.is_set():
-                    break
-                identity = entry["id"]
-                old = batch.get(identity) or index.get(identity)
-                if not entry["runtime"] and old and old.get("runtime"):
-                    entry = {
-                        **entry,
-                        "runtime": old["runtime"],
-                        "destination": old["destination"],
-                        "encrypted": old["encrypted"],
-                    }
-                if (
-                    identity in seen
-                    and entry.get("runtime")
-                    and old
-                    and old.get("encrypted")
-                    and not entry["encrypted"]
-                ):
-                    entry = {
-                        **entry,
-                        "runtime": old["runtime"],
-                        "destination": old["destination"],
-                        "encrypted": True,
-                    }
-                folded = identity.casefold()
-                if folded in case_paths and case_paths[folded] != identity:
-                    collision_ids.update((identity, case_paths[folded]))
-                case_paths[folded] = identity
-                entry["collisionIssue"] = ""
-                row = self._inspect(project_id, entry, old, key)
-                row["generation"] = generation
-                batch[identity] = row
-                seen.add(identity)
-                if len(batch) >= 64:
-                    self._scan_batch(
-                        project_id, generation, list(batch.values()), len(seen)
+            pending: list[tuple[dict, dict | None]] = []
+            pending_ids: set[str] = set()
+            workers = min(8, os.cpu_count() or 1)
+
+            def flush_pending(pool):
+                if not pending:
+                    return
+                if len(pending) <= 2:
+                    inspected = [
+                        self._inspect(project_id, item_entry, item_old, key)
+                        for item_entry, item_old in pending
+                    ]
+                else:
+                    inspected = list(
+                        pool.map(
+                            lambda item: self._inspect(
+                                project_id, item[0], item[1], key
+                            ),
+                            pending,
+                        )
                     )
-                    batch = {}
-            if batch:
-                self._scan_batch(
-                    project_id, generation, list(batch.values()), len(seen)
-                )
+                for row in inspected:
+                    row["generation"] = generation
+                self._scan_batch(project_id, generation, inspected, len(seen))
+                pending.clear()
+                pending_ids.clear()
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for entry in self.adapter.inventory(root, profile, event.is_set):
+                    if event.is_set():
+                        break
+                    identity = entry["id"]
+                    if identity in pending_ids:
+                        flush_pending(pool)
+                    old = index.get(identity)
+                    if not entry["runtime"] and old and old.get("runtime"):
+                        entry = {
+                            **entry,
+                            "runtime": old["runtime"],
+                            "destination": old["destination"],
+                            "encrypted": old["encrypted"],
+                        }
+                    if (
+                        identity in seen
+                        and entry.get("runtime")
+                        and old
+                        and old.get("encrypted")
+                        and not entry["encrypted"]
+                    ):
+                        entry = {
+                            **entry,
+                            "runtime": old["runtime"],
+                            "destination": old["destination"],
+                            "encrypted": True,
+                        }
+                    folded = identity.casefold()
+                    if folded in case_paths and case_paths[folded] != identity:
+                        collision_ids.update((identity, case_paths[folded]))
+                    case_paths[folded] = identity
+                    entry["collisionIssue"] = ""
+                    pending.append((entry, old))
+                    pending_ids.add(identity)
+                    seen.add(identity)
+                    if len(pending) >= 64:
+                        flush_pending(pool)
+                flush_pending(pool)
             with self.lock:
                 if self.jobs.get(project_id, {}).get("id") != generation:
                     return
