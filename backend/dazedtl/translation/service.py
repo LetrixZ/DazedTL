@@ -243,6 +243,7 @@ OPERATIONS = {
         {"source", "translated", "output", "backup_id", "expected_original_commit"},
     ),
     "census": ("Find the game's text to translate", {"decoded"}),
+    "extract_rpgmaker": ("Extract standard RPG Maker source units", {"output"}),
     "checkpoint": (history_label("checkpoint"), {"manifest", "message"}),
     "package": ("Package local translation patch", set()),
     "gameupdate": ("Install GameUpdate", set()),

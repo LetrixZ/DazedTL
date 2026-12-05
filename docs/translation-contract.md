@@ -43,7 +43,7 @@ Use the assistant's normal permission flow, and check access with read-only `sta
 
 ## Source units
 
-Len's extractor saves everything in scope as source units, which organize groups into requests, so the assistant never touches the game's text to group it.
+Extractors save everything in scope as source units, which organize groups into requests without the assistant grouping text.
 A unit is one message as the player reads it, with lines the engine stores separately, such as RPG Maker's consecutive 401 commands, joined by newlines.
 `units-format` prints an example, and [organize.py](../backend/dazedtl/translation/organize.py) holds the validator and the grouping.
 The file is an object with `version` 1 and `units`, a list in play order:
@@ -63,7 +63,7 @@ The file is an object with `version` 1 and `units`, a list in play order:
 
 - Speakers come only from the engine's evidence, such as nameplates and face or speaker codes, never from the previous speaker or speech style.
 - Keep nameplate text apart from speaker labels, and don't deduplicate lines by Japanese.
-- Move game text only with scripts, never by pasting or retyping.
+- Move game text only with scripts, never pasting or retyping; on RPG Maker, `operation extract_rpgmaker` writes standard units ([rpgmaker_extract](../backend/dazedtl/translation/rpgmaker_extract.py)).
 
 `organize --input <units file>` packs whole scenes of one group and field into requests, compiles and prices them, and replies with counts only; add `--complete` once the units cover the [census](#census-and-scope).
 

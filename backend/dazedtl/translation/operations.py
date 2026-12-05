@@ -964,6 +964,26 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
             stopped,
             progress,
         )
+    elif action == "extract_rpgmaker":
+        from . import organize, rpgmaker_extract
+
+        output = arguments.get("output") or rpgmaker_extract.DEFAULT_OUTPUT
+        target_path = project_path(source, output, exists=False)
+        extracted = rpgmaker_extract.extract(
+            source, language=game_source(source), progress=progress
+        )
+        payload = {"version": extracted["version"], "units": extracted["units"]}
+        if payload["units"]:
+            organize.units_input(payload)
+        write_json(target_path, payload)
+        groups = len({unit["group"] for unit in payload["units"]})
+        result = {
+            "output": output,
+            "engine": extracted["engine"],
+            "files": extracted["files"],
+            "units": len(payload["units"]),
+            "groups": groups,
+        }
     elif action == "discard_release":
         # A staged release the user decided against stops offering its review;
         # its record stays among the game's original files.
