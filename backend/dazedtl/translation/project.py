@@ -15,6 +15,8 @@ MANUAL = "manual"
 # A Manual project's loaded file as the units its estimates organize.
 MANUAL_UNITS = ".dazedtl/manual/units.json"
 MODES = {"agent", "live", "batch"}
+ASSISTANT_CONTEXTS = ("standard", "compact")
+ASSISTANT_PARALLELISM = ("parallel", "sequential")
 DEFAULTS = {
     "mode": "batch",
     "instructions": "",
@@ -26,6 +28,8 @@ DEFAULTS = {
     "install_tl_inspector": False,
     "thorough_investigation": False,
     "text_qa": "release",
+    "assistant_context": "standard",
+    "assistant_parallelism": "parallel",
 }
 # Options added after workflow.json shipped, which older files and drafts lack.
 ADDED = {
@@ -34,6 +38,8 @@ ADDED = {
     "install_tl_inspector": False,
     "thorough_investigation": False,
     "text_qa": "release",
+    "assistant_context": "standard",
+    "assistant_parallelism": "parallel",
 }
 # What Text QA reviews after injection: a focus of Guided's Check task, or
 # only the mechanical checks (CHECKS). Only engines Text QA reads offer it.
@@ -48,6 +54,8 @@ METHOD = {
     "install_tl_inspector",
     "thorough_investigation",
     "text_qa",
+    "assistant_context",
+    "assistant_parallelism",
 }
 
 
@@ -86,6 +94,10 @@ def options(value):
         raise ValueError("Only extracting images needs Text in images enabled.")
     if value["text_qa"] not in (*TEXT_QA, CHECKS):
         raise ValueError("Choose a Text QA focus or the checks only.")
+    if value["assistant_context"] not in ASSISTANT_CONTEXTS:
+        raise ValueError("Choose Standard or Compact (< 100k) assistant context.")
+    if value["assistant_parallelism"] not in ASSISTANT_PARALLELISM:
+        raise ValueError("Choose Parallel or Sequential subagents.")
     return dict(value)
 
 

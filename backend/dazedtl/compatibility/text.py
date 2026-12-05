@@ -938,6 +938,8 @@ def run_qa(plan, log):
                 earlier=not plan["options"].get("everything"),
                 storage_key=_storage_key(plan),
                 originals=staged,
+                compact=bool(plan["options"].get("compact")),
+                sequential=bool(plan["options"].get("sequential")),
             )
         if observations:
             log(f"QA reviews {len(observations)} line(s) the playtest found")

@@ -252,6 +252,16 @@ class Guided:
             return review_focus(project.read()["options"])
         return self.saved_form(project_id)["text"]["focus"]
 
+    def assistant_settings(self, project_id):
+        """The project's ``(assistant_context, assistant_parallelism)``:
+        Assistant-led's Options choice or Guided's saved form."""
+        if self.projects.get(project_id).get("method") == "len":
+            _record, project = self.translation.project(project_id)
+            options = project.read()["options"]
+        else:
+            options = self.saved_form(project_id)
+        return options["assistant_context"], options["assistant_parallelism"]
+
     def open(self, project_id):
         project = self.projects.get(project_id)
         if project.get("backend_id"):

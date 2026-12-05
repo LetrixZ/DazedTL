@@ -104,7 +104,17 @@ class GuidedContext:
         task = self._task(project_id, name)
         _project, native = self.guided.record(project_id)
         opening = task_opening(native["source"], read_only=name in FINDINGS_ONLY)
-        return {**task, "text": opening + task["text"]}
+        assistant_context, _assistant_parallelism = self.guided.assistant_settings(
+            project_id
+        )
+        text = task["text"]
+        if assistant_context == "compact":
+            text += (
+                "\n\n> Compact (< 100k) context mode: read large JSON or script "
+                "files in bounded slices (~200 lines) and rely on DazedTL's "
+                "summaries instead of loading whole files into context.\n"
+            )
+        return {**task, "text": opening + text}
 
     def _task(self, project_id, name):
         # The assistant reads every document from its file, the notes too.
@@ -137,6 +147,9 @@ class GuidedContext:
                 },
             }
         thorough = self.guided.saved_form(project_id)["thorough_investigation"]
+        _assistant_context, assistant_parallelism = self.guided.assistant_settings(
+            project_id
+        )
         # Set up and Line widths confirm the widths on screen in one text.
         on_screen = launch_gate.on_screen(
             native["engine"], helper_command(workspace, project_id, "screen-proof")
@@ -158,6 +171,11 @@ class GuidedContext:
                 native["id"],
                 name,
                 thorough=thorough,
+                **(
+                    {"sequential": assistant_parallelism == "sequential"}
+                    if name == "setup"
+                    else {}
+                ),
                 **(
                     {
                         "first_look": first_look(

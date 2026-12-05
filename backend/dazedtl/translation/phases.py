@@ -636,11 +636,12 @@ def _translation(record, phases, facts, command):
             " for API runs, then wait with run --wait until it is complete and run"
             " orchestrate again.",
         }
-    # Images may run beside the translation.
+    # Images may run beside the translation unless subagents run sequentially.
     state = record["phases"].setdefault("images", {})
     ends = state.get("ends") or []
     if (
-        "images" in phases
+        facts.options.get("assistant_parallelism", "parallel") != "sequential"
+        and "images" in phases
         and not _done(record, "images", facts)
         and not state.get("holder")
         and not (ends and ends[-1]["state"] == "blocked")

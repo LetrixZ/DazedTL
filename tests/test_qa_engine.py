@@ -962,3 +962,46 @@ class QAEngineTests(unittest.TestCase):
             records[2]["live"] = live
             found = checks.database_checks(manifest, "MV")
             self.assertEqual("States.json#42/message4" in found, failing, live)
+
+    def test_compact_and_sequential_qa_budgets_and_pace(self):
+        from util import rpgmaker_qa as qa
+        from util.qa import pace, schema
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            game = root / "game"
+            data = game / "data"
+            data.mkdir(parents=True)
+            (data / "System.json").write_text(
+                '{"gameTitle":"テスト"}', encoding="utf-8"
+            )
+            (data / "Actors.json").write_text(
+                '[null,{"id":1,"name":"勇者","nickname":"Hero"}]', encoding="utf-8"
+            )
+            storage = root / "storage"
+            std_dir, _ = qa.prepare_task(
+                game, data, "release", storage, storage_key="std"
+            )
+            cmp_dir, cmp_status = qa.prepare_task(
+                game,
+                data,
+                "release",
+                storage,
+                storage_key="cmp",
+                compact=True,
+                sequential=True,
+            )
+            self.assertNotEqual(std_dir.name, cmp_dir.name)
+            cmp_task = json.loads((cmp_dir / "task.json").read_text(encoding="utf-8"))
+            self.assertTrue(cmp_task["compact"])
+            self.assertEqual(cmp_task["run_bundles"], schema.COMPACT_RUN_BUNDLES)
+            self.assertEqual(
+                cmp_task["deep_char_budget"], schema.COMPACT_DEEP_CHAR_BUDGET
+            )
+            self.assertTrue(cmp_task["sequential"])
+            self.assertFalse(cmp_status["estimate"]["one_at_a_time"])
+            readme = (cmp_dir / "README.md").read_text(encoding="utf-8")
+            self.assertIn("one at a time, sequentially", readme)
+            self.assertIn("Compact (< 100k) context mode", readme)
+            # Standard status still computes pace normally.
+            self.assertIn("one_at_a_time", pace.status(std_dir)["estimate"])

@@ -11,6 +11,7 @@ from dazedtl.storage import write_json
 from . import originals as game_originals
 from .files import read_json
 from .operations import lifecycle
+from .project import ASSISTANT_CONTEXTS, ASSISTANT_PARALLELISM
 
 if TYPE_CHECKING:
     from .guided import Guided
@@ -33,8 +34,14 @@ class GuidedRelease:
 
     def form_value(self, project_id, value):
         if isinstance(value, dict):
-            # Forms saved before the investigation choice existed run one pass.
-            value = {"thorough_investigation": False, **value}
+            # Forms saved before the investigation and assistant options existed
+            # default to one pass, standard context, and parallel subagents.
+            value = {
+                "thorough_investigation": False,
+                "assistant_context": "standard",
+                "assistant_parallelism": "parallel",
+                **value,
+            }
             # The line width check's settings went with the check: text is
             # fitted as it is written.
             value.pop("only_overflow", None)
@@ -52,6 +59,8 @@ class GuidedRelease:
                 "original",
                 "untranslated",
                 "thorough_investigation",
+                "assistant_context",
+                "assistant_parallelism",
                 "release",
                 "text",
             }
@@ -65,6 +74,8 @@ class GuidedRelease:
             or value.get("untranslated") is not None
             and type(value["untranslated"]) is not bool
             or type(value["thorough_investigation"]) is not bool
+            or value.get("assistant_context") not in ASSISTANT_CONTEXTS
+            or value.get("assistant_parallelism") not in ASSISTANT_PARALLELISM
         ):
             raise ValueError("Invalid guided form values.")
         text = value.get(
@@ -206,6 +217,8 @@ class GuidedRelease:
                 "original": "",
                 "untranslated": None,
                 "thorough_investigation": False,
+                "assistant_context": "standard",
+                "assistant_parallelism": "parallel",
                 **saved,
             },
         )

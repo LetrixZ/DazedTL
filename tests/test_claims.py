@@ -367,3 +367,25 @@ class ClaimsTests(unittest.TestCase):
         self.assertEqual(
             read_json(self.service.jobs.store.folder(run) / "job.json")["version"], 1
         )
+
+    def test_compact_and_sequential_claims_freeze_smaller_budgets_and_single_worker(
+        self,
+    ):
+        frozen = claims.frozen(
+            "agent",
+            claims.POLICY,
+            assistant_context="compact",
+            assistant_parallelism="sequential",
+        )
+        self.assertEqual(frozen["assistant_context"], "compact")
+        self.assertEqual(frozen["assistant_parallelism"], "sequential")
+        planned = claims.planned(
+            {**frozen, "configuration": {"mode": "agent"}},
+            [{"id": "a/0", "group": "Map001"}],
+            {"batches": [{"id": "a/0", "sources": {"a/0": "あ"}}]},
+            {},
+        )
+        self.assertEqual(
+            planned["hand_out"]["run_characters"], claims.COMPACT_RUN_CHARACTERS
+        )
+        self.assertEqual(planned["hand_out"]["at_once"], 1)

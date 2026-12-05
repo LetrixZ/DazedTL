@@ -114,20 +114,32 @@ def _extract_engine_section(text: str, engine: str) -> str:
     return "".join(result_parts).strip() + "\n"
 
 
-def _choose_discovery(text: str, thorough: bool) -> str:
+def _choose_discovery(text: str, thorough: bool, *, sequential: bool = False) -> str:
     """Keep the chosen discovery section of the investigation and drop the other."""
     for choice, (start, end) in _DISCOVERY_MARKERS.items():
         if text.count(start) != 1 or text.count(end) != 1:
             raise ValueError("The investigation skill must hold both discovery sections")
         head, rest = text.split(start, 1)
         body, tail = rest.split(end, 1)
+        if choice == thorough and thorough and sequential:
+            body = body.replace(
+                "Launch exactly three fresh subagents concurrently with no forked conversation context;",
+                "Launch three fresh subagents sequentially, one after another, with no forked conversation context;",
+            ).replace(
+                "If three isolated subagents cannot run concurrently, report the\n   blocker rather than presenting serialized or repeated work as the requested parallel passes.",
+                "Run each pass in its own fresh, isolated subagent session one after another rather than concurrently.",
+            )
         text = head + (body.strip("\n") + "\n\n" if choice == thorough else "") + tail.lstrip("\n")
     return text
 
 
-def _investigation_phase(thorough: bool) -> str:
+def _investigation_phase(thorough: bool, *, sequential: bool = False) -> str:
     """The investigation phase both setup prompts embed, with the chosen discovery."""
-    return _choose_discovery(_read_skill_file(_LOCALIZATION_INVESTIGATION_FILENAME).strip(), thorough)
+    return _choose_discovery(
+        _read_skill_file(_LOCALIZATION_INVESTIGATION_FILENAME).strip(),
+        thorough,
+        sequential=sequential,
+    )
 
 
 def load_project_setup(
@@ -135,6 +147,7 @@ def load_project_setup(
     *,
     prepend: str = "",
     thorough: bool = False,
+    sequential: bool = False,
     first_look: str = "",
     on_screen: str = "",
 ) -> str:
@@ -158,7 +171,10 @@ def load_project_setup(
         raise ValueError(
             "Project Setup skill must contain exactly one investigation phase placeholder"
         )
-    body = body.replace(_INVESTIGATION_PHASE_PLACEHOLDER, _investigation_phase(thorough))
+    body = body.replace(
+        _INVESTIGATION_PHASE_PLACEHOLDER,
+        _investigation_phase(thorough, sequential=sequential),
+    )
     body = _embed_identity_rules(body)
     marker_list = ", ".join(
         f"`{marker}`" for marker in sorted(SUPPORTED_CODE408_MARKERS)
@@ -228,7 +244,9 @@ def load_walkthrough_skill(game_root: str | Path, engine: str) -> str:
     return prompt.strip() + "\n"
 
 
-def load_generic_project_setup(game_root: str | Path, *, thorough: bool = False) -> str:
+def load_generic_project_setup(
+    game_root: str | Path, *, thorough: bool = False, sequential: bool = False
+) -> str:
     """Load the generic project-context skill for one exact game folder."""
     root = str(game_root).strip()
     if not root:
@@ -245,7 +263,12 @@ def load_generic_project_setup(game_root: str | Path, *, thorough: bool = False)
         )
     if prompt.count(_INVESTIGATION_PHASE_PLACEHOLDER) != 1:
         raise ValueError("Generic setup must contain exactly one investigation phase placeholder")
-    prompt = _embed_identity_rules(prompt.replace(_INVESTIGATION_PHASE_PLACEHOLDER, _investigation_phase(thorough)))
+    prompt = _embed_identity_rules(
+        prompt.replace(
+            _INVESTIGATION_PHASE_PLACEHOLDER,
+            _investigation_phase(thorough, sequential=sequential),
+        )
+    )
     return prompt.replace(
         placeholder, str(Path(root).expanduser().resolve())
     ).strip() + "\n"

@@ -247,7 +247,9 @@ def _screen_targets(
     return {"targets": targets, "motifs": dict(motifs)}
 
 
-def _issue_deep(root: Path, checkpoint: dict[str, Any], final: bool) -> int:
+def _issue_deep(
+    root: Path, checkpoint: dict[str, Any], final: bool, task: dict[str, Any] | None = None
+) -> int:
     """Open deep bundles for candidates whose screen evidence is complete.
 
     While screening continues, a batch opens once enough clusters are ready:
@@ -350,7 +352,13 @@ def _issue_deep(root: Path, checkpoint: dict[str, Any], final: bool) -> int:
     items = _deep_items(root, checkpoint, manifest, declined, basis, fresh, prior)
     if not items:
         return 0
-    bundles = _bundle_deep(items, first=len(rows) + 1)
+    task = task or _read_json(root / "task.json")
+    bundles = _bundle_deep(
+        items,
+        first=len(rows) + 1,
+        char_budget=int(task.get("deep_char_budget") or DEFAULT_DEEP_CHAR_BUDGET),
+        item_limit=int(task.get("deep_item_limit") or DEFAULT_DEEP_ITEM_LIMIT),
+    )
     rows += _write_bundles(root, bundles)
     for item in items:
         issued[item["id"]] = signature(item["id"])
@@ -527,8 +535,8 @@ def _advance_unlocked(
         bundles = _bundle_items(
             items,
             stage="sweep",
-            char_budget=DEFAULT_DEEP_CHAR_BUDGET,
-            item_limit=DEFAULT_DEEP_ITEM_LIMIT,
+            char_budget=int(task.get("deep_char_budget") or DEFAULT_DEEP_CHAR_BUDGET),
+            item_limit=int(task.get("deep_item_limit") or DEFAULT_DEEP_ITEM_LIMIT),
             first=len(sweep["bundles"]) + 1,
         ) if items else []
         sweep["bundles"] += _write_bundles(root, bundles) if bundles else []
@@ -545,7 +553,7 @@ def _advance_unlocked(
         checkpoint["updated_at"] = _utc_now()
         _atomic_write_json(root / "checkpoint.json", checkpoint)
         return status(root)
-    _issue_deep(root, checkpoint, final=True)
+    _issue_deep(root, checkpoint, final=True, task=task)
     checkpoint["deep"]["projected_items"] = checkpoint["deep"]["total_items"]
     checkpoint["stage"] = "deep" if checkpoint["deep"]["bundles"] else "ready-finalize"
     checkpoint["updated_at"] = _utc_now()

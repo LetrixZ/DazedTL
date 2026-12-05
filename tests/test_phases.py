@@ -301,6 +301,68 @@ class Phases(unittest.TestCase):
                     found = set(re.findall(r"^#+ (.+)$", text, re.MULTILINE))
                     self.assertLessEqual(set(headings), found, f"{phase}: {name}")
 
+    def test_sequential_and_compact_options_shape_orchestration_and_discovery(self):
+        from util.skills import load_project_setup
+
+        seq_options = {
+            **OPTIONS,
+            "assistant_context": "compact",
+            "assistant_parallelism": "sequential",
+        }
+        move = phases.next_move(
+            self.workspace,
+            "game",
+            phases.Facts(
+                seq_options,
+                {
+                    "preparation": "complete",
+                    "investigation": "complete",
+                    "extraction": "complete",
+                },
+                {"state": "waiting", "mode": "live", "run": "run-1"},
+                lambda: {"step": "none"},
+            ),
+            COMMAND,
+        )
+        self.assertEqual(move["phase"], "translation")
+        self.assertNotIn("start", move)
+        prompt_text = len_steps.prompt(
+            len_steps.Inputs(
+                "helper",
+                "C:/game",
+                seq_options,
+                "SKILL.md",
+                "setup.md",
+                "Japanese",
+                "English",
+            )
+        )
+        self.assertIn("sequential", prompt_text.lower())
+        self.assertIn("compact (< 100k)", prompt_text.lower())
+        self.assertNotIn("images worker orchestrate names beside it", prompt_text)
+        brief_text = len_steps.brief(
+            len_steps.Inputs(
+                "helper",
+                "C:/game",
+                seq_options,
+                "SKILL.md",
+                "setup.md",
+                "Japanese",
+                "English",
+            ),
+            "extraction",
+            worker="extraction-1",
+        )
+        self.assertIn("Compact (< 100k) context", brief_text)
+        seq_setup = load_project_setup(
+            "rpgmaker",
+            thorough=True,
+            sequential=True,
+            on_screen="Confirm widths on screen.",
+        )
+        self.assertIn("sequentially, one after another", seq_setup)
+        self.assertNotIn("cannot run concurrently, report the\n   blocker", seq_setup)
+
 
 if __name__ == "__main__":
     unittest.main()

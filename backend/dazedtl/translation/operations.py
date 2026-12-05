@@ -261,6 +261,8 @@ def execute(engine, workspace, job, plan, stopped, progress=lambda _message: Non
             arguments["focus"],
             arguments.get("everything") is True,
             progress,
+            compact=arguments.get("compact") is True,
+            sequential=arguments.get("sequential") is True,
         )
     if plan["action"] == launch_check.SCREEN_PROOF:
         # A screen proof writes its copies in the workspace and its record

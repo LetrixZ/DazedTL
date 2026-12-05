@@ -200,7 +200,17 @@ def _forget(project_id) -> None:
         _TEXTS.pop(key, None)
 
 
-def prepare(workspace, project_id, root, focus, everything, progress) -> dict[str, Any]:
+def prepare(
+    workspace,
+    project_id,
+    root,
+    focus,
+    everything,
+    progress,
+    *,
+    compact=False,
+    sequential=False,
+) -> dict[str, Any]:
     """Prepares or resumes the task of *focus* over the game's units, in an
     operation worker, and saves the pointer its state is read by; returns the
     task's folder. A task whose corrections are applied, and whose text the
@@ -244,6 +254,8 @@ def prepare(workspace, project_id, root, focus, everything, progress) -> dict[st
         earlier=not everything,
         storage_key=project_id,
         inventory=manifest,
+        compact=compact,
+        sequential=sequential,
     )
     qa_prepared(record, task, qa.text_digest(manifest))
     return {"task": str(task)}

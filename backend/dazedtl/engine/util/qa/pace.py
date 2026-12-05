@@ -95,7 +95,7 @@ def _pace(checkpoint: dict[str, Any], now: datetime) -> tuple[float, int]:
     return workers.pace(spans)
 
 
-def _estimate(checkpoint: dict[str, Any]) -> dict[str, Any]:
+def _estimate(checkpoint: dict[str, Any], *, sequential: bool = False) -> dict[str, Any]:
     """The work left by stage and the engine's estimate of its time."""
     now = datetime.now(UTC)
     active = workers.active(checkpoint.get("workers") or {}, now)
@@ -137,7 +137,9 @@ def _estimate(checkpoint: dict[str, Any]) -> dict[str, Any]:
         "workers": active,
         "in_review_at_once": round(at_once, 1),
         # Bundles waited while reviewers took them one after another.
-        "one_at_a_time": workers.one_at_a_time(waiting, at_once, recent),
+        "one_at_a_time": False
+        if sequential
+        else workers.one_at_a_time(waiting, at_once, recent),
         "eta_seconds": round(seconds / (at_once or 1)) if measured else None,
     }
 
@@ -259,7 +261,7 @@ def status(task_dir: str | Path) -> dict[str, Any]:
         },
         "decisions": len(_decisions(root)),
         "observations": len(checkpoint.get("observations") or []),
-        "estimate": _estimate(checkpoint),
+        "estimate": _estimate(checkpoint, sequential=bool(task.get("sequential"))),
         "declined": _declined_counts(checkpoint),
         "findings_file": checkpoint.get("findings_file") or "",
     }

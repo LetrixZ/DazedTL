@@ -276,7 +276,13 @@ def _compact_scene(scene: dict[str, Any], marks: dict[str, list[str]]) -> dict:
     return {"scene_id": scene["scene_id"], "lines": lines}
 
 
-def _bundle_deep(items: list[dict], first: int = 1) -> list[dict]:
+def _bundle_deep(
+    items: list[dict],
+    first: int = 1,
+    *,
+    char_budget: int = DEFAULT_DEEP_CHAR_BUDGET,
+    item_limit: int = DEFAULT_DEEP_ITEM_LIMIT,
+) -> list[dict]:
     """Deep bundles grouped by scene, each scene and motif review printed once."""
     prepared = [_compact_deep_item(item) for item in items]
     order = {item["id"]: index for index, (item, _scenes, _motifs) in enumerate(prepared)}
@@ -304,8 +310,8 @@ def _bundle_deep(items: list[dict], first: int = 1) -> list[dict]:
         # two items of one 1,117-line scene printed it twice.
         shared = any(scene["scene_id"] in seen for scene in item_scenes)
         if current and (
-            len(current) >= DEFAULT_DEEP_ITEM_LIMIT
-            or not shared and size + extra > DEFAULT_DEEP_CHAR_BUDGET
+            len(current) >= item_limit
+            or not shared and size + extra > char_budget
         ):
             groups.append(current)
             current, size, seen = [], 0, set()

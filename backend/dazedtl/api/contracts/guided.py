@@ -87,6 +87,8 @@ class GuidedForm(TypedDict):
     original: str
     untranslated: bool | None
     thorough_investigation: bool
+    assistant_context: Literal["standard", "compact"]
+    assistant_parallelism: Literal["parallel", "sequential"]
     text: TextToolsForm
     release: ReleaseForm
 

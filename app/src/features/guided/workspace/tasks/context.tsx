@@ -10,6 +10,7 @@ import {
 } from "../../../../ui/AssistantTask";
 import { ActionList, ActionRow } from "../../../../ui/ActionList";
 import { Message } from "../../../../ui/Feedback";
+import { AssistantOptionsFields } from "../../../../ui/AssistantOptionsFields";
 import { CheckField } from "../../../../ui/FieldRow";
 import { Section } from "../../../../ui/Section";
 import { ContextWorkspace } from "../../ContextWorkspace";
@@ -57,14 +58,28 @@ export function namesView(w: GuidedWorkspace): TaskView {
         state={state}
         results={investigation}
         investigation={
-          <CheckField
-            id="guided-thorough-investigation"
-            label="Thorough investigation"
-            help={thoroughHelp}
-            checked={fields.thorough_investigation}
-            disabled={disabled}
-            onChange={(checked) => editForm("thorough_investigation", checked)}
-          />
+          <>
+            <CheckField
+              id="guided-thorough-investigation"
+              label="Thorough investigation"
+              help={thoroughHelp}
+              checked={fields.thorough_investigation}
+              disabled={disabled}
+              onChange={(checked) =>
+                editForm("thorough_investigation", checked)
+              }
+            />
+            <AssistantOptionsFields
+              idPrefix="guided"
+              context={fields.assistant_context}
+              parallelism={fields.assistant_parallelism}
+              disabled={disabled}
+              onContextChange={(value) => editForm("assistant_context", value)}
+              onParallelismChange={(value) =>
+                editForm("assistant_parallelism", value)
+              }
+            />
+          </>
         }
         actions={{
           formats: (

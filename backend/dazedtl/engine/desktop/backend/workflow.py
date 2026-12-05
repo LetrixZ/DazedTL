@@ -370,7 +370,7 @@ class Workflows:
         self.folder(project_id)
         return documents_save(self.projects[project_id]["source"], changes)
 
-    def skill(self, project_id, name, thorough=False, first_look="", on_screen=""):
+    def skill(self, project_id, name, thorough=False, sequential=False, first_look="", on_screen=""):
         """One clipboard task; `thorough` runs its investigation as three blind passes,
         setup's `first_look` is its look at the untouched game, and setup's and the
         Line widths task's `on_screen` how they confirm widths on screen (load_project_setup)."""
@@ -391,7 +391,7 @@ class Workflows:
                         if row and (not row[2].strip() or is_unverified_nameplate(row[2])):
                             pairs.append(row[:2])
             engine = "wolf" if project["engine"] == "WOLF" else "rpgmaker"
-            return load_project_setup(engine, prepend=build_known_speakers_context(engine, pairs) + ("" if engine == "wolf" else setup_reference_note(project["source"], project["data"])), thorough=thorough, first_look=first_look, on_screen=on_screen)
+            return load_project_setup(engine, prepend=build_known_speakers_context(engine, pairs) + ("" if engine == "wolf" else setup_reference_note(project["source"], project["data"])), thorough=thorough, sequential=sequential, first_look=first_look, on_screen=on_screen)
         if name == "walkthrough":
             return load_walkthrough_skill(project["source"], "WOLF RPG" if project["engine"] == "WOLF" else "RPG Maker " + project["engine"])
         if name == "qa":

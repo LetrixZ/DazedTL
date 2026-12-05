@@ -479,6 +479,8 @@ export type GuidedForm = {
   original: string;
   untranslated: boolean | null;
   thorough_investigation: boolean;
+  assistant_context: "standard" | "compact";
+  assistant_parallelism: "parallel" | "sequential";
   text: TextToolsForm;
   release: ReleaseForm;
 };
@@ -1635,6 +1637,8 @@ export type TranslationOptions = {
   install_tl_inspector: boolean;
   thorough_investigation: boolean;
   text_qa: "release" | "database" | "dialogue" | "risky-codes" | "checks";
+  assistant_context: "standard" | "compact";
+  assistant_parallelism: "parallel" | "sequential";
 };
 
 export type ProjectOptions = {

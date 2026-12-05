@@ -237,6 +237,23 @@ Text QA's review is yours too, when orchestrate names it: you are the coordinato
         if review_focus(selected)
         else ""
     )
+    compact = selected.get("assistant_context") == "compact"
+    sequential = selected.get("assistant_parallelism") == "sequential"
+    compact_note = (
+        "\nAssistant context: compact (< 100k). Stay strictly as a lightweight dispatcher and never read game files or do phase work yourself."
+        if compact
+        else ""
+    )
+    parallel_note = (
+        "\nSubagent parallelism: sequential. Start one worker at a time and wait for it to finish before starting the next; never run subagents concurrently."
+        if sequential
+        else ""
+    )
+    images_parallel = (
+        ""
+        if sequential
+        else " while it works, the images worker orchestrate names beside it goes on."
+    )
     return f"""{pair_note(inputs.source, inputs.target)}{opening}
 
 You are this translation's orchestrator. DazedTL splits it into phases, and each phase is a worker's: a subagent you start, which asks the project helper for its phase's steps and ends with one line saying what it saved or what it needs from the user. Do none of a phase's work and read none of its steps yourself.
@@ -244,7 +261,7 @@ You are this translation's orchestrator. DazedTL splits it into phases, and each
 Game: {json.dumps(str(inputs.game), ensure_ascii=False)}
 Selected execution mode: {MODES[selected["mode"]]}
 Image translation: {"extracted only; the user investigates and translates them in the Images tab" if selected.get("images_extract_only") and selected["include_images"] else "included" if selected["include_images"] else "excluded; report remaining baked text separately"}
-{investigation}{update}
+{investigation}{compact_note}{parallel_note}{update}
 
 Run `{command} orchestrate`: its next says what comes next, and its start gives the one-line prompt of each worker to start. Start each as a subagent of its own and give it only its line from start, as written, changing nothing; start them to run beside each other only when start names more than one, and one after another when you can't run subagents at the same time. When a worker ends, tell the user what its last line says is for them, then run orchestrate again and do what it says, until it says the translation is delivered.
 
@@ -258,7 +275,7 @@ Translation is yours to coordinate, and its workers translate:
 
 Assistant only: you are this translation's orchestrator, and its requests go to workers, each a subagent you start: translate none of them yourself. When orchestrate names translation, and whenever a translation worker ends, run run --run <id>: its next says how many workers to start, and start gives each worker's one-line prompt, which you give that worker as written, changing nothing. Start them to run beside each other, or one after another when you can't run subagents at the same time, and do what run says next. Each worker translates and saves the requests DazedTL hands it, declines the ones it won't translate, and ends with one line saying how many it saved and declined. When only declined requests remain, don't report them as a blocker: Progress shows them to the user, who has them translated another way. Report next_action as waiting for the declined lines, finish all independent work, then wait with run --run <id> --wait <minutes> until they are saved. DazedTL makes no translation API calls in this mode unless the user approves one for declined lines.
 
-Live API or API Batch: if no API connection is saved, finish all independent work first, then ask the user to add one in DazedTL's Settings. Inspect the run and its quote with run --run <id>; don't read requests merely to check them. Only the user approves spending, with the button on DazedTL's Progress tab, which starts the run; you can't start a run they haven't approved there. Tell them the estimate is ready there and report that as the progress blocker, finish all independent work, then wait with run --run <id> --wait <minutes> until it starts. Each new organize or compile replaces the estimate waiting for approval, so prepare one only when its inputs or the API settings changed. DazedTL runs the job; while it works, the images worker orchestrate names beside it goes on. To wait, use run --run <id> --wait <minutes>, which returns when the run finishes or changes state, with a command timeout longer than the wait, instead of polling repeatedly. Resume saved jobs the user approved with start --run <id>. Reconcile uncertain submissions before any retry; use attach-batch only with the matching provider job ID. When a run ends with requests not saved, first resume it if its message says later batches were not submitted, then prepare a new remaining-work quote for those requests in the run's mode, also when they failed validation. Quote Live instead only when the connection cannot run Batch or the provider failed the Batch itself, and ask the user to approve it; never replace Batch with Live silently. Do not ask the user to return to the app or copy another prompt at routine phase boundaries.{review}
+Live API or API Batch: if no API connection is saved, finish all independent work first, then ask the user to add one in DazedTL's Settings. Inspect the run and its quote with run --run <id>; don't read requests merely to check them. Only the user approves spending, with the button on DazedTL's Progress tab, which starts the run; you can't start a run they haven't approved there. Tell them the estimate is ready there and report that as the progress blocker, finish all independent work, then wait with run --run <id> --wait <minutes> until it starts. Each new organize or compile replaces the estimate waiting for approval, so prepare one only when its inputs or the API settings changed. DazedTL runs the job;{images_parallel} To wait, use run --run <id> --wait <minutes>, which returns when the run finishes or changes state, with a command timeout longer than the wait, instead of polling repeatedly. Resume saved jobs the user approved with start --run <id>. Reconcile uncertain submissions before any retry; use attach-batch only with the matching provider job ID. When a run ends with requests not saved, first resume it if its message says later batches were not submitted, then prepare a new remaining-work quote for those requests in the run's mode, also when they failed validation. Quote Live instead only when the connection cannot run Batch or the provider failed the Batch itself, and ask the user to approve it; never replace Batch with Live silently. Do not ask the user to return to the app or copy another prompt at routine phase boundaries.{review}
 
 This project uses the new DazedTL app as its state and execution owner. Keep the app open. Use this helper for project operations instead of the legacy Len CLI commands named in historical references:
 
@@ -308,12 +325,19 @@ def brief(inputs, phase, *, worker=None, alone=None, answer=None):
         )
         finish = f"{command} finish --phase {phase}"
     else:
+        sequential_discovery = (
+            " Run the three fresh discovery subagents one after another (pass 1,"
+            " then pass 2, then pass 3, each with no forked context) rather than"
+            " concurrently."
+            if selected.get("assistant_parallelism") == "sequential"
+            else ""
+        )
         who = (
             "With Thorough investigation on, you, the orchestrator, coordinate this"
             " phase yourself: setup.md's Three-pass discovery starts its three"
             " discovery subagents, and you check and write the result yourself."
-            " Start no other workers for it. Where a step says to tell the user"
-            " something, tell them yourself."
+            f"{sequential_discovery} Start no other workers for it. Where a step"
+            " says to tell the user something, tell them yourself."
         )
         finish = f"{command} finish --phase {phase}"
     texts = {
@@ -336,6 +360,11 @@ def brief(inputs, phase, *, worker=None, alone=None, answer=None):
         if phase == "investigation"
         else ""
     )
+    compact_rule = (
+        "\n\nCompact (< 100k) context: read large JSON or script files in bounded slices (~200 lines) and rely on the project helper's summaries instead of loading whole files into context."
+        if selected.get("assistant_context") == "compact"
+        else ""
+    )
     return f"""{pair_note(inputs.source, inputs.target)}{who}
 
 Game: {json.dumps(str(inputs.game), ensure_ascii=False)}
@@ -343,7 +372,7 @@ Skill: {json.dumps(inputs.skill, ensure_ascii=False)}{setup}
 
 {reading_text(phase, inputs.update)}
 
-{WORKER_RULES}{stopped}
+{WORKER_RULES}{compact_rule}{stopped}
 
 {texts[phase](inputs)}
 
@@ -461,7 +490,9 @@ def _preparation(inputs):
 def _investigation(inputs):
     if inputs.options["thorough_investigation"]:
         discovery = (
-            "Investigation: thorough. Run setup.md's Three-pass discovery as written."
+            "Investigation: thorough. Run setup.md's Three-pass discovery sequentially (one fresh isolated subagent at a time: pass 1, then pass 2, then pass 3)."
+            if inputs.options.get("assistant_parallelism") == "sequential"
+            else "Investigation: thorough. Run setup.md's Three-pass discovery as written."
         )
     else:
         discovery = "Investigation: standard. setup.md describes One-pass discovery; follow it, and don't run the three blind passes some skill references describe."

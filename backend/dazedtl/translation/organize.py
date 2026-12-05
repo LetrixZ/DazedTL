@@ -23,6 +23,10 @@ MAX_CHARACTERS = 8000
 # so Assistant only uses Len's larger batches of about 200-300 short lines.
 AGENT_LINES = 250
 AGENT_CHARACTERS = 12000
+# Compact (< 100k context) Assistant only batches keep requests and worker runs
+# smaller so local models stay well within context limits.
+COMPACT_AGENT_LINES = 100
+COMPACT_AGENT_CHARACTERS = 5000
 # Earlier lines of a split scene that travel with each later part.
 CONTEXT_LINES = 8
 # Organize under this policy writes each unit whose source holds no source

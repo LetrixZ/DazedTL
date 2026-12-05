@@ -1515,11 +1515,20 @@ class Translation:
         if action == "organize":
             from util.request_packing import SHARED_LINES
 
+            compact_assistant = selected["assistant_context"] == "compact"
             frozen.update(
-                lines=organize.AGENT_LINES
+                lines=(
+                    organize.COMPACT_AGENT_LINES
+                    if compact_assistant
+                    else organize.AGENT_LINES
+                )
                 if selected["mode"] == "agent"
                 else entries_per_request(self.settings),
-                characters=organize.AGENT_CHARACTERS
+                characters=(
+                    organize.COMPACT_AGENT_CHARACTERS
+                    if compact_assistant
+                    else organize.AGENT_CHARACTERS
+                )
                 if selected["mode"] == "agent"
                 else organize.MAX_CHARACTERS,
                 shared=None if selected["mode"] == "agent" else SHARED_LINES,
@@ -1550,7 +1559,14 @@ class Translation:
             # An Assistant only run's requests go to workers only when the
             # organize command says so, as the orchestrator's prompt's do; a
             # run frozen without the policy is the session's.
-            frozen.update(claims.frozen(cfg["mode"], hand_out))
+            frozen.update(
+                claims.frozen(
+                    cfg["mode"],
+                    hand_out,
+                    assistant_context=selected["assistant_context"],
+                    assistant_parallelism=selected["assistant_parallelism"],
+                )
+            )
         job = self.jobs.store.create(
             project_id,
             {
@@ -2961,14 +2977,21 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
         project helper cannot reach, such as Release's builds."""
         return self._operation(project_id, action, arguments, USER_OPERATIONS[action])
 
-    def qa_operation(self, project_id, focus, everything):
+    def qa_operation(
+        self, project_id, focus, everything, *, compact=False, sequential=False
+    ):
         """Prepares or resumes Text QA's task of *focus* over the units of an
         Assistant-led game it can't read otherwise (units_qa), in an
         operation worker; *everything* reviews every line again."""
         return self._operation(
             project_id,
             "text_qa",
-            {"focus": focus, "everything": everything},
+            {
+                "focus": focus,
+                "everything": everything,
+                **({"compact": True} if compact else {}),
+                **({"sequential": True} if sequential else {}),
+            },
             QA_OPERATIONS["text_qa"],
         )
 

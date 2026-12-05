@@ -353,11 +353,14 @@ class TranslationEngine:
                     "Collect source speakers without paid API calls in Assistant only mode."
                 ),
                 thorough=options["thorough_investigation"],
+                sequential=options.get("assistant_parallelism") == "sequential",
                 on_screen=on_screen(layout["engine"], "screen-proof"),
             )
             if layout
             else load_generic_project_setup(
-                source, thorough=options["thorough_investigation"]
+                source,
+                thorough=options["thorough_investigation"],
+                sequential=options.get("assistant_parallelism") == "sequential",
             )
         )
         write_json(project.workspace / "context.json", shared)

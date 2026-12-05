@@ -4,6 +4,7 @@ import type {
   TranslationState,
 } from "../../api/contracts";
 import { Button } from "../../ui/Button";
+import { AssistantOptionsFields } from "../../ui/AssistantOptionsFields";
 import { CheckField, CheckGroup, FieldRow } from "../../ui/FieldRow";
 import { Notice } from "../../ui/Notice";
 import { OptionCards, type OptionCard } from "../../ui/OptionCards";
@@ -349,6 +350,13 @@ export function OptionsPanel({
         byUnits={state.qaByUnits}
         value={options.text_qa}
         onChange={(value) => edit("text_qa", value)}
+      />
+      <AssistantOptionsFields
+        idPrefix="translation"
+        context={options.assistant_context}
+        parallelism={options.assistant_parallelism}
+        onContextChange={(value) => edit("assistant_context", value)}
+        onParallelismChange={(value) => edit("assistant_parallelism", value)}
       />
     </fieldset>
   );

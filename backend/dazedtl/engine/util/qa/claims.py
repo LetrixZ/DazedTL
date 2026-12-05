@@ -181,7 +181,7 @@ def accept_text(
     text = f"Accepted {bundle_id}.\n"
     if not then_next:
         return text
-    _root, _task, checkpoint = read_task(root)
+    _root, task, checkpoint = read_task(root)
     worker = worker or str(_bundle_row(checkpoint, bundle_id)[1].get("assigned_to") or "")
     if not worker:
         return text + "Name your worker to claim the next bundle.\n"
@@ -192,7 +192,7 @@ def accept_text(
             for stage in REVIEW_STAGES for row in checkpoint[stage]["bundles"]
             if row["status"] == "accepted" and row.get("assigned_to") == worker
         ),
-        RUN_BUNDLES,
+        int(task.get("run_bundles") or RUN_BUNDLES),
     )
     if reviewed is not None:
         return text + (

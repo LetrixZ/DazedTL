@@ -128,15 +128,54 @@ def _languages(task: dict[str, Any]) -> str:
     return pair_note(pair["source"], pair["target"]) if pair else ""
 
 
+def _sequential_coordinator(body: str) -> str:
+    """Adapt the Coordinator instructions for single-slot sequential workers."""
+    replacements = (
+        (
+            "You run the task; up to four workers review it at the same time.",
+            "You run the task; workers review it one at a time, sequentially.",
+        ),
+        (
+            "1. Start four workers that run at the same time, such as background sub-agents, each a fresh session with a name of its own, such as `rev-1` to `rev-4`; for a task of a few bundles, start two, since a check is always another worker's.",
+            "1. Start one worker at a time, sequentially (never in parallel), alternating between two fresh worker names (`rev-1` and `rev-2`) across runs so check bundles (`-c1`) still go to another reviewer without running concurrent subagents.",
+        ),
+        (
+            "`status` gives the engine's estimate of the time left, and reports `one_at_a_time` when bundles waited while QA reviewed one at a time: start the workers that are missing.",
+            "`status` gives the engine's estimate of the time left.",
+        ),
+        (
+            "Screening ends only when every check is accepted, so keep at least two workers running until then.",
+            "Screening ends only when every check is accepted, so alternate between `rev-1` and `rev-2` sequentially until then.",
+        ),
+    )
+    for old, new in replacements:
+        body = body.replace(old, new)
+    return body
+
+
+def _compact_note(task: dict[str, Any]) -> str:
+    if not task.get("compact"):
+        return ""
+    from util.qa.schema import COMPACT_RUN_BUNDLES
+
+    bundles = int(task.get("run_bundles") or COMPACT_RUN_BUNDLES)
+    return (
+        f"\n\n> Compact (< 100k) context mode: each worker run reviews at most "
+        f"{bundles} compact bundles. Read any referenced files in bounded slices."
+    )
+
+
 def _task_instructions(task_dir: Path, task: dict[str, Any]) -> str:
     """The task README: the QA policy with every role's brief, for this task."""
     intro, sections, focus = _skill_sections(task)
     body = "\n\n".join(
         f"## {title}\n\n{text}" for title, text in sections.items() if title != "Handoff"
     )
+    if task.get("sequential"):
+        body = _sequential_coordinator(body)
     return _fill(
         f"# Text QA task\n\n{{{{SHELL_NOTE}}}}{_languages(task)}Task: `{task_dir}`"
-        f"\n\n{focus}\n\n{intro}\n\n{body}\n",
+        f"\n\n{focus}{_compact_note(task)}\n\n{intro}\n\n{body}\n",
         _skill_values(task_dir, task),
     )
 
@@ -173,7 +212,7 @@ def brief(task_dir: str | Path, role: str, worker: str = "") -> str:
     root, task, _checkpoint = _load_task(task_dir)
     _intro, sections, focus = _skill_sections(task)
     # A worker starts from its brief alone, so it carries the shell note too.
-    parts = ["{{SHELL_NOTE}}" + _languages(task) + focus] + [
+    parts = ["{{SHELL_NOTE}}" + _languages(task) + focus + _compact_note(task)] + [
         f"## {name}\n\n{sections[name]}"
         for name in ("Policy", *_BRIEF_SECTIONS[role], "Commands", "Result formats")
     ]

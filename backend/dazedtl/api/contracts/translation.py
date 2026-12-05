@@ -29,6 +29,8 @@ class TranslationOptions(TypedDict):
     thorough_investigation: bool
     # What Text QA reviews after injection, or only its checks.
     text_qa: Literal["release", "database", "dialogue", "risky-codes", "checks"]
+    assistant_context: Literal["standard", "compact"]
+    assistant_parallelism: Literal["parallel", "sequential"]
 
 
 class ProjectOptions(TypedDict):

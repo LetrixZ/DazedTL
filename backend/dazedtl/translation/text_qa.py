@@ -837,6 +837,13 @@ class TextQA:
         """Prepare or resume the task; *since* names a version or revision
         whose text was checked before, which QA then reads only as context,
         and *everything* reviews all text again."""
+        context, parallelism = (
+            self.guided.assistant_settings(project_id)
+            if hasattr(self.guided, "assistant_settings")
+            else ("standard", "parallel")
+        )
+        compact = context == "compact"
+        sequential = parallelism == "sequential"
         if self.by_units(project_id):
             if since:
                 raise ValueError(
@@ -848,7 +855,11 @@ class TextQA:
                 project_id,
                 "prepare",
                 self.guided.translation.qa_operation(
-                    project_id, self.reviewed(project_id), everything
+                    project_id,
+                    self.reviewed(project_id),
+                    everything,
+                    compact=compact,
+                    sequential=sequential,
                 ),
                 "translation",
             )
@@ -861,6 +872,8 @@ class TextQA:
                 "focus": self.reviewed(project_id),
                 **({"since": since} if since else {}),
                 **({"everything": True} if everything else {}),
+                **({"compact": True} if compact else {}),
+                **({"sequential": True} if sequential else {}),
             },
         )
         self.started(

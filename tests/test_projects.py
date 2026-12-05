@@ -440,3 +440,32 @@ class LocationTests(unittest.TestCase):
         # A game not set up yet starts with the pair Settings name.
         fresh = self.locations.open(self.game("fresh", repository=False))
         self.assertEqual(languages.view(fresh), english)
+
+    def test_assistant_context_and_parallelism_options_preserve_scope(self):
+        from dazedtl.translation import project as project_options
+
+        base = dict(project_options.DEFAULTS)
+        self.assertEqual(base["assistant_context"], "standard")
+        self.assertEqual(base["assistant_parallelism"], "parallel")
+        legacy = {
+            k: v
+            for k, v in base.items()
+            if k not in {"assistant_context", "assistant_parallelism"}
+        }
+        loaded = project_options.options(legacy)
+        self.assertEqual(loaded["assistant_context"], "standard")
+        self.assertEqual(loaded["assistant_parallelism"], "parallel")
+        compact_seq = project_options.options(
+            {
+                **base,
+                "assistant_context": "compact",
+                "assistant_parallelism": "sequential",
+            }
+        )
+        self.assertEqual(
+            project_options.scope(base), project_options.scope(compact_seq)
+        )
+        with self.assertRaisesRegex(ValueError, "Standard or Compact"):
+            project_options.options({**base, "assistant_context": "tiny"})
+        with self.assertRaisesRegex(ValueError, "Parallel or Sequential"):
+            project_options.options({**base, "assistant_parallelism": "serial"})

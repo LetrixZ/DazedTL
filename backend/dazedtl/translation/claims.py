@@ -53,7 +53,12 @@ from dazedtl.settings.language_pair import run_source
 
 from .files import MARKER_LIMIT, read_json
 from .jobs import declined_message
-from .organize import AGENT_CHARACTERS, delivered, holders
+from .organize import (
+    AGENT_CHARACTERS,
+    COMPACT_AGENT_CHARACTERS,
+    delivered,
+    holders,
+)
 from .project import WORK
 from .requests import source_language, target_language
 from .results import Results
@@ -71,6 +76,7 @@ POLICY = "worker-runs-v1"
 # six bundles to keep a reviewer's context small, a translation request is
 # several times a bundle, and a 200,000-token context holds about four.
 RUN_CHARACTERS = 3 * AGENT_CHARACTERS
+COMPACT_RUN_CHARACTERS = 2 * COMPACT_AGENT_CHARACTERS
 # At most this many workers at once, Text QA's number, and no more than
 # there are groups with waiting requests, since a group goes to one worker
 # at a time.
@@ -96,13 +102,33 @@ def organize_command(*, complete=False):
     )
 
 
-def frozen(mode, given):
+def frozen(
+    mode,
+    given,
+    *,
+    assistant_context="standard",
+    assistant_parallelism="parallel",
+):
     """What organize's compile record freezes for the hand-out *given* to
     it, in a run of *mode*: the policy for an Assistant only run, nothing
     for an API run, whose requests DazedTL sends itself."""
     if given is not None and given != POLICY:
         raise ValueError(f"Choose the hand-out {POLICY}, or leave it out.")
-    return {"hand_out": POLICY} if given and mode == "agent" else {}
+    if not (given and mode == "agent"):
+        return {}
+    return {
+        "hand_out": POLICY,
+        **(
+            {"assistant_context": assistant_context}
+            if assistant_context == "compact"
+            else {}
+        ),
+        **(
+            {"assistant_parallelism": assistant_parallelism}
+            if assistant_parallelism == "sequential"
+            else {}
+        ),
+    }
 
 
 def planned(compile_record, units, plan, preceding):
@@ -116,12 +142,15 @@ def planned(compile_record, units, plan, preceding):
         or compile_record["configuration"]["mode"] != "agent"
     ):
         return None
+    compact = compile_record.get("assistant_context") == "compact"
+    sequential = compile_record.get("assistant_parallelism") == "sequential"
     group = {unit["id"]: unit["group"] for unit in units}
     return {
         "hand_out": {
             "policy": POLICY,
-            "run_characters": RUN_CHARACTERS,
-            "at_once": AT_ONCE,
+            "run_characters": COMPACT_RUN_CHARACTERS if compact else RUN_CHARACTERS,
+            "at_once": 1 if sequential else AT_ONCE,
+            **({"compact": True} if compact else {}),
             "groups": {batch["id"]: group[batch["id"]] for batch in plan["batches"]},
             "characters": {
                 batch["id"]: sum(len(text) for text in batch["sources"].values())

@@ -49,6 +49,13 @@ from util.qa.records import _record_maps
 from util.qa.reopen import _note_observations, _observe_again, _recapture
 from util.qa.schema import (
     CHECKPOINT_SCHEMA,
+    COMPACT_DEEP_CHAR_BUDGET,
+    COMPACT_DEEP_ITEM_LIMIT,
+    COMPACT_RUN_BUNDLES,
+    COMPACT_SCREEN_CHAR_BUDGET,
+    COMPACT_SCREEN_ITEM_LIMIT,
+    DEFAULT_DEEP_CHAR_BUDGET,
+    DEFAULT_DEEP_ITEM_LIMIT,
     DEFAULT_SCREEN_CHAR_BUDGET,
     DEFAULT_SCREEN_ITEM_LIMIT,
     QA_RULES_VERSION,
@@ -314,6 +321,8 @@ def prepare_task(
     storage_key: str | None = None,
     originals: Originals | None = None,
     inventory: dict[str, Any] | None = None,
+    compact: bool = False,
+    sequential: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Create or reuse one immutable QA task and its exhaustive screen bundles.
 
@@ -404,9 +413,25 @@ def prepare_task(
             return empty_report()
         return preflight(data, manifest, kept, originals)
 
+    if compact:
+        if screen_char_budget == DEFAULT_SCREEN_CHAR_BUDGET:
+            screen_char_budget = COMPACT_SCREEN_CHAR_BUDGET
+        if screen_item_limit == DEFAULT_SCREEN_ITEM_LIMIT:
+            screen_item_limit = COMPACT_SCREEN_ITEM_LIMIT
+    deep_char_budget = COMPACT_DEEP_CHAR_BUDGET if compact else DEFAULT_DEEP_CHAR_BUDGET
+    deep_item_limit = COMPACT_DEEP_ITEM_LIMIT if compact else DEFAULT_DEEP_ITEM_LIMIT
     screen_configuration = {
         "char_budget": int(screen_char_budget),
         "item_limit": int(screen_item_limit),
+        **(
+            {
+                "deep_char_budget": deep_char_budget,
+                "deep_item_limit": deep_item_limit,
+                "compact": True,
+            }
+            if compact
+            else {}
+        ),
     }
     observed = []
     for entry in observations:
@@ -482,6 +507,9 @@ def prepare_task(
             if task.get("schema") != TASK_SCHEMA:
                 raise ValueError(f"Existing QA task has an unsupported schema: {task_dir}")
             with _task_lock(task_dir):
+                if bool(task.get("sequential")) != bool(sequential):
+                    task["sequential"] = bool(sequential)
+                    _atomic_write_json(existing, task)
                 _write_report(task_dir, report())
                 # The README names the game's folder, which may have moved.
                 write_instructions(task_dir)
@@ -648,6 +676,17 @@ def prepare_task(
                 "screen_index_sha256": screen_index_document["content_sha256"],
                 "counts": manifest["counts"],
                 **({"inventory": units.SCHEMA} if inventory is not None else {}),
+                **(
+                    {
+                        "compact": True,
+                        "run_bundles": COMPACT_RUN_BUNDLES,
+                        "deep_char_budget": deep_char_budget,
+                        "deep_item_limit": deep_item_limit,
+                    }
+                    if compact
+                    else {}
+                ),
+                **({"sequential": True} if sequential else {}),
             }
             if reviewed:
                 # Lines as the task counts them: every place a text shows. A
