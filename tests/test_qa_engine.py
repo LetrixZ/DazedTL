@@ -1005,3 +1005,31 @@ class QAEngineTests(unittest.TestCase):
             self.assertIn("Compact (< 100k) context mode", readme)
             # Standard status still computes pace normally.
             self.assertIn("one_at_a_time", pace.status(std_dir)["estimate"])
+
+    def test_windows_task_lock_retries_deadlock_errors(self):
+        import errno
+        import msvcrt
+        import tempfile
+        from unittest.mock import patch
+        from util.qa import storage as qa_storage
+
+        calls = []
+
+        def fake_locking(_fd, mode, _nbytes):
+            calls.append(mode)
+            if mode == msvcrt.LK_NBLCK and len(calls) < 3:
+                raise OSError(errno.EDEADLK, "Resource deadlock avoided")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("util.qa.storage.os.name", "nt"),
+            patch.object(msvcrt, "locking", side_effect=fake_locking),
+            patch("util.qa.storage.time.sleep") as sleep,
+        ):
+            with qa_storage._task_lock(Path(tmp)) as acquired:
+                self.assertTrue(acquired)
+        self.assertEqual(
+            calls,
+            [msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_UNLCK],
+        )
+        self.assertEqual(sleep.call_count, 2)

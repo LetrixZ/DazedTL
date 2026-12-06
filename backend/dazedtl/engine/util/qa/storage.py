@@ -3,9 +3,11 @@ and its checkpoint, and the decisions and answers files."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,30 @@ def _safe_task_root(output_root: str | Path, game_root: Path) -> Path:
     return root
 
 
+def _lock_windows(fileno: int, wait: bool, timeout: float = 120.0) -> None:
+    """Acquire a non-blocking Windows file lock, retrying past msvcrt's ~10s
+    LK_LOCK deadlock timeout when *wait* is set."""
+    import msvcrt
+
+    if not wait:
+        msvcrt.locking(fileno, msvcrt.LK_NBLCK, 1)
+        return
+    deadline = time.monotonic() + timeout
+    delay = 0.05
+    while True:
+        try:
+            msvcrt.locking(fileno, msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EDEADLK, errno.EAGAIN}:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.5)
+
+
 @contextmanager
 def _task_lock(task_dir: Path, wait: bool = True):
     """Serialize cross-process checkpoint mutations for parallel helpers.
@@ -73,11 +99,7 @@ def _task_lock(task_dir: Path, wait: bool = True):
         handle.seek(0)
         try:
             if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(
-                    handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1
-                )
+                _lock_windows(handle.fileno(), wait)
             else:
                 import fcntl
 
@@ -94,6 +116,8 @@ def _task_lock(task_dir: Path, wait: bool = True):
         finally:
             handle.seek(0)
             if os.name == "nt":
+                import msvcrt
+
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
