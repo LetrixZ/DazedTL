@@ -2,7 +2,9 @@
 and when its half of the final check settles for either method."""
 
 import json
+import subprocess
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -147,3 +149,150 @@ class PlaytestTests(unittest.TestCase):
         self.assertEqual(stopping, [1, 0])
         # A report the game outgrew holds no text for QA's next round.
         self.assertEqual(described(report(current=False), False)["waiting"], 0)
+
+    def _run_page_js(self, body: str) -> dict:
+        page_js = (
+            Path(__file__).resolve().parents[1]
+            / "backend/dazedtl/engine/util/playtest/harness/page.js"
+        )
+        runner = f"""
+const fs = require("fs");
+const vm = require("vm");
+const events = [];
+const listeners = {{}};
+const ctx = {{
+  console,
+  setTimeout,
+  clearTimeout,
+  requestAnimationFrame: (fn) => setTimeout(fn, 0),
+  Date,
+  Math,
+  Number,
+  String,
+  Boolean,
+  Array,
+  Object,
+  Set,
+  Map,
+  WeakMap,
+  WeakSet,
+  Error,
+  RegExp,
+  JSON,
+  Promise,
+  dazedtlHarness: {{
+    send: (type, data) => events.push({{ type, data }}),
+    plan: () => ({{ stops: [] }}),
+    capture: () => null,
+  }},
+  addEventListener: (name, fn) => (listeners[name] ||= []).push(fn),
+  SceneManager: {{
+    _scene: null,
+    run() {{}},
+    stop() {{}},
+    updateMain() {{}},
+    isSceneChanging: () => false,
+    goto() {{}},
+    push() {{}},
+    pop() {{}},
+  }},
+  Bitmap: function Bitmap() {{}},
+  Window_Base: function Window_Base() {{}},
+  Window_Help: function Window_Help() {{}},
+  Window_Message: function Window_Message() {{}},
+  Window_Selectable: function Window_Selectable() {{}},
+  Window_ChoiceList: function Window_ChoiceList() {{}},
+  Window_BattleLog: function Window_BattleLog() {{}},
+  Sprite_Battleback: function Sprite_Battleback() {{}},
+  Graphics: {{ width: 816, height: 624, boxWidth: 816, boxHeight: 624, printError() {{}}, printLoadingError() {{}} }},
+  Input: {{ _currentState: {{}}, keyMapper: {{}}, update() {{}} }},
+  TouchInput: {{ update() {{}} }},
+  DataManager: {{ isEventTest: () => false }},
+  StorageManager: {{}},
+  AudioManager: {{}},
+  $dataSystem: {{}},
+  $dataTroops: [],
+  $dataEnemies: [],
+  $gameMap: {{ isEventRunning: () => false }},
+  $gameMessage: {{ isBusy: () => false }},
+  $gameParty: {{ members: () => [] }},
+  document: {{}},
+}};
+ctx.Bitmap.prototype.drawText = function () {{}};
+ctx.Bitmap.prototype.measureTextWidth = (t) => String(t).length * 10;
+ctx.Window_Base.prototype.initialize = function () {{}};
+ctx.Window_Base.prototype.createContents = function () {{}};
+ctx.Window_Base.prototype.processCharacter = function () {{}};
+ctx.Window_Base.prototype.processNewLine = function () {{}};
+ctx.Window_Base.prototype.flushTextState = function () {{}};
+ctx.Window_Base.prototype.contentsWidth = function () {{ return 926; }};
+ctx.Window_Base.prototype.contentsHeight = function () {{ return 120; }};
+ctx.Window_Selectable.prototype = Object.create(ctx.Window_Base.prototype);
+ctx.Window_Selectable.prototype.constructor = ctx.Window_Selectable;
+ctx.Window_ChoiceList.prototype = Object.create(ctx.Window_Selectable.prototype);
+ctx.Window_ChoiceList.prototype.constructor = ctx.Window_ChoiceList;
+ctx.Window_ChoiceList.prototype.open = function () {{}};
+ctx.Window_ChoiceList.prototype.start = function () {{}};
+ctx.Window_Help.prototype = Object.create(ctx.Window_Base.prototype);
+ctx.Window_Help.prototype.constructor = ctx.Window_Help;
+ctx.Window_Help.prototype.setItem = function () {{}};
+ctx.Window_Message.prototype = Object.create(ctx.Window_Base.prototype);
+ctx.Window_Message.prototype.constructor = ctx.Window_Message;
+ctx.Window_Message.prototype.onEndOfText = function () {{}};
+ctx.Window_Message.prototype.startMessage = function () {{}};
+ctx.Window_Message.prototype.newPage = function () {{}};
+ctx.Window_Message.prototype.updateMessage = function () {{ return false; }};
+ctx.Window_BattleLog.prototype = Object.create(ctx.Window_Base.prototype);
+ctx.Window_BattleLog.prototype.constructor = ctx.Window_BattleLog;
+ctx.Window_BattleLog.prototype.addText = function () {{}};
+ctx.window = ctx;
+vm.runInNewContext(fs.readFileSync({json.dumps(str(page_js))}, "utf8"), ctx);
+for (const fn of listeners.load || []) fn();
+(async () => {{
+{body}
+}})().then(
+  (out) => console.log(JSON.stringify({{ out, events }})),
+  (err) => {{ console.error(err); process.exit(1); }}
+);
+"""
+        proc = subprocess.run(
+            ["node", "-e", runner],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_overflow_bounds_by_contents_bitmap_size(self):
+        result = self._run_page_js(
+            """
+            const win = new ctx.Window_Message();
+            win.contents = { width: 776, height: 120 };
+            win.visible = true;
+            win.worldVisible = true;
+            win.worldAlpha = 1;
+            win.getBounds = () => ({ x: 0, y: 0, width: 776, height: 120 });
+            win.alpha = 1;
+            win.opacity = 255;
+            win.contentsOpacity = 255;
+            win.openness = 255;
+            win.bitmap = win.contents;
+            win.children = [];
+            ctx.SceneManager._scene = {
+              constructor: { name: "Scene_Map" },
+              visible: true,
+              worldVisible: true,
+              alpha: 1,
+              children: [win],
+            };
+            win.flushTextState({ buffer: "Overflowed text", x: 800, y: 0, height: 36, drawing: true });
+            await ctx.window.__playtest.look();
+            return true;
+            """
+        )
+        errors = [e["data"] for e in result["events"] if e["type"] == "error"]
+        self.assertEqual(errors, [])
+        overflows = [e["data"] for e in result["events"] if e["type"] == "overflow"]
+        self.assertEqual(len(overflows), 1)
+        self.assertEqual(overflows[0]["width"], 776)
+        self.assertEqual(overflows[0]["edge"], "right")

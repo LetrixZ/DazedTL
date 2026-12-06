@@ -564,8 +564,8 @@
         window: window_.constructor.name,
         edge,
         text: clip(text),
-        width: Math.round(window_.contentsWidth()),
-        height: Math.round(window_.contentsHeight()),
+        width: Math.round(drawableWidth(window_)),
+        height: Math.round(drawableHeight(window_)),
         x: Math.round(textState.x),
         y: Math.round(textState.y + (textState.height || 0)),
         ...((help || message) && { data: help || message }),
@@ -612,12 +612,27 @@
     }
   }
 
+  /** The drawable width/height of a window's contents: its contentsWidth()
+   * bounded by the actual contents bitmap when a plugin resized one without
+   * updating the other. */
+  function drawableWidth(window_) {
+    const width = window_.contentsWidth();
+    const bitmap = window_.contents && window_.contents.width;
+    return bitmap > 0 ? Math.min(width, bitmap) : width;
+  }
+
+  function drawableHeight(window_) {
+    const height = window_.contentsHeight();
+    const bitmap = window_.contents && window_.contents.height;
+    return bitmap > 0 ? Math.min(height, bitmap) : height;
+  }
+
   /** Text a window drew past its contents; `text` is what it drew, and
    * nothing drawn, as at a closing line break, can't run past them. */
   function checkBounds(textState, drew, text) {
     if (!drew || this._playtestMeasuring || !/\S/.test(text)) return;
-    const width = this.contentsWidth();
-    const height = this.contentsHeight();
+    const width = drawableWidth(this);
+    const height = drawableHeight(this);
     // A window too small for a line only stands in for drawing elsewhere.
     if (width < 24 || height < 12) return;
     if (textState.x > width + 2) overflow(this, textState, "right");
@@ -792,7 +807,7 @@
    * wider than a window it sized to the line, as its name box, measures
    * the line, so its padding holds them. */
   function roomOf(window_, start, width) {
-    const contents = window_.contentsWidth();
+    const contents = drawableWidth(window_);
     return Math.floor(width > 0 ? Math.min(width, contents - start) : contents - start);
   }
 
@@ -871,7 +886,7 @@
     if (!window_ || state.measuring || sceneName() !== boxes.scene) return;
     const shown = String(text ?? "");
     if (!/\S/.test(shown)) return;
-    const limit = window_.contentsWidth() - (Number(x) || 0);
+    const limit = drawableWidth(window_) - (Number(x) || 0);
     keep(
       window_,
       null,
@@ -2744,8 +2759,8 @@
     const measure = (line) =>
       Math.ceil(shown.textSizeEx ? shown.textSizeEx(line).width : shown.textWidth(line));
     const widest = Math.max(...step.lines.map(measure));
-    const room = Math.floor(shown.contentsWidth() - left - right);
-    const rows = Math.floor(shown.contentsHeight() / shown.lineHeight());
+    const room = Math.floor(drawableWidth(shown) - left - right);
+    const rows = Math.floor(drawableHeight(shown) / shown.lineHeight());
     // The characters the game's font lacks, as wide as this window's font
     // and its fallbacks draw them here.
     const glyphs = step.glyphs?.length
