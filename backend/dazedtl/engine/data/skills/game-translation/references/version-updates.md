@@ -181,6 +181,8 @@ Plugins the translation registered (a font fix, an update check) sit beside the 
 
 The same nested JSON appears in plugin command arguments inside maps and common events, so read those by value too.
 
+Bundled RPG Maker data (`MapBundle_*.json`, `bundle_Master.json`, as recognized by `util/rpgmaker_bundles.py`) also opens multiline nested JSON objects by value, and when an update replaces standalone `Map*.json` or table JSON files with a new bundle, carries their translations over into the matching bundle entries.
+
 For plugin scripts, keep the hunk merge, then put back each translated line the release left byte-identical, but only where the translation changed nothing but text in quotes.
 Code the translation rewrote, such as an English word-wrap, stays as Git merged it.
 

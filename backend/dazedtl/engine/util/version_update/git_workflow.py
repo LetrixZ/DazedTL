@@ -29,6 +29,12 @@ from typing import Iterable, Iterator, Mapping, NamedTuple
 import jsbeautifier
 
 from util import system
+from util.rpgmaker_bundles import (
+    bundle_entry_filename,
+    is_data_bundle,
+    is_map_bundle,
+    is_map_bundle_index,
+)
 from util.paths import (
     GAME_REPOSITORY_METADATA,
     ensure_game_tool_gitignore,
@@ -39,7 +45,7 @@ from util.paths import (
 )
 from util.playtest import fixes
 
-from .json_merge import merge_json
+from .json_merge import merge_bundle_from_removed, merge_json
 from .script_merge import is_plugin_registry, merge_plugins, restore_lines
 
 
@@ -1584,6 +1590,9 @@ def _asset_manifest_for_source(
 ) -> dict[str, _AssetManifestEntry]:
     files = _source_files(source, format_json=False)
     ignored = _ignored_paths(repo, files, game_prefix)
+    ignored -= _tracked_ignored_bundles(
+        repo, files, ignored, game_prefix, _ref_commit(repo, ORIGINAL_BRANCH)
+    )
     return _asset_entries(
         entry
         for entry in files
@@ -1897,6 +1906,70 @@ def _materialize_normalized_text(files: list[_SourceFile]) -> None:
             raise
 
 
+def _tracked_ignored_bundles(
+    repo: Path,
+    discovered_files: list[_SourceFile],
+    ignored: set[str],
+    game_prefix: str,
+    base_commit: str | None,
+) -> set[str]:
+    """Un-ignore data bundles that are already tracked or absorb removed tracked
+    standalone files in a deny-by-default ``.gitignore`` repository."""
+    if base_commit is None:
+        return set()
+    candidates = [
+        entry
+        for entry in discovered_files
+        if entry.relative in ignored
+        and (is_data_bundle(entry.relative) or is_map_bundle_index(entry.relative))
+    ]
+    if not candidates:
+        return set()
+    base_files = _tree_files(repo, base_commit, game_prefix)
+    discovered_prefixed = {_prefixed(game_prefix, entry.relative) for entry in discovered_files}
+    removed_by_dir: dict[PurePosixPath, set[str]] = {}
+    for path in base_files:
+        if path not in discovered_prefixed:
+            p = PurePosixPath(path)
+            removed_by_dir.setdefault(p.parent, set()).add(p.name.casefold())
+
+    unignored: set[str] = set()
+    map_bundle_dirs: set[PurePosixPath] = set()
+    for entry in candidates:
+        if not is_data_bundle(entry.relative):
+            continue
+        full = _prefixed(game_prefix, entry.relative)
+        if full in base_files:
+            unignored.add(entry.relative)
+            if is_map_bundle(entry.relative):
+                map_bundle_dirs.add(PurePosixPath(full).parent)
+            continue
+        removed_names = removed_by_dir.get(PurePosixPath(full).parent)
+        if not removed_names:
+            continue
+        try:
+            doc = json.loads(entry.path.read_bytes().decode("utf-8-sig"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(doc, dict) and any(
+            isinstance(key, str)
+            and (name := bundle_entry_filename(entry.relative, key)) is not None
+            and name.casefold() in removed_names
+            for key in doc
+        ):
+            unignored.add(entry.relative)
+            if is_map_bundle(entry.relative):
+                map_bundle_dirs.add(PurePosixPath(full).parent)
+
+    for entry in candidates:
+        if not is_map_bundle_index(entry.relative):
+            continue
+        full = _prefixed(game_prefix, entry.relative)
+        if full in base_files or PurePosixPath(full).parent in map_bundle_dirs:
+            unignored.add(entry.relative)
+    return unignored
+
+
 def _write_tree_from_folder(
     repo: Path,
     source: Path,
@@ -1919,6 +1992,7 @@ def _write_tree_from_folder(
             discovered_files.append(_SourceFile(managed, filename, "100644"))
     discovered_files.sort(key=lambda entry: entry.relative)
     ignored = _ignored_paths(repo, discovered_files, game_prefix)
+    ignored -= _tracked_ignored_bundles(repo, discovered_files, ignored, game_prefix, base_commit)
     files = [entry for entry in discovered_files if entry.relative not in ignored]
     if materialize_json:
         _materialize_normalized_text(files)
@@ -2694,6 +2768,61 @@ def _record_already_present_version(
     )
 
 
+def _carry_over_bundles(
+    repo: Path,
+    base_ref: str,
+    translation_ref: str,
+    official_ref: str,
+    prefix: str,
+) -> tuple[str, ...]:
+    """Carry translations from removed standalone JSON files into newly added
+    data bundles, staging and writing the merged bundle blobs."""
+    base_files = _tree_files(repo, base_ref, prefix)
+    translated_files = _tree_files(repo, translation_ref, prefix)
+    official_files = _tree_files(repo, official_ref, prefix)
+    added_bundles = [
+        path
+        for path in sorted(official_files)
+        if path not in base_files and is_data_bundle(path)
+    ]
+    if not added_bundles:
+        return ()
+    bundle_blobs = read_objects(repo, (official_files[path][1] for path in added_bundles))
+
+    def read_blobs(oids: Iterable[str]) -> dict[str, bytes]:
+        return {oid: info[2] for oid, info in read_objects(repo, oids).items()}
+
+    carried: list[str] = []
+    for path in added_bundles:
+        mode, oid = official_files[path]
+        info = bundle_blobs.get(oid)
+        if info is None:
+            continue
+        merged_bytes = merge_bundle_from_removed(
+            path, info[2], base_files, translated_files, official_files, read_blobs
+        )
+        if merged_bytes is None:
+            continue
+        blob = _run_git(
+            repo,
+            "hash-object",
+            "-w",
+            "--no-filters",
+            "--stdin",
+            input_text=merged_bytes.decode("utf-8"),
+        ).stdout.strip()
+        _run_git(
+            repo,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"{mode},{blob},{path}",
+        )
+        _run_git(repo, "checkout-index", "--force", "--", path)
+        carried.append(path)
+    return tuple(carried)
+
+
 def _cherry_pick(
     status: RepositoryStatus,
     original_commit: str,
@@ -2737,6 +2866,19 @@ def _cherry_pick(
         check=False,
     )
     if picked.returncode == 0:
+        if _carry_over_bundles(
+            repo, parent, status.translation_commit, original_commit, status.game_prefix
+        ):
+            _run_git(
+                repo,
+                "-c",
+                f"user.name={_TOOL_NAME}",
+                "-c",
+                f"user.email={_TOOL_EMAIL}",
+                "commit",
+                "--amend",
+                "--no-edit",
+            )
         return UpdateResult(
             repo, original_commit, _run_git(repo, "rev-parse", "HEAD").stdout.strip(), version
         )
@@ -2760,6 +2902,9 @@ def _cherry_pick(
     if not auto_resolve:
         return UpdateResult(repo, original_commit, None, version, (), conflicts)
     won = _resolve_conflicts_with_official(repo, status.game_prefix)
+    _carry_over_bundles(
+        repo, parent, status.translation_commit, original_commit, status.game_prefix
+    )
     translation_commit = _finish_cherry_pick(repo, original_commit)
     return UpdateResult(repo, original_commit, translation_commit, version, won)
 
@@ -3290,6 +3435,20 @@ def preview_official_update(
     line_stats = _diff_numstat(
         status.repo_root, baseline_tree, build.tree, status.game_prefix
     )
+    added_bundles = [
+        path
+        for path, code in official_changes.items()
+        if code == "A" and path not in already_present and is_data_bundle(path)
+    ]
+    bundle_blobs = (
+        read_objects(status.repo_root, (proposed_files[path][1] for path in added_bundles))
+        if added_bundles
+        else {}
+    )
+
+    def _read_preview_blobs(oids: Iterable[str]) -> dict[str, bytes]:
+        return {oid: info[2] for oid, info in read_objects(status.repo_root, oids).items()}
+
     file_changes = []
     for path in sorted(official_changes):
         display_path = _display_path(path, status.game_prefix)
@@ -3309,6 +3468,21 @@ def preview_official_update(
                 proposed_files.get(path),
                 is_image=is_image,
             )
+            if change_code == "A" and is_data_bundle(path):
+                info = bundle_blobs.get(proposed_files[path][1])
+                if info is not None and (
+                    merge_bundle_from_removed(
+                        path,
+                        info[2],
+                        original_files,
+                        translated_files,
+                        proposed_files,
+                        _read_preview_blobs,
+                    )
+                    is not None
+                ):
+                    whole_file_replaced = False
+                    result = "Merged with translation edits"
         added_lines, deleted_lines = line_stats.get(path, (None, None))
         file_changes.append(
             UpdateFileChange(
@@ -3849,6 +4023,13 @@ def continue_with_official(
     ).stdout.strip()
     version = _version_from_history(status.repo_root, original_commit, original_commit) or "unknown"
     won = _resolve_conflicts_with_official(status.repo_root, status.game_prefix)
+    _carry_over_bundles(
+        status.repo_root,
+        f"{original_commit}^",
+        "HEAD",
+        original_commit,
+        status.game_prefix,
+    )
     translated_commit = _finish_cherry_pick(status.repo_root, original_commit)
     result = UpdateResult(
         status.repo_root, original_commit, translated_commit, version, won

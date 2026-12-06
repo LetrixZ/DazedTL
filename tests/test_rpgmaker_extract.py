@@ -220,6 +220,75 @@ class RpgmakerExtractTests(unittest.TestCase):
             )
             self.assertEqual(written["units"][0]["source"], "テスト")
 
+    def test_mvmz_extract_opens_map_bundles_and_covers_census(self):
+        with TemporaryDirectory() as directory:
+            game = Path(directory) / "game"
+            (game / "data").mkdir(parents=True)
+            (game / "js").mkdir(parents=True)
+            (game / "js/rmmz_core.js").write_text("", encoding="utf-8")
+            (game / "js/plugins.js").write_text("var $plugins = [];", encoding="utf-8")
+            write_json(game / "data/System.json", {"gameTitle": "森の生活"})
+            map1 = {
+                "displayName": "始まりの森",
+                "events": [
+                    None,
+                    {
+                        "id": 1,
+                        "name": "EV001",
+                        "pages": [
+                            {
+                                "list": [
+                                    _cmd(101, "", 0, 0, 2, "村長"),
+                                    _cmd(401, "ようこそ！"),
+                                    _cmd(102, ["はい", "いいえ"], 1, 0, 2, 0),
+                                ]
+                            }
+                        ],
+                    },
+                ],
+            }
+            write_json(
+                game / "data/MapBundle_1.json",
+                {
+                    "1": "{\n"
+                    + json.dumps(map1, ensure_ascii=False, separators=(",", ":"))[1:]
+                },
+            )
+            write_json(
+                game / "data/MapBundleIndex.json",
+                {"fileName": "MapBundleIndex.json", "files": ["MapBundle_1.json"]},
+            )
+
+            extracted = rpgmaker_extract.extract(game)
+            units = extracted["units"]
+            self.assertEqual(
+                len(organize.units_input({"version": 1, "units": units})), len(units)
+            )
+            by_source = {u["source"]: u for u in units}
+            self.assertEqual(
+                by_source["ようこそ！"]["location"],
+                {
+                    "file": "data/MapBundle_1.json",
+                    "pointers": ["/1/events/1/pages/0/list/1/parameters/0"],
+                },
+            )
+            self.assertEqual(
+                by_source["始まりの森"]["location"]["pointers"], ["/1/displayName"]
+            )
+
+            names = sorted(
+                p.relative_to(game).as_posix() for p in game.rglob("*") if p.is_file()
+            )
+            decoders = SimpleNamespace(
+                marshal=ruby_marshal.load, rgssad=lambda _d: [], wolf=lambda _n: []
+            )
+            scan = census.scan(names, lambda n: (game / n).read_bytes(), decoders)
+            sources = [u["source"] for u in units]
+            report, uncovered = census.coverage(scan, sources, set(), [])
+            unsent_report, unsent_left = census.unsent(scan, sources, [])
+            self.assertEqual(report["uncovered"], 0, uncovered)
+            self.assertEqual(unsent_left, [], unsent_report)
+
 
 if __name__ == "__main__":
     unittest.main()

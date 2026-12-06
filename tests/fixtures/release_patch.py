@@ -491,4 +491,173 @@ assert (
     status.translation_version,
     status.applied_update_version,
 ) == ("1.03", "1.03"), status
+
+# Bundling release: standalone Map001.json + Text.json are removed and packed
+# into MapBundle_1.json + bundle_Master.json. Both preview and apply carry
+# unchanged translations over per-string instead of dropping the files.
+bundle_root = temporary / "bundle-game"
+bundle_official = temporary / "bundle-official-v1"
+bundle_v2 = temporary / "bundle-official-v2"
+for folder in (bundle_official, bundle_v2):
+    (folder / "data").mkdir(parents=True)
+    (folder / "js").mkdir(parents=True)
+    (folder / "js/plugins.js").write_text(
+        "var $plugins = [];\n", encoding="utf-8", newline="\n"
+    )
+
+v1_map = {
+    "displayName": "森",
+    "events": [
+        None,
+        {
+            "pages": [
+                {
+                    "list": [
+                        {"code": 401, "indent": 0, "parameters": ["おはよう。"]},
+                        {"code": 401, "indent": 0, "parameters": ["今日も寒いね。"]},
+                    ]
+                }
+            ]
+        },
+    ],
+}
+v1_text = [None, {"id": 1, "name": "薬草"}]
+(bundle_official / "data/Map001.json").write_text(
+    json.dumps(v1_map, ensure_ascii=False, indent=4), encoding="utf-8", newline="\n"
+)
+(bundle_official / "data/Text.json").write_text(
+    json.dumps(v1_text, ensure_ascii=False, indent=4), encoding="utf-8", newline="\n"
+)
+shutil.copytree(bundle_official, bundle_root)
+(bundle_root / ".gitignore").write_text(
+    "# BEGIN DazedTL Len patch files\n"
+    "/*\n"
+    "!/data/\n"
+    "/data/*\n"
+    "!/data/Map001.json\n"
+    "!/data/Text.json\n"
+    "!/js/\n"
+    "/js/*\n"
+    "!/js/plugins.js\n"
+    "!/.gitignore\n"
+    "# END DazedTL Len patch files\n",
+    encoding="utf-8",
+    newline="\n",
+)
+setup_git(LenProject(bundle_root), version="1.0", current_is_untranslated=True)
+
+tr_map = json.loads(json.dumps(v1_map))
+tr_map["displayName"] = "Forest"
+tr_map["events"][1]["pages"][0]["list"][0]["parameters"][0] = "Good morning."
+tr_map["events"][1]["pages"][0]["list"][0]["_original"] = "おはよう。"
+(bundle_root / "data/Map001.json").write_text(
+    json.dumps(tr_map, ensure_ascii=False, indent=4), encoding="utf-8", newline="\n"
+)
+(bundle_root / "data/Text.json").write_text(
+    json.dumps(
+        [None, {"id": 1, "name": "Herb", "_original": {"name": "薬草"}}],
+        ensure_ascii=False,
+        indent=4,
+    ),
+    encoding="utf-8",
+    newline="\n",
+)
+subprocess.run(
+    [
+        "git",
+        "-C",
+        str(bundle_root),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-am",
+        "Translate map and table",
+    ],
+    check=True,
+)
+
+v2_map = json.loads(json.dumps(v1_map))
+v2_map["events"][1]["pages"][0]["list"][1]["parameters"][0] = "とても寒いね。"
+v2_map["events"][1]["pages"][0]["list"].append(
+    {"code": 401, "indent": 0, "parameters": ["新しいセリフ。"]}
+)
+v2_map_raw = "{\n" + json.dumps(v2_map, ensure_ascii=False, separators=(",", ":"))[1:]
+(bundle_v2 / "data/MapBundle_1.json").write_text(
+    json.dumps({"1": v2_map_raw}, ensure_ascii=False, separators=(",", ":")),
+    encoding="utf-8",
+    newline="\n",
+)
+(bundle_v2 / "data/MapBundleIndex.json").write_text(
+    json.dumps({"fileName": "MapBundleIndex.json", "files": ["MapBundle_1.json"]}),
+    encoding="utf-8",
+    newline="\n",
+)
+(bundle_v2 / "data/bundle_Master.json").write_text(
+    json.dumps(
+        {"Text": [None, {"id": 1, "name": "薬草"}, {"id": 2, "name": "毒消し"}]},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ),
+    encoding="utf-8",
+    newline="\n",
+)
+
+bundle_preview = preview_official_update(bundle_root, bundle_v2, "2.0")
+assert "data/MapBundle_1.json" not in bundle_preview.ignored_paths, (
+    bundle_preview.ignored_paths
+)
+assert "data/MapBundleIndex.json" not in bundle_preview.ignored_paths, (
+    bundle_preview.ignored_paths
+)
+assert "data/bundle_Master.json" not in bundle_preview.ignored_paths, (
+    bundle_preview.ignored_paths
+)
+bundle_changes = {entry.path: entry for entry in bundle_preview.file_changes}
+assert not bundle_changes["data/MapBundle_1.json"].whole_file_replaced, bundle_changes
+assert not bundle_changes["data/bundle_Master.json"].whole_file_replaced, bundle_changes
+bundle_text = {
+    entry.path: entry for entry in text_changes(bundle_root, bundle_preview).files
+}
+assert bundle_text["data/MapBundle_1.json"].kept == 2, bundle_text[
+    "data/MapBundle_1.json"
+]
+assert bundle_text["data/MapBundle_1.json"].to_translate == 2, bundle_text[
+    "data/MapBundle_1.json"
+]
+assert bundle_text["data/bundle_Master.json"].kept == 1, bundle_text[
+    "data/bundle_Master.json"
+]
+assert bundle_text["data/bundle_Master.json"].to_translate == 1, bundle_text[
+    "data/bundle_Master.json"
+]
+
+bundle_applied = apply_official_update(bundle_root, bundle_v2, "2.0")
+assert bundle_applied.complete, bundle_applied
+assert not (bundle_root / "data/Map001.json").exists()
+assert not (bundle_root / "data/Text.json").exists()
+applied_mb = json.loads(
+    (bundle_root / "data/MapBundle_1.json").read_text(encoding="utf-8")
+)
+applied_m1 = json.loads(applied_mb["1"])
+assert applied_m1["displayName"] == "Forest", applied_m1
+assert applied_m1["events"][1]["pages"][0]["list"] == [
+    {
+        "code": 401,
+        "indent": 0,
+        "parameters": ["Good morning."],
+        "_original": "おはよう。",
+    },
+    {"code": 401, "indent": 0, "parameters": ["とても寒いね。"]},
+    {"code": 401, "indent": 0, "parameters": ["新しいセリフ。"]},
+], applied_m1["events"][1]["pages"][0]["list"]
+applied_bm = json.loads(
+    (bundle_root / "data/bundle_Master.json").read_text(encoding="utf-8")
+)
+assert applied_bm["Text"] == [
+    None,
+    {"id": 1, "name": "Herb", "_original": {"name": "薬草"}},
+    {"id": 2, "name": "毒消し"},
+], applied_bm["Text"]
 print("ok")

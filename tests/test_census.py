@@ -945,3 +945,31 @@ class CensusTests(unittest.TestCase):
                 ("assistant", "script_code", 1),
             },
         )
+
+    def test_map_bundles_read_as_rpgmaker_maps(self):
+        map_doc = {
+            "displayName": "秘密の森",
+            "events": [
+                None,
+                {
+                    "name": "イベント名",
+                    "pages": [{"list": [command(401, "こんにちは。")]}],
+                },
+            ],
+        }
+        raw_map = (
+            "{\n" + json.dumps(map_doc, ensure_ascii=False, separators=(",", ":"))[1:]
+        )
+        result = scan({"data/MapBundle_1.json": {"1": raw_map}})
+        report, uncovered = census.coverage(
+            result, ["秘密の森", "こんにちは。"], [], []
+        )
+        self.assertEqual((report["uncovered"], uncovered), (0, []))
+        self.assertEqual(
+            census.fields(result).get("rpgmaker:map"),
+            {
+                "displayName",
+                "events/*/name",
+                "events/*/pages/*/list/*[code=401]/parameters/0",
+            },
+        )

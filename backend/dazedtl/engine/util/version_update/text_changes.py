@@ -23,10 +23,11 @@ from pathlib import Path
 from util.game_settings import GameSettingsError, game_source_language
 from util.languages import DEFAULT_SOURCE
 from util.languages import source_pattern
+from util.rpgmaker_bundles import is_data_bundle, is_map_bundle
 from util.rpgmaker_plugin_registry import PluginRegistryError, plugin_entries
 
 from .git_workflow import GitWorkflowError, UpdatePreview, game_prefix, merged_file, _tree_files
-from .json_merge import expand
+from .json_merge import _NESTED, NESTED_RAW, bundle_source_map, expand, merge_bundle_from_removed
 from .script_merge import is_plugin_registry, paired_lines, quoted_text
 from util import system
 
@@ -41,7 +42,7 @@ CHECKPOINT_FILES = 40
 PAIRING_RATIO = 0.5
 PAIRING_LIMIT = 2500
 # Engine metadata that keeps a translated line's source; it is not game text.
-_SOURCE_KEYS = frozenset({"_original"})
+_SOURCE_KEYS = frozenset({"_original", NESTED_RAW})
 
 
 @dataclass(frozen=True)
@@ -275,6 +276,36 @@ def _compare(path, base, translated, official, merged, budget, text_pattern) -> 
     return text
 
 
+def _raw_json(raw: bytes | None):
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _compare_bundle(path, base_doc, translated_doc, official_doc, merged_doc, budget, text_pattern) -> FileText:
+    """Compare a bundle dict entry-by-entry so each map or table diffs alone."""
+    text = FileText(path)
+    for key, official_entry in official_doc.items():
+        base_entry = base_doc.get(key) if isinstance(base_doc, dict) else None
+        tr_entry = translated_doc.get(key) if isinstance(translated_doc, dict) else None
+        merged_entry = merged_doc.get(key, official_entry) if isinstance(merged_doc, dict) else official_entry
+        entry_text = _compare(path, base_entry, tr_entry, official_entry, merged_entry, budget, text_pattern)
+        text.to_translate += entry_text.to_translate
+        text.replaced += entry_text.replaced
+        text.kept += entry_text.kept
+        take = min(max(0, FILE_LINES - len(text.lines)), len(entry_text.lines))
+        if take:
+            text.lines.extend(entry_text.lines[:take])
+        dropped = len(entry_text.lines) - take
+        if dropped:
+            budget[0] += dropped
+        text.more += entry_text.more + dropped
+    return text
+
+
 def _replace_whole(path, current, official, budget, text_pattern) -> FileText:
     """A file the update copies over the game's, compared with the game's
     copy, the only earlier version there is, string by string in order."""
@@ -344,6 +375,61 @@ def text_changes(game_root: str | Path, preview: UpdatePreview) -> TextChanges:
     for path in tracked:
         base, translated, official = (read(side, path) for side in ("base", "translated", "official"))
         if official is None:
+            continue
+        if is_data_bundle(path):
+            if base is None and translated is None:
+                official_raw = _raw_json(official)
+                matched = bundle_source_map(
+                    full(path), official_raw, trees["base"], trees["translated"], trees["official"]
+                )
+                if matched:
+                    src_blobs = _blobs(
+                        repo,
+                        [
+                            oid
+                            for src_path in matched.values()
+                            for oid in (trees["base"][src_path][1], trees["translated"][src_path][1])
+                        ],
+                    )
+                    map_bundle = is_map_bundle(path)
+                    base_doc, translated_doc = {}, {}
+                    for key, src_path in matched.items():
+                        b_raw = _raw_json(src_blobs.get(trees["base"][src_path][1]))
+                        t_raw = _raw_json(src_blobs.get(trees["translated"][src_path][1]))
+                        if b_raw is not None:
+                            b_exp = expand(b_raw)
+                            base_doc[key] = {_NESTED: b_exp} if map_bundle else b_exp
+                        if t_raw is not None:
+                            t_exp = expand(t_raw)
+                            translated_doc[key] = {_NESTED: t_exp} if map_bundle else t_exp
+                    merged_bytes = (
+                        merge_bundle_from_removed(
+                            full(path),
+                            official,
+                            trees["base"],
+                            trees["translated"],
+                            trees["official"],
+                            lambda oids, cache=src_blobs: cache,
+                        )
+                        or official
+                    )
+                    official_doc = _parse(official)
+                    merged_doc = _parse(merged_bytes) or official_doc
+                    if isinstance(official_doc, dict):
+                        files.append(
+                            _compare_bundle(path, base_doc, translated_doc, official_doc, merged_doc, budget, text_pattern)
+                        )
+                        continue
+            entries = [trees[side].get(full(path)) for side in ("translated", "base", "official")]
+            merged = official
+            if all(entries) and entries[0][1] not in (entries[1][1], entries[2][1]):
+                merged = merged_file(repo, full(path), *(entry[1] for entry in entries)) or official
+            documents = _documents(path, base, translated, official, merged, text_pattern)
+            if documents is not None:
+                if isinstance(documents[2], dict):
+                    files.append(_compare_bundle(path, *documents, budget, text_pattern))
+                else:
+                    files.append(_compare(path, *documents, budget, text_pattern))
             continue
         entries = [trees[side].get(full(path)) for side in ("translated", "base", "official")]
         merged = official

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 from util import rpgmaker_blocks as blocks
-from util import rpgmaker_markers, rpgmaker_scope
+from util import rpgmaker_bundles, rpgmaker_markers, rpgmaker_scope
 from util.project_preparation import rpgmaker_layout
 
 from dazedtl.languages import JAPANESE
@@ -156,6 +156,8 @@ def _extract_event_file(
     doc: Any,
     markers: frozenset[str],
     language: str,
+    *,
+    pointer_prefix: str = "",
 ) -> list[dict[str, Any]]:
     units: list[dict[str, Any]] = []
     if isinstance(doc, dict) and _has_source(doc.get("displayName"), language):
@@ -167,13 +169,13 @@ def _extract_event_file(
                 doc["displayName"],
                 "ui",
                 rel_file,
-                ["/displayName"],
+                [f"{pointer_prefix}/displayName"],
                 field="names.location",
             )
         )
     for path, commands in blocks.command_lists(doc):
         scene = _scene_name(stem, path)
-        base = _pointer(path)
+        base = f"{pointer_prefix}{_pointer(path)}"
         for block in blocks.blocks(commands):
             if block.kind == blocks.MESSAGE and block.rows:
                 speaker = None
@@ -418,6 +420,41 @@ def _extract_map_infos(rel_file: str, doc: Any, language: str) -> list[dict[str,
     return units
 
 
+def _extract_map_bundle_file(
+    rel_file: str,
+    doc: Any,
+    markers: frozenset[str],
+    language: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(doc, dict):
+        return []
+    units: list[dict[str, Any]] = []
+    ordered_keys = sorted(
+        doc,
+        key=lambda key: (
+            (0, int(key), key)
+            if isinstance(key, str) and key.isdigit()
+            else (1, 0, str(key))
+        ),
+    )
+    for key in ordered_keys:
+        map_doc = rpgmaker_bundles.parse_map_bundle_entry(doc[key])
+        if map_doc is None:
+            continue
+        map_id = str(key)
+        units.extend(
+            _extract_event_file(
+                rpgmaker_bundles.map_entry_stem(map_id),
+                rel_file,
+                map_doc,
+                markers,
+                language,
+                pointer_prefix=_pointer((map_id,)),
+            )
+        )
+    return units
+
+
 def extract_file(
     args: tuple[Path, str, str, frozenset[str], str],
 ) -> list[dict[str, Any]]:
@@ -430,6 +467,8 @@ def extract_file(
         return _extract_system_file(rel_file, doc, language)
     if stem == "MapInfos":
         return _extract_map_infos(rel_file, doc, language)
+    if rpgmaker_bundles.is_map_bundle(path.name):
+        return _extract_map_bundle_file(rel_file, doc, markers, language)
     if stem in ("CommonEvents", "Troops") or _MAP_FILE.match(path.name):
         return _extract_event_file(stem, rel_file, doc, markers, language)
     return []
@@ -447,12 +486,19 @@ def _ordered_data_files(data_dir: Path) -> list[Path]:
         if found is not None:
             ordered.append(found)
     maps: list[tuple[int, str, Path]] = []
+    bundles: list[tuple[int, str, Path]] = []
     for path in by_name.values():
         match = _MAP_FILE.match(path.name)
         if match:
             maps.append((int(match.group(1)), path.name, path))
+            continue
+        order = rpgmaker_bundles.map_bundle_order(path.name)
+        if order is not None:
+            bundles.append((order, path.name, path))
     maps.sort()
+    bundles.sort()
     ordered.extend(path for _, _, path in maps)
+    ordered.extend(path for _, _, path in bundles)
     return ordered
 
 

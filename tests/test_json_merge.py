@@ -196,3 +196,166 @@ class JsonMergeTests(unittest.TestCase):
         self.assertIsNone(
             json_merge.merge_json(prepared(base), prepared([line("Oh, Mika.")]), native)
         )
+
+    def test_multiline_nested_json_strings_and_compact_bundles_merge_by_value(self):
+        # MapBundle entries hold multiline JSON strings; untouched entries keep
+        # their exact text, modified entries carry over per-string, and compact
+        # single-line bundle files keep their compact layout.
+        raw_map1 = '{\n"displayName":"森",\n"events":[null,{"pages":[{"list":[{"code":401,"indent":0,"parameters":["やあ。"]}]}]}]}'
+        raw_map2 = '{\n"displayName":"村",\n"events":[]}'
+        base = {"1": raw_map1, "2": raw_map2}
+        translated = {
+            "1": json.dumps(
+                {
+                    "displayName": "Forest",
+                    "events": [
+                        None,
+                        {
+                            "pages": [
+                                {
+                                    "list": [
+                                        {
+                                            "code": 401,
+                                            "indent": 0,
+                                            "parameters": ["Hey."],
+                                            "_original": "やあ。",
+                                        }
+                                    ]
+                                }
+                            ]
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            "2": raw_map2,
+        }
+        official_map1 = (
+            '{\n"displayName":"森",\n"events":[null,{"pages":[{"list":['
+            '{"code":401,"indent":0,"parameters":["やあ。"]},'
+            '{"code":401,"indent":0,"parameters":["新しい道だ。"]}'
+            "]}]}]}"
+        )
+        official = {"1": official_map1, "2": raw_map2}
+        merged_text = json_merge.merge_json(
+            compact(base).encode("utf-8"),
+            compact(translated).encode("utf-8"),
+            compact(official).encode("utf-8"),
+        )
+        self.assertIsNotNone(merged_text)
+        assert merged_text is not None
+        self.assertNotIn("\n", merged_text)
+        merged_doc = json.loads(merged_text)
+        self.assertEqual(merged_doc["2"], raw_map2)
+        map1 = json.loads(merged_doc["1"])
+        self.assertEqual(map1["displayName"], "Forest")
+        self.assertEqual(
+            map1["events"][1]["pages"][0]["list"],
+            [
+                {
+                    "code": 401,
+                    "indent": 0,
+                    "parameters": ["Hey."],
+                    "_original": "やあ。",
+                },
+                {"code": 401, "indent": 0, "parameters": ["新しい道だ。"]},
+            ],
+        )
+
+    def test_bundle_carryover_from_removed_standalone_files(self):
+        base_map = {
+            "displayName": "森",
+            "events": [
+                None,
+                {"pages": [{"list": [line("おはよう。")]}]},
+                {"pages": [{"list": [line("元気？"), line("またね。")]}]},
+            ],
+        }
+        # Event 2 had a command-list length mismatch, so drop_unsafe=True
+        # still carries over Event 1 and displayName.
+        tr_map = {
+            "displayName": "Forest",
+            "events": [
+                None,
+                {"pages": [{"list": [line("Good morning.", "おはよう。")]}]},
+                {"pages": [{"list": [line("How are you?", "元気？")]}]},
+            ],
+        }
+        off_map = {
+            "displayName": "森",
+            "events": [
+                None,
+                {"pages": [{"list": [line("おはよう。"), line("いい天気。")]}]},
+                {"pages": [{"list": [line("元気？"), line("じゃね。")]}]},
+            ],
+        }
+        base_table = [None, {"id": 1, "name": "薬草"}]
+        tr_table = [None, {"id": 1, "name": "Herb", "_original": {"name": "薬草"}}]
+        off_table = [None, {"id": 1, "name": "薬草"}, {"id": 2, "name": "毒消し"}]
+
+        blobs = {
+            "b_map": prepared(base_map),
+            "t_map": prepared(tr_map),
+            "b_tbl": prepared(base_table),
+            "t_tbl": prepared(tr_table),
+        }
+        base_files = {
+            "data/Map001.json": ("100644", "b_map"),
+            "data/Text.json": ("100644", "b_tbl"),
+        }
+        tr_files = {
+            "data/Map001.json": ("100644", "t_map"),
+            "data/Text.json": ("100644", "t_tbl"),
+        }
+        off_files = {
+            "data/MapBundle_1.json": ("100644", "o_mb"),
+            "data/bundle_Master.json": ("100644", "o_bm"),
+        }
+
+        off_mb = compact(
+            {
+                "1": "{\n"
+                + json.dumps(off_map, ensure_ascii=False, separators=(",", ":"))[1:]
+            }
+        ).encode("utf-8")
+        merged_mb = json_merge.merge_bundle_from_removed(
+            "data/MapBundle_1.json",
+            off_mb,
+            base_files,
+            tr_files,
+            off_files,
+            lambda oids: {oid: blobs[oid] for oid in oids},
+        )
+        self.assertIsNotNone(merged_mb)
+        assert merged_mb is not None
+        merged_map1 = json.loads(json.loads(merged_mb)["1"])
+        self.assertEqual(merged_map1["displayName"], "Forest")
+        self.assertEqual(
+            merged_map1["events"][1]["pages"][0]["list"],
+            [line("Good morning.", "おはよう。"), line("いい天気。")],
+        )
+        self.assertEqual(
+            merged_map1["events"][2]["pages"][0]["list"],
+            [line("元気？"), line("じゃね。")],
+        )
+
+        off_bm = compact({"Text": off_table}).encode("utf-8")
+        merged_bm = json_merge.merge_bundle_from_removed(
+            "data/bundle_Master.json",
+            off_bm,
+            base_files,
+            tr_files,
+            off_files,
+            lambda oids: {oid: blobs[oid] for oid in oids},
+        )
+        self.assertIsNotNone(merged_bm)
+        assert merged_bm is not None
+        self.assertEqual(
+            json.loads(merged_bm)["Text"],
+            [
+                None,
+                {"id": 1, "name": "Herb", "_original": {"name": "薬草"}},
+                {"id": 2, "name": "毒消し"},
+            ],
+        )

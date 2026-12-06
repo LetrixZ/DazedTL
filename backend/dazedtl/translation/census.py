@@ -45,7 +45,8 @@ from dazedtl.languages import (
 # 4: lines of Japanese punctuation without letters, listed apart (unsent).
 # 5: the variable names a game's plugins draw, as players read them.
 # 6: JavaScript strings written with \u or \x escapes, as the game shows them.
-VERSION = 6
+# 7: RPG Maker map bundles (MapBundle_*.json) opened into their maps.
+VERSION = 7
 
 _RUN = re.compile(source_pattern("census_run", JAPANESE))
 _WORD = re.compile(source_pattern("census_word", JAPANESE))
@@ -234,6 +235,10 @@ _DATABASE = {
 def rpgmaker_kind(name, prefix):
     """The kind of an RPG Maker data file: prefix 'rpgmaker' for MV/MZ JSON,
     'rgss' for XP, VX and Ace data."""
+    from util import rpgmaker_bundles
+
+    if prefix == "rpgmaker" and rpgmaker_bundles.is_map_bundle(name):
+        return prefix + ":map"
     stem = PurePosixPath(name).stem
     if re.fullmatch(r"Map\d+", stem):
         return prefix + ":map"
@@ -350,6 +355,8 @@ def read_json(name, text, markers=frozenset(), variables=frozenset()):
     under the game's comment *markers* (rpgmaker_markers.comment_markers),
     and in System.json the names of the *variables* its plugins draw, have a
     field of their own."""
+    from util import rpgmaker_bundles
+
     document = _json(text)
     if document is None:
         return None
@@ -357,6 +364,25 @@ def read_json(name, text, markers=frozenset(), variables=frozenset()):
     shown = frozenset()
     if kind is None:
         kind = "json:package" if PurePosixPath(name).name == "package.json" else "json"
+    elif (
+        kind == "rpgmaker:map"
+        and rpgmaker_bundles.is_map_bundle(name)
+        and isinstance(document, dict)
+    ):
+        rows = []
+        for map_id, raw_map in document.items():
+            map_doc = rpgmaker_bundles.parse_map_bundle_entry(raw_map)
+            if map_doc is None:
+                continue
+            entry_shown = (
+                shown_comments(map_doc, markers)
+                if markers and isinstance(raw_map, str) and "408" in raw_map
+                else frozenset()
+            )
+            for location, field, value in walk(map_doc, shown=entry_shown):
+                full_location = f"{map_id}/{location}" if location else str(map_id)
+                rows.append((kind, full_location, field, value))
+        return rows
     # Only a file holding comment lines is read as blocks; their code is a
     # number, which JSON never escapes as it may escape a marker.
     elif markers and "408" in text:
