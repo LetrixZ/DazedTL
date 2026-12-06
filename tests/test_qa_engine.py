@@ -1026,9 +1026,9 @@ class QAEngineTests(unittest.TestCase):
             patch("util.qa.storage.os.name", "nt"),
             patch.object(msvcrt, "locking", side_effect=fake_locking),
             patch("util.qa.storage.time.sleep") as sleep,
+            qa_storage._task_lock(Path(tmp)) as acquired,
         ):
-            with qa_storage._task_lock(Path(tmp)) as acquired:
-                self.assertTrue(acquired)
+            self.assertTrue(acquired)
         self.assertEqual(
             calls,
             [msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_UNLCK],
