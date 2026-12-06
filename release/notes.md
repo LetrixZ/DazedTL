@@ -57,5 +57,6 @@
 - **Assistant-led and Text QA:** read `\N[2]` or ？？？ before speech as names and coloured notices as text, like Guided; reviews in progress need preparing again.
 - **Images:** an Assistant-led project set to extract images only finishes its Images phase once the scan indexes them, without asking to investigate or translate.
 - **Translate:** an assistant's request now carries its `request_sha256` directly, and a receipt mismatch names the expected fingerprint.
-- **Text QA:** parallel workers on Windows no longer fail with `[Errno 36] Resource deadlock avoided` on the task lock; status names open questions, blocked bundles needing a new reviewer name, and finished stages ready to advance.
+- **Text QA:** parallel workers on Windows no longer fail with `[Errno 36] Resource deadlock avoided` on the task lock.
+- **Text QA:** status now names open questions, blocked bundles needing a new reviewer name, and finished stages ready to advance.
 - **Release:** the playtest bounds overflow and room checks by the message contents bitmap size, and advances splash or pretitle scenes before choosing New Game.
