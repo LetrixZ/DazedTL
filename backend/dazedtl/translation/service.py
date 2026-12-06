@@ -57,6 +57,7 @@ from . import (
     unit_edits,
     unit_results,
     units_qa,
+    visual_qa,
 )
 from .assistant_release import AssistantRelease, PackageRefusal
 from .compilation import verify_compilation
@@ -317,6 +318,10 @@ LAUNCH_OPERATIONS = {
     launch_check.SCREEN_PROOF: (
         screen_proof.LABEL,
         {"step", "kind", "executable", "point", "until"},
+    ),
+    visual_qa.ACTION: (
+        visual_qa.LABEL,
+        {"steps", "executable", "original", "cdp", "save_paths", "save_registry"},
     ),
 }
 
@@ -799,6 +804,27 @@ class Translation:
             else None,
             "qaByUnits": units_qa.reads(project.root),
             "textQaOutside": self._qa_outside(project_id),
+            "visualQa": visual_qa.status(
+                project.root,
+                running=any(
+                    j.get("action") == visual_qa.ACTION and j.get("status") == "running"
+                    for j in saved_jobs
+                ),
+                paths=self.launch_paths(project_id)
+                if (Path(project.root) / visual_qa.RECORD).is_file()
+                else (),
+            )
+            if record.get("method") == "len"
+            and engine
+            not in (
+                "MV",
+                "MZ",
+                "rpgmaker_mv",
+                "rpgmaker_mz",
+                "RPG Maker MV",
+                "RPG Maker MZ",
+            )
+            else None,
         }
 
     def _qa_outside(self, project_id):
@@ -1375,6 +1401,128 @@ class Translation:
                 {"paths": self.launch_paths(project_id)},
             )
         }
+
+    def visual_qa_action(
+        self,
+        project_id,
+        action="status",
+        *,
+        steps_path=None,
+        executable=None,
+        original=False,
+        cdp=False,
+        save_paths=None,
+        save_registry=None,
+        screen=None,
+        kind=None,
+        severity=None,
+        fix=None,
+        description=None,
+        unit_ids=None,
+        capture=None,
+        finding_id=None,
+        status=None,
+        resolution=None,
+        reviewed=True,
+    ):
+        """Dispatch a Visual QA action for an Assistant-led project."""
+        import json as _json
+
+        _record, project = self.project(project_id)
+        root = Path(project.root)
+        paths = self.launch_paths(project_id)
+        running = any(
+            j.get("action") == visual_qa.ACTION and j.get("status") == "running"
+            for j in self.jobs.store.list(project_id)
+        )
+        if action == "status":
+            return visual_qa.status(root, running=running, paths=paths)
+        if action == "report":
+            return visual_qa.report(root)
+        if action == "add_finding":
+            return visual_qa.add_finding(
+                root,
+                screen=str(screen or ""),
+                kind=str(kind or "layout"),
+                severity=str(severity or "blocking"),
+                fix=str(fix or "game"),
+                description=str(description or ""),
+                unit_ids=unit_ids or (),
+                capture=capture,
+            )
+        if action == "resolve_finding":
+            return visual_qa.resolve_finding(
+                root, str(finding_id or ""), str(status or "fixed"), resolution
+            )
+        if action == "mark_reviewed":
+            return visual_qa.mark_reviewed(root, str(screen or ""), bool(reviewed))
+        if action in ("tour", "rerun"):
+            tour_file = (
+                Path(steps_path)
+                if steps_path
+                else root / ".dazedtl" / "screen-proof" / "tour.json"
+            )
+            if not tour_file.is_absolute():
+                tour_file = (root / tour_file).resolve()
+            if not tour_file.is_file():
+                raise ValueError(f"Tour steps file not found: {tour_file}")
+            raw_steps = _json.loads(tour_file.read_text(encoding="utf-8"))
+            steps = (
+                raw_steps.get("steps", raw_steps)
+                if isinstance(raw_steps, dict)
+                else raw_steps
+            )
+            if (
+                self.jobs.busy(project_id, looks=True)
+                or self.settings.adapter.running()
+            ):
+                raise ValueError(
+                    "Other work is running in this project now; try Visual QA again once it finishes."
+                )
+            arguments = {
+                "steps": steps,
+                "executable": executable,
+                "original": bool(original),
+                "cdp": bool(cdp),
+                "save_paths": list(save_paths or ()),
+                "save_registry": list(save_registry or ()),
+            }
+            return {
+                "operation": self._operation(
+                    project_id,
+                    visual_qa.ACTION,
+                    arguments,
+                    LAUNCH_OPERATIONS[visual_qa.ACTION],
+                    {"paths": paths},
+                )
+            }
+        raise ValueError(f"Unsupported visual_qa action: {action!r}")
+
+    def visual_qa_capture(self, project_id, name):
+        import base64 as _base64
+
+        _, project = self.project(project_id)
+        data = visual_qa.capture_bytes(project.root, name)
+        return {
+            "url": "data:image/png;base64," + _base64.b64encode(data).decode("ascii")
+        }
+
+    def _visual_qa_settled(self, project_id):
+        _record, project = self.project(project_id)
+        if not (Path(project.root) / visual_qa.RECORD).is_file():
+            return None
+        engine = self.engine.detected_engine(project.root)
+        if engine in (
+            "MV",
+            "MZ",
+            "rpgmaker_mv",
+            "rpgmaker_mz",
+            "RPG Maker MV",
+            "RPG Maker MZ",
+        ):
+            return None
+        vqa = visual_qa.status(project.root, paths=self.launch_paths(project_id))
+        return vqa["settled"] if vqa["exists"] else None
 
     def launch_paths(self, project_id):
         """The patch's files, which a launch check stands for: a Guided
@@ -1972,6 +2120,7 @@ class Translation:
                 progress.get("phases"),
                 self.translation_facts(project_id, project),
                 lambda: self.review_state(project_id) if self.review_state else None,
+                visual_qa_settled=self._visual_qa_settled(project_id),
             ),
             helper_command(self.workspace, project_id),
             answer,

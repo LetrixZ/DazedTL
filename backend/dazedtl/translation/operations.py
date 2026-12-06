@@ -296,6 +296,32 @@ def execute(engine, workspace, job, plan, stopped, progress=lambda _message: Non
             compact=arguments.get("compact") is True,
             sequential=arguments.get("sequential") is True,
         )
+    if plan["action"] == launch_check.VISUAL_QA:
+        from . import visual_qa
+
+        arguments = plan["arguments"]
+        try:
+            return visual_qa.run_tour(
+                workspace,
+                job["project_id"],
+                Path(plan["source"]),
+                arguments.get("steps") or [],
+                executable=arguments.get("executable") or None,
+                paths=plan.get("paths") if isinstance(plan.get("paths"), list) else [],
+                original=bool(arguments.get("original")),
+                cdp=bool(arguments.get("cdp")),
+                save_paths=arguments.get("save_paths") or (),
+                save_registry=arguments.get("save_registry") or (),
+                stopped=stopped,
+                progress=progress,
+            )
+        except InterruptedError:
+            raise launch_gate.Stopped(
+                {
+                    "state": "stopped",
+                    "summary": "Visual QA tour was stopped before completion.",
+                }
+            ) from None
     if plan["action"] == launch_check.SCREEN_PROOF:
         # A screen proof writes its copies in the workspace and its record
         # in the game's .dazedtl, neither a checkpoint.

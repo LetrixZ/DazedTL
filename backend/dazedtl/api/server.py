@@ -933,6 +933,53 @@ class Application:
         nothing new."""
         return self.playtest.run(project_id, step, stops, widths)
 
+    def translation_visual_qa(
+        self,
+        project_id,
+        action="status",
+        steps_path=None,
+        executable=None,
+        original=False,
+        cdp=False,
+        save_paths=None,
+        save_registry=None,
+        screen=None,
+        kind=None,
+        severity=None,
+        fix=None,
+        description=None,
+        unit_ids=None,
+        capture=None,
+        finding_id=None,
+        status=None,
+        resolution=None,
+        reviewed=True,
+    ):
+        return self.translation.visual_qa_action(
+            project_id,
+            action,
+            steps_path=steps_path,
+            executable=executable,
+            original=original,
+            cdp=cdp,
+            save_paths=save_paths,
+            save_registry=save_registry,
+            screen=screen,
+            kind=kind,
+            severity=severity,
+            fix=fix,
+            description=description,
+            unit_ids=unit_ids,
+            capture=capture,
+            finding_id=finding_id,
+            status=status,
+            resolution=resolution,
+            reviewed=reviewed,
+        )
+
+    def translation_visual_qa_capture(self, project_id, name):
+        return self.translation.visual_qa_capture(project_id, name)
+
     def plugins_action(self, project_id, action, options=None):
         return self._handed_off(
             project_id, self.plugins.action(project_id, action, options)
@@ -1556,6 +1603,14 @@ def routes(app):
     )
     methods["guided_playtest_capture"] = (
         app.playtest.capture,
+        lambda value, _params: value,
+    )
+    methods["translation_visual_qa"] = (
+        app.translation_visual_qa,
+        lambda value, _params: value,
+    )
+    methods["translation_visual_qa_capture"] = (
+        app.translation_visual_qa_capture,
         lambda value, _params: value,
     )
     methods["images_action"] = (

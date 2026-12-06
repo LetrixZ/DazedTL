@@ -507,12 +507,13 @@ class Facts:
     giving Text QA's *review* step, asked only once the phases before it are
     done."""
 
-    def __init__(self, options, progress, translation, review):
+    def __init__(self, options, progress, translation, review, visual_qa_settled=None):
         self.options = options
         self.progress = progress or {}
         self.translation = translation
         self._review = review
         self._step = None
+        self.visual_qa_settled = visual_qa_settled
 
     def review(self):
         if self._step is None:
@@ -564,6 +565,8 @@ def _done(record, phase, facts):
     if phase == "extraction" and facts.translation["state"] in {"missing", "stale"}:
         # It organizes the run translation needs, again when a session
         # before the orchestrator's prompt, or another mode, organized it.
+        return False
+    if phase == "checks" and facts.visual_qa_settled is False:
         return False
     if ends:
         last = ends[-1]

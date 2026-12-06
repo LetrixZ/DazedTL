@@ -82,6 +82,65 @@ _Picture._fields_ = [
 ]
 
 
+class _KeyEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("root", ctypes.c_ulong),
+        ("subwindow", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("x_root", ctypes.c_int),
+        ("y_root", ctypes.c_int),
+        ("state", ctypes.c_uint),
+        ("keycode", ctypes.c_uint),
+        ("same_screen", ctypes.c_int),
+    ]
+
+
+class _ButtonEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("root", ctypes.c_ulong),
+        ("subwindow", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("x_root", ctypes.c_int),
+        ("y_root", ctypes.c_int),
+        ("state", ctypes.c_uint),
+        ("button", ctypes.c_uint),
+        ("same_screen", ctypes.c_int),
+    ]
+
+
+_KEY_PRESS = 2
+_KEY_RELEASE = 3
+_BUTTON_PRESS = 4
+_BUTTON_RELEASE = 5
+_X11_KEY_MAP = {
+    "enter": b"Return",
+    "return": b"Return",
+    "escape": b"Escape",
+    "esc": b"Escape",
+    "space": b"space",
+    "tab": b"Tab",
+    "backspace": b"BackSpace",
+    "up": b"Up",
+    "down": b"Down",
+    "left": b"Left",
+    "right": b"Right",
+}
+
+
 class _Message(ctypes.Structure):
     """XClientMessageEvent, padded to the size of an XEvent."""
 
@@ -164,6 +223,22 @@ def _library():
             [pointer, window, ctypes.c_int, ctypes.c_long, ctypes.POINTER(_Message)],
         ),
         "XSync": (ctypes.c_int, [pointer, ctypes.c_int]),
+        "XStringToKeysym": (ctypes.c_ulong, [ctypes.c_char_p]),
+        "XKeysymToKeycode": (ctypes.c_uint, [pointer, ctypes.c_ulong]),
+        "XWarpPointer": (
+            ctypes.c_int,
+            [
+                pointer,
+                window,
+                window,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+                ctypes.c_uint,
+                ctypes.c_int,
+                ctypes.c_int,
+            ],
+        ),
         "XFree": (ctypes.c_int, [pointer]),
         "XSetErrorHandler": (pointer, [_ERROR_HANDLER]),
     }
@@ -376,3 +451,92 @@ class X11:
         message.data[0] = delete
         self.lib.XSendEvent(self.display, identity, 0, 0, message)
         self.lib.XSync(self.display, 0)
+
+    def client_rect(self, window):
+        identity = window.key[1]
+        attributes = _Attributes()
+        if self.lib.XGetWindowAttributes(self.display, identity, attributes):
+            return max(1, attributes.width), max(1, attributes.height)
+        return max(1, window.width), max(1, window.height)
+
+    def capture_client(self, window):
+        return self.picture(window)
+
+    def send_click(self, window, x, y, button="left"):
+        identity = window.key[1]
+        btn = {"left": 1, "middle": 2, "right": 3}.get(button, 1)
+        self.lib.XWarpPointer(self.display, 0, identity, 0, 0, 0, 0, int(x), int(y))
+        for ev_type in (_BUTTON_PRESS, _BUTTON_RELEASE):
+            ev = _ButtonEvent(
+                type=ev_type,
+                display=self.display,
+                window=identity,
+                root=self.root,
+                x=int(x),
+                y=int(y),
+                button=btn,
+                same_screen=1,
+            )
+            self.lib.XSendEvent(
+                self.display,
+                identity,
+                1,
+                0,
+                ctypes.cast(ctypes.byref(ev), ctypes.POINTER(_Message)),
+            )
+            self.lib.XSync(self.display, 0)
+            time.sleep(0.03)
+
+    def send_wheel(self, window, x, y, notches):
+        identity = window.key[1]
+        btn = 4 if notches > 0 else 5
+        self.lib.XWarpPointer(self.display, 0, identity, 0, 0, 0, 0, int(x), int(y))
+        for _ in range(max(1, abs(int(notches)))):
+            for ev_type in (_BUTTON_PRESS, _BUTTON_RELEASE):
+                ev = _ButtonEvent(
+                    type=ev_type,
+                    display=self.display,
+                    window=identity,
+                    root=self.root,
+                    x=int(x),
+                    y=int(y),
+                    button=btn,
+                    same_screen=1,
+                )
+                self.lib.XSendEvent(
+                    self.display,
+                    identity,
+                    1,
+                    0,
+                    ctypes.cast(ctypes.byref(ev), ctypes.POINTER(_Message)),
+                )
+                self.lib.XSync(self.display, 0)
+                time.sleep(0.03)
+
+    def send_key(self, window, key_name):
+        identity = window.key[1]
+        sym_name = _X11_KEY_MAP.get(
+            key_name.lower(), key_name.encode("ascii", "ignore")
+        )
+        keysym = self.lib.XStringToKeysym(sym_name)
+        keycode = self.lib.XKeysymToKeycode(self.display, keysym) if keysym else 0
+        if not keycode:
+            raise ValueError(f"Unsupported X11 key name: {key_name!r}")
+        for ev_type in (_KEY_PRESS, _KEY_RELEASE):
+            ev = _KeyEvent(
+                type=ev_type,
+                display=self.display,
+                window=identity,
+                root=self.root,
+                keycode=keycode,
+                same_screen=1,
+            )
+            self.lib.XSendEvent(
+                self.display,
+                identity,
+                1,
+                0,
+                ctypes.cast(ctypes.byref(ev), ctypes.POINTER(_Message)),
+            )
+            self.lib.XSync(self.display, 0)
+            time.sleep(0.03)

@@ -86,6 +86,19 @@ export const api = {
       }),
   },
   translation: {
+    visualQa: (
+      project_id: string,
+      action:
+        | "status"
+        | "tour"
+        | "rerun"
+        | "add_finding"
+        | "resolve_finding"
+        | "mark_reviewed"
+        | "report",
+    ) => request("translation_visual_qa", { project_id, action }),
+    visualQaCapture: (project_id: string, name: string) =>
+      request("translation_visual_qa_capture", { project_id, name }),
     speakers: (project_id: string, scan = false) =>
       request("translation_speakers", { project_id, scan }),
     resolve: (

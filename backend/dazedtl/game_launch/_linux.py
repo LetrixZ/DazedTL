@@ -475,11 +475,14 @@ class Desktop:
         """Whether the game runs already, started by someone else."""
         return running(self.root)
 
-    def begin(self, executable):
+    def begin(self, executable, extra_args=()):
         """Starts the game; raises NotStarted with the reason, and on a
         hidden display CannotLook when that display is not used or cannot
         start, before the game is started."""
         plan = start(executable)
+        command = list(plan.command)
+        if extra_args and plan.direct:
+            command.extend(str(a) for a in extra_args)
         variables = environment()
         if self.home and plan.direct:
             variables = homed(variables, self.home)
@@ -499,7 +502,7 @@ class Desktop:
         self.log = tempfile.TemporaryFile()  # noqa: SIM115 - closed by close
         try:
             self.launch = system.popen(
-                plan.command,
+                command,
                 cwd=plan.folder,
                 env=variables,
                 group=True,
@@ -721,6 +724,26 @@ class Desktop:
 
     def ask_close(self, window):
         self._watcher(window).ask_close(window)
+
+    def client_rect(self, window):
+        if self.x11 and window.key[0] == "x11":
+            return self.x11.client_rect(window)
+        return (max(1, window.width), max(1, window.height))
+
+    def capture_client(self, window):
+        return self.picture(window)
+
+    def send_click(self, window, x, y, button="left"):
+        if self.x11 and window.key[0] == "x11":
+            self.x11.send_click(window, x, y, button)
+
+    def send_wheel(self, window, x, y, notches):
+        if self.x11 and window.key[0] == "x11":
+            self.x11.send_wheel(window, x, y, notches)
+
+    def send_key(self, window, key_name):
+        if self.x11 and window.key[0] == "x11":
+            self.x11.send_key(window, key_name)
 
 
 def _session():

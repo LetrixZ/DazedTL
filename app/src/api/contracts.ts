@@ -2077,6 +2077,52 @@ export type ManualLoad = TranslationFileImport & {
   loaded: ManualFile;
 };
 
+export type VisualQaScreen = {
+  id: string;
+  label: string;
+  buildCapture: string | null;
+  originalCapture: string | null;
+  width: number;
+  height: number;
+  autoFaults: number;
+  reviewed: boolean;
+};
+
+export type VisualQaFinding = {
+  id: string;
+  kind: "overflow" | "overlap" | "untranslated" | "layout";
+  severity: "blocking" | "minor";
+  screen: string;
+  capture: string | null;
+  description: string;
+  fix: "text-qa" | "injection" | "plugin-files" | "game";
+  unitIds: string[];
+  source: string;
+  status: "open" | "fixed" | "wontfix";
+  resolution: string | null;
+};
+
+export type VisualQaState = {
+  exists: boolean;
+  unreadable: boolean;
+  running: boolean;
+  current: boolean;
+  settled: boolean;
+  updatedAt: string | null;
+  isolation: string;
+  hook: string;
+  screens: VisualQaScreen[];
+  findings: VisualQaFinding[];
+  gaps: string[];
+  reportPath: string | null;
+  openBlocking: number;
+  openMinor: number;
+};
+
+export type VisualQaCapture = {
+  url: string;
+};
+
 /** The tool feedback the assistant saved (translation/tool_feedback). */
 export type ToolFeedback = {
   text: string;
@@ -2116,6 +2162,7 @@ export type TranslationState = ProjectOptions & {
   textQa: QaState | null;
   textQaOutside: QaOutside | null;
   qaByUnits: boolean;
+  visualQa: VisualQaState | null;
 };
 
 export type UpdateTask = {
@@ -3928,6 +3975,40 @@ export type PlaytestCaptureRequest = {
   name: string;
 };
 
+export type VisualQaRequest = {
+  project_id: string;
+  action:
+    | "status"
+    | "tour"
+    | "rerun"
+    | "add_finding"
+    | "resolve_finding"
+    | "mark_reviewed"
+    | "report";
+  steps_path?: string | null;
+  executable?: string | null;
+  original?: boolean;
+  cdp?: boolean;
+  save_paths?: string[];
+  save_registry?: string[];
+  screen?: string | null;
+  kind?: string | null;
+  severity?: string | null;
+  fix?: string | null;
+  description?: string | null;
+  unit_ids?: string[];
+  capture?: string | null;
+  finding_id?: string | null;
+  status?: string | null;
+  resolution?: string | null;
+  reviewed?: boolean;
+};
+
+export type VisualQaCaptureRequest = {
+  project_id: string;
+  name: string;
+};
+
 export type TranslationLegacyRequest = {
   project_id: string;
   action: "resume" | "stop" | "answer" | "export";
@@ -4895,6 +4976,14 @@ export type RpcContract = {
   guided_playtest_capture: {
     request: PlaytestCaptureRequest;
     response: PlaytestCapture;
+  };
+  translation_visual_qa: {
+    request: VisualQaRequest;
+    response: VisualQaState | Record<string, unknown>;
+  };
+  translation_visual_qa_capture: {
+    request: VisualQaCaptureRequest;
+    response: VisualQaCapture;
   };
   translation_legacy: {
     request: TranslationLegacyRequest;

@@ -618,6 +618,62 @@ def main():
         metavar="FILE",
         help="With notes: keep this file as the engine's recipe draft on this computer",
     )
+    visual_qa_cmd = commands.add_parser(
+        "visual-qa",
+        help="Hybrid Visual QA for non-MV/MZ Assistant-led projects: status, tour, measure, finding, resolve, report",
+    )
+    visual_qa_cmd.add_argument(
+        "vqa_action",
+        choices=("status", "tour", "measure", "finding", "resolve", "report"),
+    )
+    visual_qa_cmd.add_argument("target", nargs="?", help="With measure: PNG path")
+    visual_qa_cmd.add_argument("--steps", type=Path, help="With tour: tour.json path")
+    visual_qa_cmd.add_argument(
+        "--exe", help="With tour: executable path inside game folder"
+    )
+    visual_qa_cmd.add_argument(
+        "--original", action="store_true", help="With tour: also capture original copy"
+    )
+    visual_qa_cmd.add_argument(
+        "--cdp",
+        action="store_true",
+        help="With tour: attach CDP hook (NW.js/Electron/Tyrano)",
+    )
+    visual_qa_cmd.add_argument(
+        "--save-paths",
+        nargs="*",
+        default=None,
+        help="With tour: external save paths for SaveGuard",
+    )
+    visual_qa_cmd.add_argument(
+        "--save-reg",
+        nargs="*",
+        default=None,
+        help="With tour: HKCU registry keys for SaveGuard",
+    )
+    visual_qa_cmd.add_argument(
+        "--pairs", type=Path, help="With measure: JSON pairs file"
+    )
+    visual_qa_cmd.add_argument("--font", help="With measure: TTF font path")
+    visual_qa_cmd.add_argument("--screen", help="With finding: screen ID")
+    visual_qa_cmd.add_argument(
+        "--kind", choices=("overflow", "overlap", "untranslated", "layout")
+    )
+    visual_qa_cmd.add_argument("--severity", choices=("blocking", "minor"))
+    visual_qa_cmd.add_argument(
+        "--fix", choices=("text-qa", "injection", "plugin-files", "game")
+    )
+    visual_qa_cmd.add_argument("--description", help="With finding: description text")
+    visual_qa_cmd.add_argument("--units", help="With finding: comma-separated unit_ids")
+    visual_qa_cmd.add_argument("--capture", help="With finding: capture PNG filename")
+    visual_qa_cmd.add_argument(
+        "--id", dest="finding_id", help="With resolve: finding ID"
+    )
+    visual_qa_cmd.add_argument(
+        "--status", dest="finding_status", choices=("open", "fixed", "wontfix")
+    )
+    visual_qa_cmd.add_argument("--note", help="With resolve: resolution note")
+    visual_qa_cmd.add_argument("--wait", type=float, default=0, metavar="MINUTES")
     speakers = commands.add_parser(
         "speakers",
         help="Read speaker discovery results; --scan applies evidenced rules and runs the local parser without API calls",
@@ -879,6 +935,64 @@ def main():
                     ):
                         if value is not None:
                             params[key] = value
+            if args.command == "visual-qa" and args.vqa_action == "measure":
+                if not args.target:
+                    parser.error("visual-qa measure needs a PNG path")
+                from dazedtl.engine.util.visual_qa import measure as vqa_measure
+
+                if args.pairs:
+                    pairs = json.loads(args.pairs.read_text(encoding="utf-8"))
+                    result = vqa_measure.fit_pairs(
+                        args.target, pairs, font_path=args.font
+                    )
+                else:
+                    result = vqa_measure.measure(vqa_measure.load(args.target))
+                rendered = json.dumps(result, ensure_ascii=False, indent=2)
+                print(rendered)
+                return 0
+            if args.command == "visual-qa":
+                act = args.vqa_action
+                if act == "finding":
+                    params["action"] = "add_finding"
+                    params.update(
+                        {
+                            "screen": args.screen,
+                            "kind": args.kind,
+                            "severity": args.severity,
+                            "fix": args.fix,
+                            "description": args.description,
+                            "unit_ids": [
+                                u.strip()
+                                for u in (args.units or "").split(",")
+                                if u.strip()
+                            ],
+                            "capture": args.capture,
+                        }
+                    )
+                elif act == "resolve":
+                    params["action"] = "resolve_finding"
+                    params.update(
+                        {
+                            "finding_id": args.finding_id,
+                            "status": args.finding_status,
+                            "resolution": args.note,
+                        }
+                    )
+                else:
+                    params["action"] = act
+                    if act == "tour":
+                        if args.steps:
+                            params["steps_path"] = str(args.steps)
+                        if args.exe:
+                            params["executable"] = args.exe
+                        if args.original:
+                            params["original"] = True
+                        if args.cdp:
+                            params["cdp"] = True
+                        if args.save_paths:
+                            params["save_paths"] = args.save_paths
+                        if args.save_reg:
+                            params["save_registry"] = args.save_reg
             if args.command == "screen-proof":
                 action = args.action
                 allowed = {
@@ -1156,6 +1270,8 @@ def main():
                     result = result["record"]
                 elif args.looked is not None:
                     result = result["looked"]
+            if args.command == "visual-qa" and "operation" in result:
+                result = launched(args.workspace, args.project, result["operation"])
             if args.command == "screen-proof":
                 result = (
                     launched(args.workspace, args.project, result["operation"])

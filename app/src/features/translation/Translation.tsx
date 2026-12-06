@@ -50,6 +50,7 @@ import { unavailableReason } from "../../ui/displayText";
 import { useOperationEnd } from "../../state/useOperationEnd";
 import { TextQaTab } from "./TextQaTab";
 import { PlaytestTab } from "./PlaytestTab";
+import { VisualQaTab } from "./VisualQaTab";
 import { ReleaseTab } from "./ReleaseTab";
 import { ToolFeedbackRow } from "../assistant/ToolFeedback";
 import { jobTime } from "../guided/workspace/model";
@@ -60,7 +61,14 @@ import { assistantRunState } from "./assistantPhases";
 import { runnableMode } from "./runnableMode";
 
 export type TranslationView =
-  "progress" | "options" | "context" | "images" | "qa" | "playtest" | "release";
+  | "progress"
+  | "options"
+  | "context"
+  | "images"
+  | "qa"
+  | "playtest"
+  | "visual_qa"
+  | "release";
 type View = TranslationView;
 
 export default function Translation({
@@ -161,6 +169,13 @@ function Workspace({
     own && (own.readiness.playtest.report || plays.length)
       ? own.readiness.playtest
       : null;
+  const visualQaJob = state.jobs.find(
+    (item) => item.action === "visual_qa_tour",
+  );
+  const visualQa =
+    state.visualQa && (state.visualQa.exists || visualQaJob)
+      ? state.visualQa
+      : null;
   const finished = useOperationEnd(
     [...(own?.operations || []), ...state.jobs],
     !!application.snapshot?.application.running,
@@ -217,6 +232,29 @@ function Workspace({
                 label={displayLabels.blocked}
                 size={14}
               />
+            ),
+          },
+        ]
+      : []),
+    ...(visualQa
+      ? [
+          {
+            id: "visual_qa" as const,
+            label: "Visual QA",
+            status: visualQa.unreadable ? (
+              <StatusIcon
+                status={displayMarks.blocked}
+                label={displayLabels.blocked}
+                size={14}
+              />
+            ) : (
+              visualQa.openBlocking > 0 && (
+                <StatusIcon
+                  status={displayMarks.needs_review}
+                  label={displayLabels.needs_review}
+                  size={14}
+                />
+              )
             ),
           },
         ]
@@ -465,6 +503,16 @@ function Workspace({
             waiting={
               assistantRunState(state.progress, started, finalCheck) !== "done"
             }
+            copy={copyControl()}
+          />
+        )}
+        {view === "visual_qa" && visualQa && (
+          <VisualQaTab
+            projectId={project.id}
+            visualQa={visualQa}
+            job={visualQaJob}
+            action={action}
+            disabled={disabled}
             copy={copyControl()}
           />
         )}

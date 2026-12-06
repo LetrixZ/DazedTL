@@ -42,7 +42,8 @@ ACTION = "launch_check"
 # game as a look does: like a look, each gives way to other work and no
 # screen shows it, and it is never a launch check's look.
 SCREEN_PROOF = "screen_proof"
-LOOKS = (ACTION, SCREEN_PROOF)
+VISUAL_QA = "visual_qa_tour"
+LOOKS = (ACTION, SCREEN_PROOF, VISUAL_QA)
 LABEL = "Check that the game starts"
 FOLDER = ".dazedtl/launch-check"
 RECORD = FOLDER + "/record.json"

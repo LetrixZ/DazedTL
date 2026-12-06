@@ -122,6 +122,8 @@ from dazedtl.api.contracts.translation import (
     TranslationResults,
     TranslationState,
     UpdateTask,
+    VisualQaCapture,
+    VisualQaState,
     WordSpacing,
     WorkerReply,
 )
@@ -356,6 +358,41 @@ class TranslationPlaytestRequest(TypedDict):
 
 
 class PlaytestCaptureRequest(TypedDict):
+    project_id: str
+    name: str
+
+
+class VisualQaRequest(TypedDict):
+    project_id: str
+    action: Literal[
+        "status",
+        "tour",
+        "rerun",
+        "add_finding",
+        "resolve_finding",
+        "mark_reviewed",
+        "report",
+    ]
+    steps_path: NotRequired[str | None]
+    executable: NotRequired[str | None]
+    original: NotRequired[bool]
+    cdp: NotRequired[bool]
+    save_paths: NotRequired[list[str]]
+    save_registry: NotRequired[list[str]]
+    screen: NotRequired[str | None]
+    kind: NotRequired[str | None]
+    severity: NotRequired[str | None]
+    fix: NotRequired[str | None]
+    description: NotRequired[str | None]
+    unit_ids: NotRequired[list[str]]
+    capture: NotRequired[str | None]
+    finding_id: NotRequired[str | None]
+    status: NotRequired[str | None]
+    resolution: NotRequired[str | None]
+    reviewed: NotRequired[bool]
+
+
+class VisualQaCaptureRequest(TypedDict):
     project_id: str
     name: str
 
@@ -1269,6 +1306,10 @@ METHODS: dict[str, Method] = {
     "translation_playtest": Method(TranslationPlaytestRequest, PlaytestStatus),
     "guided_playtest_capture": Method(
         PlaytestCaptureRequest, PlaytestCapture, refresh=False
+    ),
+    "translation_visual_qa": Method(VisualQaRequest, VisualQaState | dict[str, object]),
+    "translation_visual_qa_capture": Method(
+        VisualQaCaptureRequest, VisualQaCapture, refresh=False
     ),
     "translation_legacy": Method(TranslationLegacyRequest, Job | ExportedFiles),
     # Images

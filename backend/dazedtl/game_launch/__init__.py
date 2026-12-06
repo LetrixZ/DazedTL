@@ -113,6 +113,7 @@ __all__ = [
     "look",
     "own_home",
     "running",
+    "tour",
 ]
 
 # How long a game has to show its first window.
@@ -823,3 +824,102 @@ def _close(desktop, hurried=False, stopped=lambda: False):
             system.unlink(path, missing_ok=True, ignore_errors=True)
         removed.append(name)
     return removed, ended, code
+
+
+def _wait_for_window(desktop, stopped, progress, timeout=WINDOW_SECONDS):
+    """Wait until *desktop* shows a visible, non-blank game window or time out."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if stopped():
+            raise InterruptedError("Visual QA tour stopped before a window appeared.")
+        keys = desktop.game()
+        windows = desktop.windows(keys) if keys else []
+        if windows:
+            window = max(windows, key=lambda item: item.area)
+            if not window.hidden:
+                pic = desktop.picture(window)
+                if pic is not None and drawn(pic) >= BLANK:
+                    progress(f"Found window “{window.caption}”")
+                    return window
+        if not keys and desktop.ended() is not None:
+            return None
+        time.sleep(POLL_SECONDS)
+    return None
+
+
+def tour(
+    executable,
+    root,
+    steps,
+    out_dir,
+    *,
+    ways=HIDDEN_WAYS,
+    home=None,
+    extra_args=(),
+    cdp_port=None,
+    probe_dir=None,
+    stopped=lambda: False,
+    progress=lambda _message: None,
+) -> dict[str, Any]:
+    """Launch *executable* on a hidden way, run interactive *steps*, and close."""
+    from dazedtl.engine.util.visual_qa.cdp import CdpClient
+
+    from ._input import run_tour
+
+    selected = tuple(way for way in _ways() if ways is None or way in ways)
+    if not selected:
+        return {
+            "outcome": "cannot-look",
+            "summary": f"{CANNOT}no hidden display or desktop is available here.",
+            "shots": [],
+        }
+
+    root_real = Path(os.path.realpath(root))
+    exe_real = Path(os.path.realpath(executable))
+    way = selected[0]
+    desktop = _desktop(root_real, way, stopped, progress, home)
+    cdp = CdpClient(cdp_port) if cdp_port else None
+    try:
+        if desktop.running():
+            return {
+                "outcome": "running",
+                "summary": f"{root_real.name} is already running. Close the game first.",
+                "shots": [],
+            }
+        desktop.begin(exe_real, extra_args=extra_args)
+        hurried = False
+        try:
+            window = _wait_for_window(desktop, stopped, progress)
+            if window is None:
+                return {
+                    "outcome": "no-window",
+                    "summary": f"{exe_real.name} showed no usable window for the tour.",
+                    "shots": [],
+                }
+            if cdp is not None:
+                cdp.connect()
+            result = run_tour(
+                desktop,
+                window,
+                steps,
+                out_dir,
+                stopped=stopped,
+                progress=progress,
+                cdp=cdp,
+                probe_dir=probe_dir,
+            )
+            return {
+                "outcome": "seen",
+                "screen": way,
+                "summary": f"Captured {len(result['shots'])} screen(s) on {way}.",
+                **result,
+            }
+        except InterruptedError:
+            hurried = True
+            raise
+        finally:
+            if cdp is not None:
+                cdp.close()
+            _close(desktop, hurried, stopped)
+    finally:
+        desktop.close()

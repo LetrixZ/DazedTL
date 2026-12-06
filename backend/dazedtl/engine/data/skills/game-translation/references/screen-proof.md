@@ -67,8 +67,16 @@ A copy run must not write the user's own saves, settings or registry, so `look` 
 
 - On Linux, a program the look runs itself, such as a native Linux game, gets a home of its own inside the copy and needs no statement.
 - On Linux, a Windows program runs through the user's opener, Faugus, which never uses a Wine prefix it is given, so it runs in the user's own prefix.
-  It may look only once you state, from the engine's section, that the engine saves inside its folder: `screen-proof status --saves inside --why "<the section's sentence>"`.
-- On Windows a statement is always needed, since the registry and the folders Windows names are the user's.
+  It may look only once you state, from the engine's section, that the engine saves inside its folder: `screen-proof status --saves inside --why "<the section's sentence>"`, or declare external save targets via `visual-qa tour --save-paths ... --save-reg ...` (`SaveGuard` snapshots and restores them around the run, with crash recovery at startup).
+- On Windows a statement is always needed, since the registry and the folders Windows names are the user's; use `SaveGuard` (`--saves snapshot` / `--save-paths` / `--save-reg`) when the engine saves to `AppData`/`LocalLow`/registry.
+
+## Hybrid Visual QA (`visual-qa`)
+
+For non-MV/MZ Assistant-led projects, `visual-qa` layers declarative interactive tours (`tour.json`: `wait`, `shot`, `click`, `key`, `wheel`, `cdp`) over `screen-proof` and `SaveGuard`:
+- **Any engine**: captures client-area screenshots on the hidden desktop/display and runs automated pixel checks (`measure.py`: border clipping, blank/frozen frames, tofu boxes).
+- **NW.js / Electron / TyranoScript**: pass `--cdp` to attach a loopback Chrome DevTools Protocol inspector emitting `labels.tsv` and `boxes.tsv`.
+- **Unity**: optional `tools/Screen Proof/Unity/VisualQaProbe.cs` watches `screen-proof/probe-req.txt` and emits `labels.tsv` / `boxes.tsv` for active `TMP_Text` and `UI.Text`.
+- Record vision findings with `visual-qa finding`, resolve with `visual-qa resolve`, and re-run until `visual-qa status` reports `settled: true`.
 - With `--saves inside`, every look's driver must write `saves.tsv`, listing the game's own save and setting files and the places it could save outside the copy, before and after.
   A look whose `saves.tsv` is missing, or shows a change outside the copy, makes the next look wait until you state it again.
   For a missing one, fix the driver so it writes the file and state it again; for a change outside the copy, the engine does save outside, so state `--saves outside` and report the skip.

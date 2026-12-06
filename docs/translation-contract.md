@@ -25,7 +25,7 @@ The helper also drives the app's tasks:
 | `qa` | Text QA: `--prepare` prepares or resumes its task, whose README its coordinator follows; `--apply` applies findings (`--wait` for the user's answers) as a checkpoint on RPG Maker MV/MZ and VX Ace, or elsewhere as correction receipts to inject ([units_qa](../backend/dazedtl/translation/units_qa.py)); `--undo`/`--apply-again` undo or redo one. Off RPG Maker, or with Checks only, `--check` runs text-only checks. |
 | `playtest` | The release playtest for MV/MZ: `--run` plays the game in a hidden window, `--stops FILE` adds places to visit, and `--fix` writes the fixes plugin only once a play with it breaks nothing new. |
 | `launch-check` | Starts the game as its player does and reports what it showed: `--step untouched`, `canary` or `final`; nothing waits for one. `--text` names text to look for, `--looked` what the picture showed; an unchanged step answers from its record, `--again` looks anew; `--problem` shows the user a build problem ([launch_gate](../backend/dazedtl/translation/launch_gate.py)). |
-| `screen-proof` | Starts a game copy on a hidden display or desktop only, never as a launch-check look ([screen_proof](../backend/dazedtl/translation/screen_proof.py)). |
+| `screen-proof` / `visual-qa` | Hidden-display/desktop copy runs ([screen_proof](../backend/dazedtl/translation/screen_proof.py), [visual_qa](../backend/dazedtl/translation/visual_qa.py)). |
 
 ### Sandboxed connections
 

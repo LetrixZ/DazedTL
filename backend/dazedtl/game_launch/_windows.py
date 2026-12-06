@@ -96,6 +96,31 @@ _ELEVATION = 740
 _CLOSE = 0x10
 _CLIENT_ONLY = 0x1
 _FULL_CONTENT = 0x2
+_WM_KEYDOWN = 0x0100
+_WM_KEYUP = 0x0101
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_WM_RBUTTONDOWN = 0x0204
+_WM_RBUTTONUP = 0x0205
+_WM_MBUTTONDOWN = 0x0207
+_WM_MBUTTONUP = 0x0208
+_WM_MOUSEWHEEL = 0x020A
+_VK_MAP = {
+    "enter": 0x0D,
+    "return": 0x0D,
+    "escape": 0x1B,
+    "esc": 0x1B,
+    "space": 0x20,
+    "tab": 0x09,
+    "backspace": 0x08,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "z": 0x5A,
+    "x": 0x58,
+    "c": 0x43,
+}
 _COMMAND_LINE = 60
 _PER_MONITOR_V2 = -4
 _INVALID = wintypes.HANDLE(-1).value
@@ -548,7 +573,7 @@ class _Own:
                 "DazedTL could not read windows on its own desktop"
             ) from error
 
-    def start(self, executable, variables):
+    def start(self, executable, variables, extra_args=()):
         """Starts *executable* on this desktop, in its job, as a double-click
         starts a program but for the shell's prompts; returns
         PROCESS_INFORMATION and 0, or None and Windows' error code."""
@@ -584,7 +609,11 @@ class _Own:
                 + "\0"
             )
             # CreateProcess may write into its command line.
-            command = ctypes.create_unicode_buffer(f'"{executable}"')
+            joined_args = "".join(
+                f' "{arg}"' if (" " in str(arg) or "\t" in str(arg)) else f" {arg}"
+                for arg in extra_args
+            )
+            command = ctypes.create_unicode_buffer(f'"{executable}"{joined_args}')
             started = _Started()
             created = self.kernel.CreateProcessW(
                 str(executable),
@@ -760,9 +789,9 @@ class Desktop:
             program.startswith(self.root) for _parent, program in self._table().values()
         )
 
-    def begin(self, executable):
+    def begin(self, executable, extra_args=()):
         if self.hidden:
-            return self._begin_own(executable)
+            return self._begin_own(executable, extra_args=extra_args)
         request = _Execute(
             size=ctypes.sizeof(_Execute),
             mask=_NO_CLOSE_PROCESS | _NO_ASYNC | _NO_UI,
@@ -793,7 +822,7 @@ class Desktop:
             )
         return "opened by Windows"
 
-    def _begin_own(self, executable):
+    def _begin_own(self, executable, extra_args=()):
         """Starts the game on a desktop of the look's own; raises CannotLook
         when it cannot start there as a double-click would start it."""
         hidden_fails()
@@ -808,7 +837,7 @@ class Desktop:
         variables = environment()
         if self.home:
             variables = homed(variables, self.home)
-        started, code = self.own.start(executable, variables)
+        started, code = self.own.start(executable, variables, extra_args=extra_args)
         if started is None:
             if code in _FILE_FAULTS:
                 raise _refused(executable, code)
@@ -1045,3 +1074,65 @@ class Desktop:
 
     def _ask_close(self, window):
         self.user.PostMessageW(window.key[1], _CLOSE, 0, 0)
+
+    def client_rect(self, window):
+        def _read():
+            area = wintypes.RECT()
+            if not self.user.GetClientRect(window.key[1], ctypes.byref(area)):
+                return (window.width, window.height)
+            return (max(1, area.right), max(1, area.bottom))
+
+        return self.own.call(_read) if self.own else _read()
+
+    def capture_client(self, window):
+        return self.picture(window)
+
+    def send_click(self, window, x, y, button="left"):
+        lparam = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+        down, up = {
+            "left": (_WM_LBUTTONDOWN, _WM_LBUTTONUP),
+            "right": (_WM_RBUTTONDOWN, _WM_RBUTTONUP),
+            "middle": (_WM_MBUTTONDOWN, _WM_MBUTTONUP),
+        }.get(button, (_WM_LBUTTONDOWN, _WM_LBUTTONUP))
+
+        def _send():
+            hwnd = window.key[1]
+            self.user.PostMessageW(hwnd, down, 1, lparam)
+            time.sleep(0.03)
+            self.user.PostMessageW(hwnd, up, 0, lparam)
+
+        if self.own:
+            self.own.call(_send)
+        else:
+            _send()
+
+    def send_wheel(self, window, x, y, notches):
+        delta = int(notches) * 120
+        wparam = (delta & 0xFFFF) << 16
+        lparam = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+        def _send():
+            self.user.PostMessageW(window.key[1], _WM_MOUSEWHEEL, wparam, lparam)
+
+        if self.own:
+            self.own.call(_send)
+        else:
+            _send()
+
+    def send_key(self, window, key_name):
+        vk = _VK_MAP.get(key_name.lower())
+        if vk is None and len(key_name) == 1:
+            vk = ord(key_name.upper())
+        if vk is None:
+            raise ValueError(f"Unsupported key name: {key_name!r}")
+
+        def _send():
+            hwnd = window.key[1]
+            self.user.PostMessageW(hwnd, _WM_KEYDOWN, vk, 0)
+            time.sleep(0.03)
+            self.user.PostMessageW(hwnd, _WM_KEYUP, vk, 0)
+
+        if self.own:
+            self.own.call(_send)
+        else:
+            _send()

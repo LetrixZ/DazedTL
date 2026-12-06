@@ -389,7 +389,7 @@ That report shows in the assistant's words above the build, through one [compone
 A [screen proof](../backend/dazedtl/translation/screen_proof.py) looks at copies of the game instead, for a driver an assistant writes into them: it copies the game, or its recorded original, into DazedTL's workspace, starts a copy on a hidden display or desktop only, keeps the driver's pictures within its budgets and one record in the game's `.dazedtl`, and deletes only the folders it made.
 It is never a launch check's look, changes nothing else of the project, and no screen shows it.
 Both methods name the screen-proof skill's four points at the same steps in the launch gate's words (`screen_proof`), which also hold how both setup tasks confirm RPG Maker widths on screen (`on_screen`).
-RPG Maker MV and MZ keep the layout check and the release playtest instead, so Guided names the points for VX Ace only, where the second and third run in Text QA.
+RPG Maker MV and MZ keep the layout check and the release playtest instead, so Guided names the points for VX Ace only, where the second and third run in Text QA. Other engines use [visual_qa](../backend/dazedtl/translation/visual_qa.py) (`VisualQaTab`).
 
 Assistant-led runs:
 

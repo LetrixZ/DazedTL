@@ -261,13 +261,29 @@ def _shaped(value):
     if _texts(driver, ("state", "why")) and driver["state"] in ("works", "skipped"):
         record["driver"] = driver
     saves = value.get("saves")
-    if _texts(saves, ("where", "why")) and saves["where"] in ("inside", "outside"):
+    if _texts(saves, ("where", "why")) and saves["where"] in (
+        "inside",
+        "outside",
+        "snapshot",
+    ):
         outside = saves.get("outside")
+        paths = saves.get("paths")
+        registry = saves.get("registry")
         record["saves"] = {
             **saves,
             "outside": [place for place in outside if isinstance(place, str)]
             if isinstance(outside, list)
             else [],
+            **(
+                {"paths": [p for p in paths if isinstance(p, str)]}
+                if isinstance(paths, list)
+                else {}
+            ),
+            **(
+                {"registry": [r for r in registry if isinstance(r, str)]}
+                if isinstance(registry, list)
+                else {}
+            ),
         }
     boxes = value.get("boxes")
     if isinstance(boxes, dict) and isinstance(boxes.get("list"), list):
@@ -487,6 +503,9 @@ def sweep(workspace, before=None):
     started where that is given, so none a begin made since goes, and keeps
     why any stayed in LEFT, which `status` shows; returns those reasons
     too."""
+    from dazedtl.game_launch._saves import SaveGuard
+
+    SaveGuard.sweep(workspace)
     said = _swept(workspace, before)
     left = Path(workspace) / LEFT
     if _linked(left.parent):
@@ -875,14 +894,22 @@ def _saves_known(program, statement):
 def _saves_refusal(record, program):
     """Why a look at a copy of *program* may not start for its saves, or "":
     a run whose home is its own may; else only an engine stated to save
-    inside its folder, whose last look did not show otherwise."""
+    inside its folder (whose last look did not show otherwise) or isolated
+    via SaveGuard snapshot."""
     if _apart(program):
         return ""
     statement = record.get("saves")
     if not isinstance(statement, dict):
         return (
             "this game may save outside the copy: nobody stated where its engine "
-            "saves (status --saves inside or outside, from the engine's section)"
+            "saves (status --saves inside, snapshot, or outside, from the engine's section)"
+        )
+    if statement.get("where") == "snapshot":
+        if statement.get("paths") or statement.get("registry"):
+            return ""
+        return (
+            "this game's saves are set to snapshot, but no external save paths or "
+            "registry keys were declared"
         )
     if statement.get("where") != "inside":
         return (
@@ -1507,8 +1534,10 @@ def status(
             raise ValueError('Say why, with --why "<one sentence>".')
         if driver is not None and driver not in ("works", "skipped"):
             raise ValueError("The driver works or is skipped.")
-        if saves is not None and saves not in ("inside", "outside"):
-            raise ValueError("The engine saves inside its folder or outside it.")
+        if saves is not None and saves not in ("inside", "outside", "snapshot"):
+            raise ValueError(
+                "The engine saves inside its folder, via snapshot, or outside it."
+            )
         with _changing(source) as record:
             if driver is not None:
                 record["driver"] = {

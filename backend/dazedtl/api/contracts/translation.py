@@ -687,6 +687,52 @@ class ManualLoad(TranslationFileImport):
     loaded: ManualFile
 
 
+class VisualQaScreen(TypedDict):
+    id: str
+    label: str
+    buildCapture: str | None
+    originalCapture: str | None
+    width: int
+    height: int
+    autoFaults: int
+    reviewed: bool
+
+
+class VisualQaFinding(TypedDict):
+    id: str
+    kind: Literal["overflow", "overlap", "untranslated", "layout"]
+    severity: Literal["blocking", "minor"]
+    screen: str
+    capture: str | None
+    description: str
+    fix: Literal["text-qa", "injection", "plugin-files", "game"]
+    unitIds: list[str]
+    source: str
+    status: Literal["open", "fixed", "wontfix"]
+    resolution: str | None
+
+
+class VisualQaState(TypedDict):
+    exists: bool
+    unreadable: bool
+    running: bool
+    current: bool
+    settled: bool
+    updatedAt: str | None
+    isolation: str
+    hook: str
+    screens: list[VisualQaScreen]
+    findings: list[VisualQaFinding]
+    gaps: list[str]
+    reportPath: str | None
+    openBlocking: int
+    openMinor: int
+
+
+class VisualQaCapture(TypedDict):
+    url: str
+
+
 class ToolFeedback(TypedDict):
     """The tool feedback the assistant saved (translation/tool_feedback)."""
 
@@ -753,6 +799,8 @@ class TranslationState(ProjectOptions):
     # Whether Text QA reads this game by its units, as on every engine but
     # RPG Maker MV/MZ and VX Ace, whose event codes it reads itself.
     qaByUnits: bool
+    # Hybrid Visual QA state for non-MV/MZ Assistant-led projects; None when not applicable.
+    visualQa: VisualQaState | None
 
 
 class UpdateTask(TypedDict):
