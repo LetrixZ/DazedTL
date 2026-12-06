@@ -1033,3 +1033,47 @@ class QAEngineTests(unittest.TestCase):
             [msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_NBLCK, msvcrt.LK_UNLCK],
         )
         self.assertEqual(sleep.call_count, 2)
+
+    def test_status_reports_reviewer_blocked_bundles_and_ready_stage_advance(self):
+        import tempfile
+        from util import rpgmaker_qa as qa
+        from util.qa import pace, storage as qa_storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game"
+            data = game / "data"
+            data.mkdir(parents=True)
+            (data / "System.json").write_text("{}", encoding="utf-8")
+            (data / "Actors.json").write_text(
+                '[null,{"id":1,"name":"勇者","nickname":"Hero"}]', encoding="utf-8"
+            )
+            task_dir, _ = qa.prepare_task(game, data, "release", root / "storage")
+            _root, _task, checkpoint = qa_storage.read_task(task_dir)
+            checkpoint["stage"] = "editorial"
+            checkpoint["workers"] = {"alice": {"helper": "codex"}}
+            checkpoint["editorial"] = {
+                "total_items": 1,
+                "accepted_items": 0,
+                "round": 1,
+                "bundles": [
+                    {
+                        "id": "E-0001",
+                        "status": "pending",
+                        "item_count": 1,
+                        "authors": ["alice"],
+                    }
+                ],
+            }
+            qa_storage._atomic_write_json(task_dir / "checkpoint.json", checkpoint)
+            blocked_status = pace.status(task_dir)
+            self.assertTrue(blocked_status.get("waiting_for"))
+            self.assertIn("E-0001", blocked_status["waiting_for"][0])
+            self.assertIn("new name", blocked_status["waiting_for"][0])
+
+            checkpoint["editorial"]["bundles"][0]["status"] = "accepted"
+            checkpoint["editorial"]["accepted_items"] = 1
+            qa_storage._atomic_write_json(task_dir / "checkpoint.json", checkpoint)
+            ready_status = pace.status(task_dir)
+            self.assertTrue(ready_status.get("waiting_for"))
+            self.assertIn("finalize", ready_status["waiting_for"][0])

@@ -11,7 +11,7 @@ from typing import Any
 from util import workers
 from util.qa.bundles import _check_counts
 from util.qa.interface import interface_capture
-from util.qa.schema import REVIEW_STAGES
+from util.qa.schema import FINISHED_STATUSES, REVIEW_STAGES
 from util.qa.storage import (
     _atomic_write_json,
     _decisions,
@@ -185,6 +185,53 @@ def _stage_metrics(stage: dict[str, Any], *, active: bool) -> dict[str, Any]:
     }
 
 
+def _stage_attention(checkpoint: dict[str, Any]) -> list[str]:
+    """Why an active stage waits when no existing worker can take pending
+    bundles or when every bundle is finished and ready to advance."""
+    stage = checkpoint.get("stage") or ""
+    if stage not in REVIEW_STAGES:
+        return []
+    notes: list[str] = []
+    stage_bundles = [
+        row
+        for row in (checkpoint.get(stage) or {}).get("bundles", [])
+        if row["status"] != "split"
+    ]
+    if stage_bundles and all(
+        row["status"] in FINISHED_STATUSES for row in stage_bundles
+    ):
+        notes.append(f"All {stage} bundles are finished; run next or finalize to advance.")
+    workers_map = checkpoint.get("workers") or {}
+    if workers_map:
+        stages = ["screen", "deep"] if stage == "screen" else [stage]
+        pending = [
+            row
+            for name in stages
+            for row in (checkpoint.get(name) or {}).get("bundles", [])
+            if row["status"] == "pending"
+        ]
+        blocked = [
+            row
+            for row in pending
+            if not any(
+                workers.may_take(row, str((meta or {}).get("helper") or ""))
+                and name not in (row.get("authors") or [])
+                and name not in (row.get("independent_of") or [])
+                for name, meta in workers_map.items()
+            )
+        ]
+        if blocked:
+            shown = ", ".join(row["id"] for row in blocked[:5]) + (
+                " and more" if len(blocked) > 5 else ""
+            )
+            notes.append(
+                f"No existing worker can take {shown} (every registered reviewer "
+                "authored, screened, or declined them); start a worker under a new "
+                "name or another helper."
+            )
+    return notes
+
+
 def status(task_dir: str | Path) -> dict[str, Any]:
     # A task an update made unusable still reports where it stood.
     root, task, checkpoint = read_task(task_dir)
@@ -264,6 +311,11 @@ def status(task_dir: str | Path) -> dict[str, Any]:
         "estimate": _estimate(checkpoint, sequential=bool(task.get("sequential"))),
         "declined": _declined_counts(checkpoint),
         "findings_file": checkpoint.get("findings_file") or "",
+        **(
+            {"waiting_for": attention}
+            if (attention := _stage_attention(checkpoint))
+            else {}
+        ),
     }
 
 
