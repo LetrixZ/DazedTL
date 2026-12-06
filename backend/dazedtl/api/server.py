@@ -878,7 +878,12 @@ class Application:
             raise ValueError(
                 "This project only extracts images; the user investigates and translates them in the Images tab."
             )
-        result = self.images.assistant(project_id, step, root)
+        result = self.images.assistant(
+            project_id,
+            step,
+            root,
+            extract_only=options["images_extract_only"],
+        )
         try:
             self.translation.sync_images(project_id)
         except ValueError as exc:

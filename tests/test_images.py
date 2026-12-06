@@ -2014,3 +2014,7 @@ class DecodedImagePatchTests(unittest.TestCase):
         applied_bytes = (self.game / picture).read_bytes()
         with Image.open(BytesIO(applied_bytes)) as image:
             self.assertEqual((image.format, image.size), ("WEBP", (8, 8)))
+
+    def test_extract_only_assistant_finishes_after_scan(self):
+        status = self.service.assistant(self.identity, "status", extract_only=True)
+        self.assertEqual(status["next"], "done")

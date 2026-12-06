@@ -1501,7 +1501,7 @@ class ImageService:
                 raise ValueError("Unknown image action.")
             return {"state": self.state(project_id)}
 
-    def assistant(self, project_id, step, root=None):
+    def assistant(self, project_id, step, root=None, *, extract_only=False):
         """Runs one Images step for an Assistant-led project's own assistant,
         which also does the user's part: its recommendations stay the list,
         and it applies the images it translated and reviewed. `root`, with
@@ -1569,6 +1569,8 @@ class ImageService:
             "scan"
             if (state["job"] or {}).get("status") == "running"
             or not state["inventoryRevision"]
+            else "done"
+            if extract_only
             else "investigate"
             if waiting["discovery"] or not self._settled(project_id, value)
             else "apply"

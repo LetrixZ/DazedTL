@@ -3943,6 +3943,25 @@ class WorkflowTests(unittest.TestCase):
             options({**on, "include_images": False})
         legacy = {k: v for k, v in DEFAULTS.items() if k != "images_extract_only"}
         self.assertFalse(options(legacy)["images_extract_only"])
+        # Extract-only projects finish the images phase after scan without a
+        # known image-unit total.
+        real_engine = TranslationEngine(self.profile)
+        with real_engine.context():
+            project = real_engine.project(self.game, {**on, "mode": "agent"})
+            self.assertTrue(project.images_extract_only)
+            write_json(
+                self.game / ".dazedtl/len-method/work/image-units.json",
+                {"complete": False, "units": []},
+            )
+            progress_report = {
+                "phase": None,
+                "phases": {"images": "complete"},
+                "images": ".dazedtl/len-method/work/image-units.json",
+                "inputs": [],
+            }
+            real_engine.check_progress(self.game, {**on, "mode": "agent"}, progress_report)
+            snapshot = real_engine.progress(self.game, {**on, "mode": "agent"}, progress_report)
+            self.assertEqual(snapshot["phases"]["images"], "complete")
 
     def test_options_draft_matching_the_saved_options_does_not_block_work(self):
         # Turning a choice off and on again leaves a draft the page shows as

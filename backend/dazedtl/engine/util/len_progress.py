@@ -311,6 +311,8 @@ def check_progress(project: LenProject, report: dict) -> dict:
     elif "images" not in phases and phase != "images":
         snapshot["phases"]["images"] = _image_phase(project, snapshot["metrics"]["images"])
     for key, kind in (("translation", "text"), ("images", "images")):
+        if key == "images" and project.images_extract_only:
+            continue
         metric = snapshot["metrics"][kind]
         if snapshot["phases"][key] == "complete" and (metric["total"] is None or metric["translated"] != metric["total"]):
             if metric["total"] is None:

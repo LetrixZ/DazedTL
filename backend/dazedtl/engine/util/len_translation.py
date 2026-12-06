@@ -60,6 +60,7 @@ class LenProject:
     game_root: Path
     mode: str = "local"
     include_images: bool = True
+    images_extract_only: bool = False
     instructions: str = ""
     include_glossary_base: bool = True
     install_forge: bool = True
@@ -85,7 +86,7 @@ def _validate_project(project: LenProject) -> None:
         raise ValueError("Choose an existing game folder.")
     if project.mode not in MODES:
         raise ValueError("Choose a supported translation mode.")
-    if any(type(value) is not bool for value in (project.include_images, project.include_glossary_base, project.install_forge,
+    if any(type(value) is not bool for value in (project.include_images, project.images_extract_only, project.include_glossary_base, project.install_forge,
                                                  project.install_gameupdate, project.install_tl_inspector)):
         raise ValueError("Image scope, base glossary and tool installation must be enabled or disabled.")
     if not isinstance(project.instructions, str):
