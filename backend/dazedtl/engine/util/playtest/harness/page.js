@@ -1989,6 +1989,14 @@
   };
 
   stops["new-game"] = async (options = {}) => {
+    for (
+      let step = 0;
+      step < 5 && !isScene("Scene_Title") && !isScene("Scene_Map");
+      step++
+    ) {
+      await press("ok");
+      await until(() => isScene("Scene_Title") || isScene("Scene_Map"), 3);
+    }
     if (isScene("Scene_Title") && scene()._commandWindow) {
       const ready = await titleReady(
         20,
@@ -1997,8 +2005,6 @@
       );
       if (!ready && titleHidden()) return { status: "failed", note: HIDDEN_TITLE };
       await choose(scene()._commandWindow, "newGame");
-    } else if (!isScene("Scene_Map")) {
-      await press("ok");
     }
     const ok = await until(() => isScene("Scene_Map"), 30);
     await settle();

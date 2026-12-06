@@ -150,11 +150,12 @@ class PlaytestTests(unittest.TestCase):
         # A report the game outgrew holds no text for QA's next round.
         self.assertEqual(described(report(current=False), False)["waiting"], 0)
 
-    def _run_page_js(self, body: str) -> dict:
+    def _run_page_js(self, body: str, plan: dict | None = None) -> dict:
         page_js = (
             Path(__file__).resolve().parents[1]
             / "backend/dazedtl/engine/util/playtest/harness/page.js"
         )
+        plan_json = json.dumps(plan or {"stops": []})
         runner = f"""
 const fs = require("fs");
 const vm = require("vm");
@@ -182,7 +183,7 @@ const ctx = {{
   Promise,
   dazedtlHarness: {{
     send: (type, data) => events.push({{ type, data }}),
-    plan: () => ({{ stops: [] }}),
+    plan: () => ({plan_json}),
     capture: () => null,
   }},
   addEventListener: (name, fn) => (listeners[name] ||= []).push(fn),
@@ -204,7 +205,7 @@ const ctx = {{
   Window_ChoiceList: function Window_ChoiceList() {{}},
   Window_BattleLog: function Window_BattleLog() {{}},
   Sprite_Battleback: function Sprite_Battleback() {{}},
-  Graphics: {{ width: 816, height: 624, boxWidth: 816, boxHeight: 624, printError() {{}}, printLoadingError() {{}} }},
+  Graphics: {{ width: 816, height: 624, boxWidth: 816, boxHeight: 624, frameCount: 0, printError() {{}}, printLoadingError() {{}} }},
   Input: {{ _currentState: {{}}, keyMapper: {{}}, update() {{}} }},
   TouchInput: {{ update() {{}} }},
   DataManager: {{ isEventTest: () => false }},
@@ -216,7 +217,8 @@ const ctx = {{
   $gameMap: {{ isEventRunning: () => false }},
   $gameMessage: {{ isBusy: () => false }},
   $gameParty: {{ members: () => [] }},
-  document: {{}},
+  KeyboardEvent: function KeyboardEvent(type, opts) {{ this.type = type; Object.assign(this, opts); }},
+  document: {{ dispatchEvent() {{}} }},
 }};
 ctx.Bitmap.prototype.drawText = function () {{}};
 ctx.Bitmap.prototype.measureTextWidth = (t) => String(t).length * 10;
@@ -247,7 +249,8 @@ ctx.Window_BattleLog.prototype.constructor = ctx.Window_BattleLog;
 ctx.Window_BattleLog.prototype.addText = function () {{}};
 ctx.window = ctx;
 vm.runInNewContext(fs.readFileSync({json.dumps(str(page_js))}, "utf8"), ctx);
-for (const fn of listeners.load || []) fn();
+const fireLoad = () => {{ for (const fn of listeners.load || []) fn(); }};
+{"fireLoad();" if plan is None else ""}
 (async () => {{
 {body}
 }})().then(
@@ -296,3 +299,58 @@ for (const fn of listeners.load || []) fn();
         self.assertEqual(len(overflows), 1)
         self.assertEqual(overflows[0]["width"], 776)
         self.assertEqual(overflows[0]["edge"], "right")
+
+    def test_new_game_advances_splash_screen_to_title_then_map(self):
+        result = self._run_page_js(
+            """
+            const cmd = {
+              _list: [{ symbol: "newGame" }],
+              _handlers: {
+                newGame() {
+                  ctx.SceneManager._scene = { constructor: { name: "Scene_Map" }, isBusy: () => false };
+                },
+              },
+              _index: 0,
+              visible: true,
+              active: true,
+              isOpen: () => true,
+              isOpenAndActive: () => true,
+              findSymbol(s) { return this._list.findIndex((x) => x.symbol === s); },
+              maxItems() { return this._list.length; },
+              index() { return this._index; },
+              select(i) { this._index = i; },
+              currentData() { return this._list[this._index]; },
+              isCurrentItemEnabled: () => true,
+              callOkHandler() {
+                const sym = this.currentData().symbol;
+                if (this._handlers[sym]) this._handlers[sym]();
+              },
+            };
+            ctx.SceneManager._scene = { constructor: { name: "Scene_Splash" }, isBusy: () => false };
+            ctx.document.dispatchEvent = (ev) => {
+              if (ev.type !== "keydown" || ev.keyCode !== 13) return;
+              const name = ctx.SceneManager._scene.constructor.name;
+              if (name === "Scene_Splash") {
+                ctx.SceneManager._scene = { constructor: { name: "Scene_Title" }, isBusy: () => false, _commandWindow: cmd };
+              } else if (name === "Scene_Title") {
+                cmd.callOkHandler();
+              }
+            };
+            const ticker = setInterval(() => { ctx.Graphics.frameCount++; }, 1);
+            try {
+              fireLoad();
+              // Wait for tour("new-game") to send "done".
+              for (let i = 0; i < 150 && !events.some((e) => e.type === "done"); i++) {
+                await new Promise((r) => setTimeout(r, 20));
+              }
+            } finally {
+              clearInterval(ticker);
+            }
+            return true;
+            """,
+            plan={"stops": [{"id": "new-game"}]},
+        )
+        stops = [e["data"] for e in result["events"] if e["type"] == "stop"]
+        self.assertEqual(len(stops), 1, result["events"])
+        self.assertEqual(stops[0]["id"], "new-game")
+        self.assertEqual(stops[0]["status"], "done", stops[0])
