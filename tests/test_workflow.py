@@ -5004,3 +5004,19 @@ class WorkflowTests(unittest.TestCase):
         write_json(self.game / "source.json", {"line": "Changed after review"})
         with self.assertRaises(ValueError):
             delivery.verify(self.game, full=True)
+
+    def test_request_returns_request_sha256_and_accept_names_expected_fingerprint(self):
+        run = self.prepared(self.service.compile(self.identity, self.plan_path))
+        preview = self.service.request(self.identity, run["id"], 0)
+        fingerprint = preview["request"]["fingerprint"]
+        self.assertEqual(preview["request"]["request_sha256"], fingerprint)
+        receipt = WORK + "/work/bad-receipt.json"
+        write_json(
+            self.game / receipt,
+            {
+                "request_sha256": preview["request"]["context"].get("request_sha256", "wrong"),
+                "translations": {"line": "Yes."},
+            },
+        )
+        with self.assertRaisesRegex(ValueError, fingerprint):
+            self.service.accept(self.identity, run["id"], "scene", receipt)

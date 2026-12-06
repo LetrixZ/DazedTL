@@ -2384,7 +2384,7 @@ class Translation:
         receipt = read_json(project_path(plan["source"], input_path))
         if not isinstance(receipt, dict) or "translations" not in receipt:
             raise ValueError(
-                "The receipt must bind translations to this request_sha256."
+                "The receipt must be a JSON object with translations and request_sha256."
             )
         results = Results(plan["source"])
         provenance = {
@@ -2405,8 +2405,13 @@ class Translation:
             self.correct_reused(project_id, job, plan, receipt, provenance)
             return job
         if index is None:
+            expected = [
+                fp for fp, entry in reused.items() if entry.get("id") == batch_id
+            ]
             raise ValueError(
-                "The receipt must bind translations to this request_sha256."
+                f"The receipt's request_sha256 must match a kept request's fingerprint ({', '.join(expected)})."
+                if expected
+                else "The receipt must bind translations to this request_sha256."
             )
         # An assistant imports one receipt per request, so each checks only its own.
         if "replaces_sha256" in receipt:
@@ -2426,7 +2431,7 @@ class Translation:
         self.jobs.store.overlapping(project_id, [request], exclude=run_id)
         if fingerprint != request["fingerprint"]:
             raise ValueError(
-                "The receipt must bind translations to this request_sha256."
+                f"The receipt's request_sha256 must match this request's fingerprint ({request['fingerprint']})."
             )
         # Who may save it, and what its provenance names (claims).
         provenance.update(
@@ -3362,16 +3367,19 @@ def request_view(job, plan, index, results, request=None, kept=None):
         # An OpenAI Batch run also keeps each request's input tokens for
         # the provider's queue limit; a reader needs what was sent.
         "request": {
-            key: request[key]
-            for key in (
-                "id",
-                "sources",
-                "fingerprint",
-                "constraints",
-                "context",
-                "params",
-            )
-            if key in request
+            **{
+                key: request[key]
+                for key in (
+                    "id",
+                    "sources",
+                    "fingerprint",
+                    "constraints",
+                    "context",
+                    "params",
+                )
+                if key in request
+            },
+            "request_sha256": request["fingerprint"],
         },
         # The saved record also holds its hashes and provenance; a reader
         # needs the translations and the hash a correction replaces.

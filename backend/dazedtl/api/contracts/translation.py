@@ -1202,6 +1202,7 @@ class PreparedRequest(TypedDict):
     id: str
     sources: dict[str, str]
     fingerprint: str
+    request_sha256: str
     constraints: dict[str, object]
     context: RequestContext
     params: NotRequired[dict[str, object]]
