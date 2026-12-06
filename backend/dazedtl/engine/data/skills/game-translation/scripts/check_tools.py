@@ -25,6 +25,7 @@ BUNDLED = [
     "Unity BepInEx Translation Plugin Template/SheepClickerTL",
     "Unity BepInEx Text Layout Plugin/VBV",
     "Unity IL2CPP Text Tools",
+    "Unity Asset Patcher/unity_patch.py",
     "Unity Text Dump/unity_dump.py",
     "Unity Text Extraction Pipeline/LoserLife",
     "Reference Pipelines",

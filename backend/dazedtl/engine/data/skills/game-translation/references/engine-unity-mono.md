@@ -1,6 +1,16 @@
 # Unity Mono
 
-**Indicators:** `<Game>_Data/Managed/Assembly-CSharp.dll`, `MonoBleedingEdge/`, often `winhttp.dll` + `doorstop_config.ico` (BepInEx already installed). Managed DLLs are real .NET assemblies (unlike IL2CPP) - readable directly in dnSpy.
+**Indicators:** `<Game>_Data/Managed/Assembly-CSharp.dll`, `MonoBleedingEdge/`. Managed DLLs are real .NET assemblies (unlike IL2CPP) - readable directly in dnSpy and patchable directly with `Mono.Cecil` / `dnlib`.
+
+## Delivery order (prefer standalone patches over BepInEx)
+
+Ship a **standalone asset/DLL patch** (modified `*_Data/` files only, no mod loader) unless a concrete technical blocker prevents it:
+
+1. **Loose / `StreamingAssets` files** — edit directly when the game reads them at runtime.
+2. **Official localization locked to `ja`** — patch serialized scene/asset `localizationSettings` (`unity_patch.py`) or `Assembly-CSharp.dll` IL (`Mono.Cecil` / `dnlib`) directly instead of installing BepInEx.
+3. **Direct asset replacement + IL patching** — patch `TextAsset`, `MonoBehaviour`, `TMP_Text`/`UI.Text`, PlayMaker FSMs, and `Texture2D` in `.assets`/`.resS`/`level*`/`*.bundle` using `tools/Unity Asset Patcher/unity_patch.py` (or `AssetsTools.NET` when UnityPy cannot round-trip a stripped asset), and patch hardcoded strings in `Assembly-CSharp.dll` via `Mono.Cecil` / `dnlib`. Check `StreamingAssets/aa/catalog.json` or `catalog.bin` for Addressables CRC/size checks when modifying `.bundle` files.
+4. **Direct `TMP_Text`/`RectTransform` layout edits in assets** — set `m_enableAutoSizing`, `m_fontSizeMin`, `m_fontSizeMax`, `m_enableWordWrapping`, `m_overflowMode` directly in the scene/prefab assets instead of shipping `VBV`.
+5. **BepInEx 5 fallback only when genuinely blocked** — use BepInEx 5 + Harmony only if standalone patching is blocked by encrypted bundles with no repacker, runtime-synthesized strings with no static source, or runtime logic requiring Harmony hooks. **Record the concrete blocker in `status.md`.** Never install BepInEx solely for `WindowTitle.cs`, layout auto-sizing, or convenience.
 
 **Reference implementations:**
 - `RP/Unity Mono (NTR Soccer)/` - Unity 2022.3, BepInEx 5.4.23, Pixel Crushers Dialogue System. The **official-localization-locked-to-ja** case (step 3). Mod at `.\mod\NTRSoccerEnglish\`.
@@ -41,9 +51,9 @@ One game exports its CSV tables to `../CSV/` on first launch and reads them back
 - Scenes hard-code `localizationSettings: { language: ja }`.
 - A TextTable has an English `Default`/`en` column.
 
-If so, the entire job is **flipping the language** - a few Harmony prefixes, zero translation. NTR Soccer was 2,590/2,595 strings already in official English. Only 5 needed Mistral.
+If so, the entire job is **flipping the language** — first patch the serialized `localizationSettings` asset (`unity_patch.py`) or the language-selection method in `Assembly-CSharp.dll` via `Mono.Cecil` / `dnlib` so the patch ships standalone with zero mod loader. NTR Soccer was 2,590/2,595 strings already in official English; only 5 needed Mistral.
 
-### Force-locale mod (Pixel Crushers example)
+### Force-locale fallback mod (BepInEx, only when direct asset/DLL patching is blocked)
 Harmony prefixes that rewrite the language to base/English on every entry point:
 ```csharp
 // DialogueSystemController.SetLanguage(string language)  -> language = ""
@@ -91,17 +101,12 @@ logic silently. Classify by **site**, not by content:
 Ship the denylist with the plugin: it also stops the untranslated-text log filling
 with animator names.
 
-### CSV script tables - one chokepoint hook
+### CSV script tables - standalone `TextAsset` patch first, chokepoint hook as fallback
 
-Scripted dialogue often lives in TextAsset CSVs parsed through PlayMaker's
-DataMaker addon. Every one of them passes through a single static method:
+Scripted dialogue often lives in `TextAsset` CSVs parsed through PlayMaker's DataMaker addon (`HutongGames.PlayMaker.Ecosystem.DataMaker.CSV.CsvReader.LoadFromString(string file_contents, bool, char)`).
 
-```
-HutongGames.PlayMaker.Ecosystem.DataMaker.CSV.CsvReader.LoadFromString(string file_contents, bool, char)
-```
-
-One Harmony prefix there swaps the whole file for a translated copy - every row at
-once, no per-cell ambiguity, no repack. Resolve it by name via
+- **Preferred (standalone):** patch the `TextAsset` `m_Script` and PlayMaker FSM `actionData` directly inside `.assets`/`.bundle` via `tools/Unity Asset Patcher/unity_patch.py patch-text`, preserving UTF-8 BOM state verbatim.
+- **Fallback (BepInEx, only when standalone asset patching is blocked):** one Harmony prefix on `CsvReader.LoadFromString` swaps the whole file for a translated copy - every row at once, no per-cell ambiguity, no repack. Resolve it by name via
 `AccessTools.Method("Namespace.Type:Method")` so the plugin still builds if the game
 updates, and match the Harmony parameter name (`file_contents`) exactly.
 
@@ -123,9 +128,19 @@ game parses - that is how you catch one the extractor missed after an update.
   as whitespace in .NET**, so a dictionary key without the BOM never matches one
   with it. Strip U+FEFF explicitly in your normaliser.
 
-## Step 4 - dictionary hook (when text is genuinely Japanese)
+## Step 4a - standalone asset & `Assembly-CSharp.dll` patching (preferred)
 
-Build a BepInEx 5 plugin that hooks text setters and swaps JP→EN from a bundled JSON dict.
+1. **Inspect containers** with `tools/Unity Asset Patcher/unity_patch.py inspect <game_dir>` to list `*_Data` `.assets`, `level*`, `.resS`, `.bundle` files and flag any `StreamingAssets/aa/catalog.json` or `catalog.bin` (Addressables CRC/size checks that must be updated or disabled if `.bundle` files change).
+2. **Patch `TextAsset`, `MonoBehaviour`, `TMP_Text`, and `UI.Text`** with `unity_patch.py patch-text <game_dir> --plan <plan.json> [--out <dir> | --in-place]`:
+   - Always target by composite `(assets_file, path_id)`, never `path_id` alone.
+   - Preserve `TextAsset` UTF-8 BOM state verbatim; strip `\r` (CR) from all TMP English strings (`unity_patch.py` rejects `\r` by default).
+   - For stripped `MonoBehaviour`s where UnityPy cannot round-trip, fall back to `AssetsTools.NET` rather than switching to BepInEx.
+3. **Patch hardcoded strings in `Assembly-CSharp.dll`** with `Mono.Cecil` or `dnlib` (writing to a temp file and verifying IL/PE loadability).
+4. **Verify every patched file** (`unity_patch.py verify <orig> <patched> --expected <plan.json>`): every untouched `path_id` must have identical raw SHA-256 bytes, and every targeted `path_id` must read back its new value.
+
+## Step 4b - BepInEx 5 dictionary hook (fallback only when standalone patching is blocked)
+
+Only when standalone patching is genuinely blocked (document the blocker in `status.md`), build a BepInEx 5 plugin that hooks text setters and swaps JP→EN from a bundled JSON dict.
 Reference: `tools/Reference Pipelines/Unity Mono (NTR Soccer)/mod/NTRSoccerEnglish/` (ported from `tools/Unity BepInEx Translation Plugin Template/SheepClickerTL/`, which is IL2CPP - for Mono, target `BaseUnityPlugin`/`Awake` not `BasePlugin`/`Load`, and reference the real `TMP_Text`/`Text` types directly).
 
 Hooks (two coverage layers):
@@ -199,22 +214,27 @@ or you will chase phantom misses. That same diff is what surfaced the U+FEFF bug
 TMP renders CJK already, so EN needs no font work - but it will overflow boxes
 authored for full-width glyphs, and **matching the source's line count does not
 prevent it**. Measure the box and wrap to it: `references/text-fitting.md`, toolkit
-at `tools/Text Fitting/layout.py`. Auto-sizing
-(`tools/Unity BepInEx Text Layout Plugin`) is the fallback for the
-long tail of individually-sized widgets, not the fix for dialogue.
+at `tools/Text Fitting/layout.py`. For standalone patches, edit `TMP_Text` /
+`RectTransform` layout fields (`m_enableAutoSizing`, `m_fontSizeMin`,
+`m_fontSizeMax`, `m_enableWordWrapping`, `m_overflowMode`) directly in the
+scene/prefab assets via `unity_patch.py`. Auto-sizing via BepInEx
+(`tools/Unity BepInEx Text Layout Plugin/VBV`) is only a fallback when building a
+BepInEx patch, never a reason to add BepInEx to a standalone patch.
 
 ## Images held in `.assets` and `.resS`
 
 The Images steps read and write loose PNGs, so for Unity they run on the folder you exported the textures to (`images --scan --root <folder>`).
 The game never reads that folder: an image Images reports applied is in the folder only, and its `install` says so, until you write it back into the serialized file the game loads.
 
-- Name each exported texture by its assets file and path ID, and write it back by both.
+Use **`tools/Unity Asset Patcher/unity_patch.py patch-textures`** (which implements every rule below):
+
+- Name each exported texture by its assets file and path ID, and write it back by both `(assets_file, path_id)`.
   A path ID is unique only within one file, so another file can hold a different texture under the same ID; in Kaikanko Osawari Densha, a repack keyed on the ID alone painted 7 textures into the wrong file.
 - Write only the pixels.
-  A `Texture2D` whose `m_StreamData` names a `.resS` file keeps its pixels at that offset and size: encode the edit in the texture's own format and size and write those bytes at that offset, leaving every other byte alone.
+  A `Texture2D` whose `m_StreamData` names a `.resS` file keeps its pixels at that offset and size: encode the edit in the texture's own format and size and splice those bytes at `[offset : offset + size]`, leaving `.assets` and every other byte of `.resS` alone.
 - Never save a whole serialized file you loaded to change one object.
   In Kono Mesugaki Kakugou Shiro, saving `sharedassets*.assets` with UnityPy wrote every unchanged object back empty, and the file fell from 4.18 MB to 547 KB.
-- Read back what you wrote: load the file again, decode the texture, compare it with the edit, and compare every other object with the original's.
+- Read back what you wrote: `unity_patch.py` reloads the file, verifies every untouched object's raw SHA-256 against the original, and decodes targeted objects before replacing the destination.
 - Pack the written files into the patch's runtime manifest, and check each image in the game before you package.
 
 ## Game updates: keep unit IDs stable
@@ -224,6 +244,12 @@ Unity path IDs and CSV row numbers shift between releases, so build unit IDs fro
 
 ## Step 8 - ship it: a build for players, not for you
 
+### Standalone asset-replacement release (preferred)
+- Ship **only** the modified `*_Data/` files (`.assets`, `level*`, `.resS`, `.bundle`, `Managed/Assembly-CSharp.dll`, `StreamingAssets/`), translated readme files, and `GameUpdate` (if enabled), laid out to extract over a clean matching game copy.
+- **Skip runtime window-title hooking** on standalone patches — never install BepInEx solely for `WindowTitle.cs`, and still **never** modify `productName` or `companyName` (which name the save folder).
+- Exclude `tools/`, the AssetRipper export, `__pycache__`, and any `*.bak`/`*.tmp` files. Test installation over a clean matching game copy before packaging.
+
+### BepInEx release (only when BepInEx fallback was used)
 The dev install logs everything on purpose. A release must not, or the first thing
 a player sees is a console window full of Harmony chatter.
 

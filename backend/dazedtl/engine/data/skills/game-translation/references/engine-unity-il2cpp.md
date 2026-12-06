@@ -1,6 +1,16 @@
 # Unity IL2CPP
 
-**Indicators:** `GameAssembly.dll` + `<Game>_Data/il2cpp_data/Metadata/global-metadata.dat`. Code is compiled to native - no readable managed DLLs. Needs dumping to recover types, and BepInEx **6** (IL2CPP build) with Il2CppInterop for plugins.
+**Indicators:** `GameAssembly.dll` + `<Game>_Data/il2cpp_data/Metadata/global-metadata.dat`. Code is compiled to native - no readable managed DLLs. Needs dumping to recover types; prefer standalone asset/metadata replacement over BepInEx 6 (IL2CPP) whenever player-facing text and textures live in replaceable assets.
+
+## Delivery order (prefer standalone patches over BepInEx 6)
+
+1. **Loose / `StreamingAssets` files** — edit directly when read at runtime.
+2. **Direct `.assets`/`.resS`/`level*`/`*.bundle` replacement** — patch `TextAsset`, `MonoBehaviour`, `TMP_Text`/`UI.Text`, and `Texture2D` using `tools/Unity Asset Patcher/unity_patch.py` (which feeds `GameAssembly.dll` + `global-metadata.dat` to `TypeTreeGeneratorAPI`) or `AssetsTools.NET`. Check `StreamingAssets/aa/catalog.json` or `catalog.bin` for Addressables CRC/size checks when modifying `.bundle` files.
+3. **Direct `TMP_Text`/`RectTransform` asset layout edits** — set auto-sizing/wrapping fields directly in scene/prefab assets instead of shipping `VBV`.
+4. **Hardcoded `stringliteral.json` strings** — patch `global-metadata.dat` directly when feasible (respecting v29–v39 header layout caution and read-back verification).
+5. **BepInEx 6 IL2CPP fallback only when genuinely blocked** — use BepInEx 6 + Il2CppInterop only if standalone patching is blocked by encrypted bundles with no repacker, runtime-synthesized strings (such as `catalog.bin` Addressables addresses), or native IL2CPP logic requiring Harmony hooks. **Record the concrete blocker in `status.md`.** Never install BepInEx 6 solely for `WindowTitle.cs` or convenience.
+
+For textures in `.assets`/`.resS`, follow `engine-unity-mono.md` ("Images held in `.assets` and `.resS`") and `unity_patch.py patch-textures`: standalone `.resS` pixel splicing or inline texture patching avoids the `ImageConversion.LoadImage` / `Il2CppInterop` marshalling wall completely.
 
 **Reference implementations:**
 - `tools/Reference Pipelines/Unity IL2CPP (Hitonatsu)/` - **the complete pipeline** (extract → Mistral → QA → build → plugin → package). Read its `PIPELINE.md` first; it is the only end-to-end IL2CPP reference here.
@@ -105,9 +115,10 @@ Before building anything on a field: **grep the scene/prefab for that component 
 
 ---
 
-## Step 5 - hook targets
+## Step 5 - Standalone asset patching (preferred) vs BepInEx 6 IL2CPP hook targets (fallback)
 
-Get the real signatures out of `dump.cs`; do not invent them.
+- **Standalone (preferred):** apply text, `TMP_Text` layout, and `Texture2D` edits directly to `.assets`/`.resS`/`level*`/`*.bundle` using `tools/Unity Asset Patcher/unity_patch.py` (with `TypeTreeGeneratorAPI` loading `GameAssembly.dll` + `global-metadata.dat`) and verify every untouched object's SHA-256.
+- **BepInEx 6 IL2CPP fallback (only when standalone patching is blocked):** get the real signatures out of `dump.cs`; do not invent them.
 
 - `TMP_Text.set_text` / `SetText(string, bool)` **prefixes** - runtime writes.
 - `TextMeshProUGUI` / `TextMeshPro` `Awake` + `OnEnable` **postfixes** - text Unity deserialized straight into the `m_text` backing field, which never passes through the setter. This is what scene-baked labels need.
@@ -120,7 +131,7 @@ Get the real signatures out of `dump.cs`; do not invent them.
 
 ---
 
-## Step 6 - the plugin (BepInEx 6 IL2CPP)
+## Step 6 - the plugin (BepInEx 6 IL2CPP fallback only when blocked)
 
 Copy `SheepClickerTL`; take registration and harvesting from `LoserLifeATest`. `net6.0`, **zero PackageReferences** - every dependency is a `<Reference>` with a `HintPath` into the game install and `<Private>false</Private>`, from `BepInEx/core` and `BepInEx/interop`.
 
@@ -184,10 +195,12 @@ Bake the covered codepoint set into a QA gate: any character in a translation ou
 
 ## Coverage, layout, release
 
-- A-test plugin: replace every known extracted string with `"A"` at runtime; anything still Japanese on screen is unextracted.
-- Coverage self-test: before packaging, run the project helper's `hook-probes`, start the game once with `SheepClickerTL`'s `CoverageSelfTest.cs` called from `Load()`, then run `hook-probes --check`; fix what is not clean and report what you could not, as `engine-unity-mono.md` Step 6 says.
-- Layout: `tools/Unity BepInEx Text Layout Plugin/VBV` - postfix `GenerateTextMesh` for auto-sizing. Its `References/` DLLs are not bundled: copy them from the game's `Managed/` and BepInEx `core/` before building. Enable auto-sizing but **do not set `overflowMode = Ellipsis` globally**: right for a button, wrong for a subtitle, where it silently drops words.
+- **Standalone release (preferred):** ship only modified `*_Data/` files (`.assets`, `level*`, `.resS`, `.bundle`, `global-metadata.dat` if patched, `StreamingAssets/`) + translated readme files + `GameUpdate` if enabled — no `BepInEx/`, no Doorstop, no `dotnet/`, and no runtime window-title hook (still never modify `productName` or `companyName`, which name the save folder).
+- **BepInEx 6 fallback release (only when BepInEx was required):**
+  - A-test plugin: replace every known extracted string with `"A"` at runtime; anything still Japanese on screen is unextracted.
+  - Coverage self-test: before packaging, run the project helper's `hook-probes`, start the game once with `SheepClickerTL`'s `CoverageSelfTest.cs` called from `Load()`, then run `hook-probes --check`; fix what is not clean and report what you could not, as `engine-unity-mono.md` Step 6 says.
+  - Layout: `tools/Unity BepInEx Text Layout Plugin/VBV` - postfix `GenerateTextMesh` for auto-sizing. Its `References/` DLLs are not bundled: copy them from the game's `Managed/` and BepInEx `core/` before building. Enable auto-sizing but **do not set `overflowMode = Ellipsis` globally**: right for a button, wrong for a subtitle, where it silently drops words.
+  - Window title: `WindowTitle.cs` in `SheepClickerTL`, called from `Load()`, its `Title` the project helper's `window-title` text. Never change `productName` or `companyName`, which name the save folder; `engine-unity-mono.md` Step 8 says how it finds the window.
+  - Release: ship `winhttp.dll`, `.doorstop_version`, `doorstop_config.ini`, `dotnet/` (the bundled runtime is why no .NET install is needed), `BepInEx/core`, `BepInEx/config/BepInEx.cfg`, `BepInEx/plugins/<Name>/`. **Exclude** `BepInEx/interop/` (~100 MB, regenerated on first launch - that IS the 30-90s first start), `BepInEx/cache/*.dat`, all `*.log`, `untranslated.txt`, `*.pdb`, and the plugin's own `.cfg`.
 - Report expansion (JP→EN runs ~2.1x here) as a **box-fit** signal only. A per-line threshold below ~3x flags most of the corpus and is measuring how dense Japanese is, not how good the translation is.
-- Window title: `WindowTitle.cs` in `SheepClickerTL`, called from `Load()`, its `Title` the project helper's `window-title` text. Never change `productName` or `companyName`, which name the save folder; `engine-unity-mono.md` Step 8 says how it finds the window.
-- Release: ship `winhttp.dll`, `.doorstop_version`, `doorstop_config.ini`, `dotnet/` (the bundled runtime is why no .NET install is needed), `BepInEx/core`, `BepInEx/config/BepInEx.cfg`, `BepInEx/plugins/<Name>/`. **Exclude** `BepInEx/interop/` (~100 MB, regenerated on first launch - that IS the 30-90s first start), `BepInEx/cache/*.dat`, all `*.log`, `untranslated.txt`, `*.pdb`, and the plugin's own `.cfg`.
 - Translated readme files beside the game: key them by file name, never by position among the folder's `*.txt` files, because the publish step writes `repo-description.txt` there; `engine-unity-mono.md` Step 8 has the rule and the case.

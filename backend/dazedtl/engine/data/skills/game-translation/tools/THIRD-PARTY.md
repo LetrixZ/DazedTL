@@ -72,8 +72,9 @@ The references mention them for context only.
 
 - Python 3.10 or newer for every `.py` tool.
 - `murmurhash2` for `C++/Yuris/yuris_text.py` and `yuris_decompiler`'s archive reader.
-- `UnityPy` and `TypeTreeGeneratorAPI` for `Unity Text Dump/unity_dump.py`.
-- Pillow for `imgtl.py` and the image scripts, numpy for the KihoushiScarlet overlay builder, fontTools where a reference measures glyphs, tiktoken for `count_tokens.py`, customtkinter for `ForumPostGen`.
+- `UnityPy` and `TypeTreeGeneratorAPI` for `Unity Text Dump/unity_dump.py` and `Unity Asset Patcher/unity_patch.py`.
+- Pillow for `imgtl.py`, `Unity Asset Patcher/unity_patch.py`, and the image scripts, numpy for the KihoushiScarlet overlay builder, fontTools where a reference measures glyphs, tiktoken for `count_tokens.py`, customtkinter for `ForumPostGen`.
+- Optional .NET libraries (`AssetsTools.NET`, `Mono.Cecil` / `dnlib`) when standalone Unity patching needs stripped-asset round-tripping or `Assembly-CSharp.dll` IL edits beyond `unity_patch.py`.
 - API clients only for the API workflow you choose: `anthropic`, `mistralai`, `openai`, `google-genai`. Each reference pipeline lists its own in `requirements.txt` where it has one.
 - `pylocres` for the Unreal locres override helper: install `C++/Unreal/requirements.txt` in the project environment. Its old copied `python/` package installation is excluded from Git.
 - Node.js for `panel_bounds.cjs`, `js_literals_acorn.cjs` (needs the `acorn` package) and the RPG Maker MZ decrypt scripts.

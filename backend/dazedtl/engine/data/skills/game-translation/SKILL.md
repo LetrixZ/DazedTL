@@ -251,9 +251,9 @@ Look for these indicator files in the game folder:
 | Indicator | Engine | Reference | Delivery |
 |---|---|---|---|
 | `data.win` / `game.unx` with `FORM`, `GEN8`, `STRG` (and `CODE` for VM) | **GameMaker** | **`engine-gamemaker.md`** | UTMT-backed per-literal append-and-redirect archive patch |
-| `*_Data/Managed/Assembly-CSharp.dll` (+ `MonoBleedingEdge/`) | **Unity Mono** | `engine-unity-mono.md` | BepInEx 5 Harmony dictionary hook / force-locale |
-| ...plus `PlayMaker.dll` and no JP in `Assets/Scripts/` | **Unity Mono + PlayMaker** | `engine-unity-mono.md` | Same, plus a `CsvReader.LoadFromString` prefix for CSV script tables |
-| `GameAssembly.dll` + `global-metadata.dat` | **Unity IL2CPP** | `engine-unity-il2cpp.md` | BepInEx 6 IL2CPP Harmony hook |
+| `*_Data/Managed/Assembly-CSharp.dll` (+ `MonoBleedingEdge/`) | **Unity Mono** | `engine-unity-mono.md` | Standalone asset/DLL patch (loose files, `.assets`/`.resS`/`.bundle`, `Assembly-CSharp.dll`); BepInEx 5 fallback only if blocked |
+| ...plus `PlayMaker.dll` and no JP in `Assets/Scripts/` | **Unity Mono + PlayMaker** | `engine-unity-mono.md` | Standalone `.assets`/TextAsset/FSM patch; BepInEx 5 fallback only if blocked |
+| `GameAssembly.dll` + `global-metadata.dat` | **Unity IL2CPP** | `engine-unity-il2cpp.md` | Standalone asset/metadata patch (loose files, `.assets`/`.resS`/`.bundle`, `global-metadata.dat`); BepInEx 6 fallback only if blocked |
 | `package.json` + `nw.dll` / `www/` / `js/plugins/` | **RPG Maker MV/MZ** | `engine-rpgmaker.md` | Loose `data/*.json` + plugins |
 | `Data.wolf` / `*.wolf` / `*.wolfx` | **Wolf RPG** | `engine-wolf.md` | WolfDawn unpack→inject→repack |
 | `data/data.rbpack` + `data/bakinengine.dll` | **RPG Developer Bakin** | **`engine-bakin.md`** | `AppDomainManager` hook overlaying the launcher's temp folder |
