@@ -801,6 +801,14 @@ export type QaOutside = {
   open?: number;
 };
 
+/** Summary of an open question waiting for the user's choice. */
+export type QaOpenQuestion = {
+  id: string;
+  reason: string;
+  current: string;
+  proposal: string;
+};
+
 /** Where the game's text QA stands, for the assistant's project helper. */
 export type TextQaStatus = {
   focus: string;
@@ -812,6 +820,8 @@ export type TextQaStatus = {
   findings: number;
   /** Open playtest or context questions. */
   questions: number;
+  /** Open questions with their identity and summary for --choose. */
+  open_questions?: QaOpenQuestion[];
   message: string;
   /** The step to run next. */
   next: string;
@@ -2491,6 +2501,7 @@ export type PreparedRequest = {
   id: string;
   sources: Record<string, string>;
   fingerprint: string;
+  request_sha256: string;
   constraints: Record<string, unknown>;
   context: RequestContext;
   params?: Record<string, unknown>;

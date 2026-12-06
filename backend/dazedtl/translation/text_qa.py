@@ -907,7 +907,9 @@ class TextQA:
         waiting = [row for row in qa["questions"] if "choice" not in row]
         if waiting:
             listed = "; ".join(
-                f"{row['id']} ({row['reason']})" if row.get("reason") else str(row["id"])
+                f"{row['id']} ({row['reason']})"
+                if row.get("reason")
+                else str(row["id"])
                 for row in waiting[:5]
             )
             more = f" (+{len(waiting) - 5} more)" if len(waiting) > 5 else ""

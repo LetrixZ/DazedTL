@@ -3959,8 +3959,12 @@ class WorkflowTests(unittest.TestCase):
                 "images": ".dazedtl/len-method/work/image-units.json",
                 "inputs": [],
             }
-            real_engine.check_progress(self.game, {**on, "mode": "agent"}, progress_report)
-            snapshot = real_engine.progress(self.game, {**on, "mode": "agent"}, progress_report)
+            real_engine.check_progress(
+                self.game, {**on, "mode": "agent"}, progress_report
+            )
+            snapshot = real_engine.progress(
+                self.game, {**on, "mode": "agent"}, progress_report
+            )
             self.assertEqual(snapshot["phases"]["images"], "complete")
 
     def test_options_draft_matching_the_saved_options_does_not_block_work(self):
@@ -5014,7 +5018,9 @@ class WorkflowTests(unittest.TestCase):
         write_json(
             self.game / receipt,
             {
-                "request_sha256": preview["request"]["context"].get("request_sha256", "wrong"),
+                "request_sha256": preview["request"]["context"].get(
+                    "request_sha256", "wrong"
+                ),
                 "translations": {"line": "Yes."},
             },
         )

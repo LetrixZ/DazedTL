@@ -1011,6 +1011,7 @@ class QAEngineTests(unittest.TestCase):
         import msvcrt
         import tempfile
         from unittest.mock import patch
+
         from util.qa import storage as qa_storage
 
         calls = []
@@ -1036,8 +1037,10 @@ class QAEngineTests(unittest.TestCase):
 
     def test_status_reports_reviewer_blocked_bundles_and_ready_stage_advance(self):
         import tempfile
+
         from util import rpgmaker_qa as qa
-        from util.qa import pace, storage as qa_storage
+        from util.qa import pace
+        from util.qa import storage as qa_storage
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
