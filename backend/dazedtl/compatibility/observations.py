@@ -143,10 +143,17 @@ class RunObservations:
         self.local.session = value
 
     @contextmanager
-    def read(self):
+    def read(self, *, poll=True):
+        """One observation, reusing the one already open on this thread. A
+        new one counts as a poll, which paces run_reads' rechecks, unless
+        *poll* is False, as for a read between polls that a poll repeats:
+        that one leaves the rechecks to the polls."""
         previous = self.session
-        self.session = {} if previous is None else previous
-        if previous is None:
+        if previous is not None:
+            self.session = previous
+        else:
+            self.session = {} if poll else {("run rechecks",): [RECHECKS]}
+        if previous is None and poll:
             self.polls += 1
         try:
             yield
@@ -231,10 +238,16 @@ class RunObservations:
             due = checked is None or self.polls - checked >= max(
                 1, -(-len(self.ended) // RECHECKS)
             )
-            if checked == self.polls or not (
+            # A watched run is compared once in every look, polls and the
+            # looks between them alike.
+            compared = self.session.setdefault(("watched runs compared",), set())
+            watched = watched and root not in compared
+            if (checked == self.polls and not watched) or not (
                 watched or checked is None or (due and checks[0] < RECHECKS)
             ):
                 return RunReads(kept)
+            if watched:
+                compared.add(root)
             if checked is not None and not watched:
                 checks[0] += 1
             try:
@@ -287,6 +300,9 @@ class RunObservations:
             job.get("status"),
             bool(job.get("dazedtl_submission_intent")),
             digest(job.get(APPROVAL)),
+            # Making the record's folder can leave the stamp as it was, as
+            # Windows' coarse file clock does within one tick.
+            line_record.ready(root),
         )
         cached = self.views.get(root)
         if cached and cached[0] == signature:

@@ -315,10 +315,7 @@ def _at_provider(lines, name, identity):
     rows = lines.rows(name)
     for row, reason in zip(rows, lines.reasons(name), strict=True):
         if row["id"] == identity:
-            return reason is not None and reason.kind in {
-                left_reason.WORKING,
-                left_reason.UNSURE,
-            }
+            return left_reason.at_provider(reason)
     return False
 
 
@@ -400,28 +397,37 @@ def _copies(folder):
 
 def under(folder):
     """How a working copy that hand edits were written into is told from the
-    copy under them, in the Guided workspace *folder*: a function that gives,
-    for a file's name and its working copy's digest, the digest of the copy
-    the edits were written over, and the digest itself for any other copy.
-    A run's collection compares it and a file's run is found by it, so an
-    edit makes a file's translation no stranger to the run that saved it."""
+    copies under them, in the Guided workspace *folder*: a function that
+    gives, for a file's name and a copy's digest, the digests the copy
+    counts as: itself, and for the copy the edits were last written into,
+    each copy they were written over, back to the one under them all, such
+    as a run's output. A run's collection compares them and a file's run is
+    found by them, so edits, even ones saved between a run's start and its
+    collection, make a file's translation no stranger to the run that saved
+    or started from it."""
     copies = _copies(folder)
 
-    def base(name, value):
+    def counted(name, value):
         kept = copies.get(name)
         if isinstance(kept, dict) and kept.get("digest") == value:
-            return kept.get("base")
-        return value
+            return frozenset({value, kept.get("base"), *kept.get("over", [])})
+        return frozenset({value})
 
-    return base
+    return counted
 
 
-def _keep(folder, name, value, base):
+def _keep(folder, name, value, written):
     """Records that the working copy of *name* with the digest *value* is
-    hand edits written over the copy with the digest *base*."""
+    hand edits written over the copy with the digest *written*, and so over
+    every copy that one was written over (`under`)."""
+    kept = _copies(folder).get(name)
+    if isinstance(kept, dict) and kept.get("digest") == written:
+        base, over = kept.get("base"), [*kept.get("over", []), written]
+    else:
+        base, over = written, []
     write_json(
         Path(folder) / _COPIES,
-        {**_copies(folder), name: {"digest": value, "base": base}},
+        {**_copies(folder), name: {"digest": value, "base": base, "over": over}},
     )
 
 
@@ -538,28 +544,41 @@ def kept_reason(text):
     )
 
 
-def kept_from(plan, operations):
+def writes_over(operation, places):
+    """Whether a Text QA correction *operation* (util/qa/apply
+    `correction_map`) writes over a line at the JSON pointers *places* of
+    its file: the same value, or one inside the other, as a correction of a
+    Show Text header names its command's parameters."""
+    pointers = (
+        [operation["pointer"]]
+        if operation.get("kind") == "show-text"
+        else operation["live_pointers"]
+    )
+    return any(
+        place == pointer
+        or place.startswith(pointer + "/")
+        or pointer.startswith(place + "/")
+        for place in places
+        for pointer in pointers
+    )
+
+
+def kept_from(plan, operations, inventory):
     """The findings of Text QA whose correction *operations* (util/qa/apply
     `correction_map`) would write over a line edited by hand, each by its
     ID with that edit's text: the line keeps the user's text, so an apply
     leaves those corrections out. An Assistant-led game's edits count where
-    the game holds them (unit_edits `kept_findings`)."""
+    the game holds them, which *inventory*, the QA task's inventory.json,
+    helps find (unit_edits `kept_findings`)."""
     from .unit_edits import kept_findings
 
     project = plan["project"]
     edits = _record().read(project["source"])
     if not edits:
-        return kept_findings(plan, operations)
+        return kept_findings(plan, operations, inventory)
     by_file: dict[str, list] = {}
     for operation in operations:
-        by_file.setdefault(operation["file"], []).append(
-            (
-                operation["finding_id"],
-                [operation["pointer"]]
-                if operation.get("kind") == "show-text"
-                else operation["live_pointers"],
-            )
-        )
+        by_file.setdefault(operation["file"], []).append(operation)
     found: dict[str, str] = {}
     reader = None
     for name, corrections in by_file.items():
@@ -576,17 +595,10 @@ def kept_from(plan, operations):
             if unit["id"] not in held:
                 continue
             places = [_pointer(path) for path in unit["paths"]]
-            for finding, pointers in corrections:
-                # A correction of a header names its command's parameters.
-                if any(
-                    place == pointer
-                    or place.startswith(pointer + "/")
-                    or pointer.startswith(place + "/")
-                    for place in places
-                    for pointer in pointers
-                ):
-                    found.setdefault(finding, held[unit["id"]]["text"])
-    return {**kept_findings(plan, operations), **found}
+            for operation in corrections:
+                if writes_over(operation, places):
+                    found.setdefault(operation["finding_id"], held[unit["id"]]["text"])
+    return {**kept_findings(plan, operations, inventory), **found}
 
 
 def _write(reader, root, folder, name, changes, entries, target):
@@ -616,7 +628,7 @@ def _write(reader, root, folder, name, changes, entries, target):
     old = system.read_bytes(destination) if destination.is_file() else None
     copies = _copies(folder).get(name)
     system.write_bytes(destination, data)
-    _keep(folder, name, digest(data), under(folder)(name, digest(raw)))
+    _keep(folder, name, digest(data), digest(raw))
     after = reader.units(name, data, counted=True)
     # The record follows the file: an edit that moved with its line is
     # named by its new place, and a dropped one goes once nothing shows it.

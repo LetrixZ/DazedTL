@@ -119,6 +119,7 @@ export function useGuidedWorkspace({
   translation,
   settings,
   openProject,
+  openLines,
   intent,
   intentHandled,
 }: GuidedProps & { state: GuidedState; translation: TranslationState }) {
@@ -1554,6 +1555,7 @@ export function useGuidedWorkspace({
     translation,
     settings,
     openProject,
+    openLines,
     handoff,
     application,
     action,

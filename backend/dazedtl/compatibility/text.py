@@ -1387,7 +1387,9 @@ def _frozen(plan):
         # A line the user edited by hand keeps their text: its correction
         # is left out, with why, and the others apply.
         mine = (
-            hand_edits.kept_from(plan, selected["operations"])
+            hand_edits.kept_from(
+                plan, selected["operations"], task_root / "inventory.json"
+            )
             if action == "qa_apply"
             else {}
         )

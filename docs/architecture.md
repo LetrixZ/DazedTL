@@ -125,7 +125,7 @@ A later run reuses it line by line, never as a whole-file skip, while the source
 
 ### Run strip and Runs list
 
-- A [run strip](../app/src/features/runs/runsView.ts) beside a screen's title shows a run's status and actions, from cancelling a Batch to reapplying output, and Checkpoints' [Runs list](../app/src/features/runs/RunsList.tsx) offers them for every approved run, failed and cancelled ones included, through the same handlers, none polling on its own.
+- A [run strip](../app/src/features/runs/runsView.ts) beside a title shows a run's status and actions, and Checkpoints' [Runs list](../app/src/features/runs/RunsList.tsx) offers them for every approved run through the same handlers, reading those past an API poll's newest 30 (`project_runs`); the poll adds older runs that can change ([polled](../backend/dazedtl/translation/service.py)).
 - Saved run status never vetoes a new translation: overlapping submitted or uncertain requests get a duplicate-charge advisory in the cost review, and automatic recovery never resends them.
 - Request rows, payloads and logs stay out of observations and browser preferences; [Save diagnostics](../backend/dazedtl/translation/run_diagnostics.py) writes them outside the game folder without credentials (`redacted` in [provider_responses](../backend/dazedtl/compatibility/provider_responses.py)).
 - A status poll's time doesn't grow with the history ([RunReads](../backend/dazedtl/compatibility/observations.py)): an ended run's folder reads are cached while its record is unchanged, rechecked each poll while the Batch monitor watches it, then a few per poll.
@@ -286,7 +286,7 @@ Observations stay small:
 - Snapshot work uses bounded summaries or cached derivations with explicit invalidation; source, artifact and spending checks stay at execution or inspection, and cached display state never authorizes paid work or publication.
 - A poll does no whole-game parsing, starts no process per file and rebuilds no request history; a digest cache it reads must hold the whole working set ([ObservedFiles](../backend/dazedtl/translation/files.py), [Digests](../backend/dazedtl/engine/util/freshness.py), bounded [process summaries](../backend/dazedtl/compatibility/process_view.py)).
 - Requests run one at a time behind the lock every snapshot needs, so work that takes seconds on a big game starts an operation worker.
-- Values derived from a game's files live in the project's [derived store](../backend/dazedtl/translation/derived.py), keyed on their inputs and a version per kind, so they outlast a restart.
+- Values derived from game or run files live in the project's [derived store](../backend/dazedtl/translation/derived.py), keyed on their inputs and a per-kind version, so they outlast restarts.
 - Measure nontrivial additions with representative generated data.
 
 Drafts and actions:

@@ -127,6 +127,7 @@ export const api = {
       request("translation_update_task", { project_id }),
     checkpoints: (project_id: string) =>
       request("project_checkpoints", { project_id }),
+    runs: (project_id: string) => request("project_runs", { project_id }),
     exportFile: (project_id: string, path: string) =>
       request("project_translation_export", { project_id, path }),
     previewFile: (project_id: string, path: string) =>
@@ -272,6 +273,7 @@ export const api = {
       query: string,
       untranslated: boolean,
       edited: boolean,
+      line_type: string | null,
       after: string | null = null,
     ) =>
       request("project_lines", {
@@ -280,6 +282,7 @@ export const api = {
         query,
         untranslated,
         edited,
+        line_type,
         after,
       }),
     /** A line's editor: its texts as the game holds them. */

@@ -19,6 +19,8 @@
 - **Window title:** a game with Forge installed adds its cheats key after your translator name, such as `| Cheats: F10`.
 - **Images:** a picture the game holds as WebP is read and written as the game has it, instead of failing as a broken PNG.
 
+- **Translate:** a Lines icon on each file row opens that file in Lines.
+
 ### Changed
 
 - **Translate:** an address term stays as it is used, "Onii-chan" as a pet name and "my older brother" as a relationship.

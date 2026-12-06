@@ -4123,13 +4123,14 @@ class ManualJobs:
             reader.write_text(
                 """
 HEADER_MAPPINGS_357 = {"Case/Plugin": (["message"], "font")}
+PATTERNS_355655 = {"gameVariables.setValue": ("text(.+)", False)}
 PATTERNS_108 = (("info:", r"info:(.+)"),)
+PATTERNS_356 = (("ReaderRow", r"ReaderRow (.+)"),)
 """,
                 encoding="utf-8",
             )
             (root / "modules/rpgmakermvmz.py").write_text(
                 """
-PATTERNS_355655 = {"gameVariables.setValue": ("text(.+)", False)}
 def parse(codeList, i, headerString, jaString):
     if codeList[i]["code"] == 357 and CODE357:
         if headerString == "BuiltIn" and len(codeList[i]["parameters"]) > 3:
@@ -4151,7 +4152,11 @@ def parse(codeList, i, headerString, jaString):
             self.assertEqual(rows["CODE357"]["builtins"], ["BuiltIn"])
             self.assertEqual(rows["CODE355655"]["builtins"], ["_Text"])
             self.assertEqual(
-                rows["CODE356"]["builtins"], ["AlwaysCheckedChoice", "MessageCommand"]
+                rows["CODE356"]["builtins"],
+                ["AlwaysCheckedChoice", "MessageCommand", "ReaderRow"],
+            )
+            self.assertEqual(
+                rows["CODE355655"]["choices"][0]["id"], "gameVariables.setValue"
             )
             self.assertEqual(rows["CODE357"]["choices"][0]["id"], "Case/Plugin")
             self.assertIn("message", rows["CODE357"]["choices"][0]["details"])
@@ -4178,13 +4183,14 @@ def parse(codeList, i, headerString, jaString):
         # Saved investigation findings are keyed on this fingerprint; moving
         # the plugin registry and comment markers into the code-text reader
         # must leave the installed engine's catalog, and so the findings,
-        # current.
+        # current. It changes only with the registry, the script patterns
+        # or the markers themselves, as when a pattern stopped sending code.
         from dazedtl.compatibility.event_text import catalog
         from dazedtl.compatibility.runtime import ENGINE_ROOT
 
         self.assertEqual(
             catalog(ENGINE_ROOT)["fingerprint"],
-            "52746873667b3a25cf44a2c7be698b481223ae53b497a58aadd7a916bd26c9c2",
+            "14e4ef58cefb19187b6b4d8425f826cfee25b218c31f094ed1ae4b0a505dcda9",
         )
         # The investigation's sources are the reader's families, which
         # Other event text's run and its Lines rows read.
@@ -4192,6 +4198,72 @@ def parse(codeList, i, headerString, jaString):
         from util.rpgmaker_code_text import FAMILIES
 
         self.assertEqual(set(CODES), set(FAMILIES))
+
+    def test_every_code_text_pattern_compiles_and_captures_its_text_alone(self):
+        # A pattern that did not compile failed every page holding its key,
+        # and a group around the text group sent the whole statement, since
+        # the text is the group that closes last.
+        import re
+        from re import _parser
+
+        from dazedtl.compatibility.runtime import ENGINE_ROOT  # noqa: F401
+        from util import rpgmaker_code_text as code_text
+
+        def nests(tree, inside=False):
+            for op, value in tree:
+                if op is _parser.SUBPATTERN:
+                    group, *_flags, body = value
+                    if group is not None and inside:
+                        return True
+                    if nests(body, inside or group is not None):
+                        return True
+                elif op is _parser.BRANCH:
+                    if any(nests(branch, inside) for branch in value[1]):
+                        return True
+                elif op in (_parser.MAX_REPEAT, _parser.MIN_REPEAT):
+                    if nests(value[2], inside):
+                        return True
+                elif op in (_parser.ASSERT, _parser.ASSERT_NOT):
+                    if nests(value[1], inside):
+                        return True
+            return False
+
+        patterns = [
+            *(
+                (key, pattern)
+                for key, (pattern, _block) in code_text.PATTERNS_355655.items()
+            ),
+            *code_text.PATTERNS_108,
+            *code_text.PATTERNS_356,
+            code_text.POPUP_356,
+            code_text.NAME_356,
+        ]
+        for key, pattern in patterns:
+            with self.subTest(key=key):
+                re.compile(pattern)
+                self.assertFalse(nests(_parser.parse(pattern)), pattern)
+        # The battle log line reads its text, as before the pattern broke.
+        options = code_text.Options(
+            {
+                **dict.fromkeys(code_text.SETTINGS, False),
+                "CODE355655": True,
+                "ENABLED_PLUGINS_357": set(),
+                "ENABLED_PATTERNS_355655": {"this.BLogAdd"},
+                "CUSTOM_355655": [],
+            }
+        )
+        commands = [
+            {"code": 355, "parameters": [r"this.BLogAdd(1, \"敵が現れた\")"]},
+            {"code": 355, "parameters": ['this.BLogAdd("勝利！")']},
+        ]
+        self.assertEqual(
+            [
+                part.sent
+                for index in range(len(commands))
+                for part in code_text.parts(commands, index, options)
+            ],
+            ["敵が現れた", "勝利！"],
+        )
 
     def test_preparation_preview_keeps_native_guards_and_public_configuration(self):
         from dazedtl.compatibility.dazedmtl import ExistingBackend
@@ -5002,6 +5074,330 @@ class ManualJobs:
                 phases._collect(project)
                 phases._collect(project)
                 self.assertEqual(len(reads), 9)
+
+    def test_guided_collection_keeps_an_ended_runs_signature_between_looks(self):
+        # A Guided poll statted three files of every saved run to learn it had
+        # nothing more to collect, about a tenth of a 200-run history's poll.
+        # Guided's look at saved runs keeps an ended run's signature as its
+        # view is kept (observations.run_reads), and a change still collects:
+        # a changed record at once, files nobody announced within a few looks,
+        # and a run still settling is read on every look. An app start read
+        # every run's outputs again, about 12 s a whole-game run.
+        import os
+        import time
+        from contextlib import contextmanager
+
+        from dazedtl.compatibility import checkpoints
+        from dazedtl.compatibility import guided as guided_module
+        from dazedtl.compatibility.observations import RECHECKS, RunObservations
+        from dazedtl.translation import derived
+
+        workflow = ModuleType("desktop.backend.workflow")
+
+        class Workflows:
+            def __init__(self, workspace, lock, operations, manual, _locate):
+                self.root, self.operations, self.manual = workspace, operations, manual
+
+            def folder(self, identity):
+                return self.root / identity
+
+            def _collect(self, project):
+                pass
+
+            def save(self, project):
+                pass
+
+        workflow.Workflows = Workflows
+        with (
+            TemporaryDirectory() as temporary,
+            replaced_modules({workflow.__name__: workflow}),
+        ):
+            root = Path(temporary)
+            manual = SimpleNamespace(
+                jobs={}, folder=lambda identity: root / "runs" / identity
+            )
+            phases = phased_workflows(
+                root / "phases", None, SimpleNamespace(jobs={}), manual, {}.get
+            )
+            observations = RunObservations()
+
+            @contextmanager
+            def reading():
+                # As Guided's run inspection gives it (guided_inspection).
+                with observations.read():
+                    yield lambda identity: observations.run_reads(
+                        manual.folder(identity), manual.jobs[identity], ended=True
+                    )
+
+            phases.run_reads = reading
+            owner = phases.folder("owner")
+            write_json(owner / "files/Items.json", {"source": "Items.json"})
+            for index in range(20):
+                identity = f"run{index}"
+                run = manual.folder(identity)
+                write_json(run / "files/Items.json", {"source": "Items.json"})
+                write_json(run / "translated/Items.json", {"translated": identity})
+                row = {
+                    "name": "Items.json",
+                    "sha256": digest((run / "files/Items.json").read_bytes()),
+                }
+                write_json(
+                    run / "plan.json", {"workflow": {"id": "owner"}, "files": [row]}
+                )
+                manual.jobs[identity] = {
+                    "id": identity,
+                    "files": ["Items.json"],
+                    "mode": "translate",
+                    "status": "interrupted",
+                    "plan_hash": digest((run / "plan.json").read_bytes()),
+                }
+
+            def settle(folder=root / "runs"):
+                # Long still (freshness.settled).
+                past = time.time() - 60
+                for path in [folder, *folder.rglob("*")]:
+                    os.utime(path, (past, past))
+
+            def receipt(identity, text):
+                run = manual.folder(identity)
+                write_json(run / "translated/Items.json", {"translated": text})
+                write_json(
+                    run / "log/dazedtl-checkpoints.json",
+                    {
+                        "version": 1,
+                        "plan_hash": manual.jobs[identity]["plan_hash"],
+                        "files": {
+                            "Items.json": digest(
+                                (run / "translated/Items.json").read_bytes()
+                            )
+                        },
+                    },
+                )
+
+            def collected():
+                path = owner / "translated/Items.json"
+                return json.loads(path.read_text("utf-8"))["translated"]
+
+            project = {"id": "owner", "source": str(root / "game"), "manual_job": ""}
+            settle()
+            with patch.object(
+                guided_module,
+                "_collection_signature",
+                wraps=guided_module._collection_signature,
+            ) as signed:
+                for _ in range(10):
+                    phases._collect(project)
+                self.assertEqual(signed.call_count, 20)
+                # A receipt nobody announced is collected within a few looks.
+                receipt("run7", "run7")
+                settle(manual.folder("run7"))
+                looks = 0
+                while not (owner / "translated/Items.json").is_file() and looks < 9:
+                    phases._collect(project)
+                    looks += 1
+                self.assertLessEqual(looks, 2 * -(-20 // RECHECKS))
+                self.assertEqual(collected(), "run7")
+                # A changed record is read at once.
+                receipt("run7", "again")
+                settle(manual.folder("run7"))
+                manual.jobs["run7"] = {**manual.jobs["run7"], "finished": 1}
+                phases._collect(project)
+                self.assertEqual(collected(), "again")
+                # A run still settling, as while a worker writes, is read on
+                # every look, and kept once it has settled.
+                receipt("run7", "third")
+                manual.jobs["run7"] = {**manual.jobs["run7"], "finished": 2}
+                before = signed.call_count
+                phases._collect(project)
+                self.assertEqual(collected(), "third")
+                phases._collect(project)
+                self.assertEqual(signed.call_count - before, 2)
+                settle(manual.folder("run7"))
+                for _ in range(10):
+                    phases._collect(project)
+                before = signed.call_count
+                for _ in range(10):
+                    phases._collect(project)
+                self.assertEqual(signed.call_count, before)
+            # An app start takes what had nothing more to collect from the
+            # project's derived store instead of reading every run's outputs
+            # again; a run that changed meanwhile is read.
+            receipt("run3", "while closed")
+            settle(manual.folder("run3"))
+            derived._stores.pop(str(owner / derived.NAME), None)
+            phases = phased_workflows(
+                root / "phases", None, SimpleNamespace(jobs={}), manual, {}.get
+            )
+            observations = RunObservations()
+            phases.run_reads = reading
+            with patch.object(
+                checkpoints, "outputs", wraps=checkpoints.outputs
+            ) as read:
+                phases._collect(project)
+            self.assertEqual(
+                [call.args[0].name for call in read.call_args_list], ["run3"]
+            )
+
+    def test_a_resumed_run_is_collected_over_its_own_output_a_later_start_synced(
+        self,
+    ):
+        # A Live run failed with part of a map saved, a database run's start
+        # synced that output into the map's working copy, then the first run
+        # was resumed: what it saves of the map must still be collected, or
+        # the lines it paid for read as never sent and are sent again.
+        import shutil
+
+        def resumed(owner, name, saved, job, collect):
+            saved({"translated": "the name"})
+            collect()
+            # The database run's start (workflow `phase`, sync).
+            shutil.copyfile(owner / "translated" / name, owner / "files" / name)
+            saved({"translated": "the name and the scene"})
+            job["status"] = "complete"
+            collect()
+            return {"translated": "the name and the scene"}
+
+        self._collected_map_run(resumed)
+
+    def test_a_failed_run_is_collected_over_the_hand_edited_copy_it_started_from(
+        self,
+    ):
+        # A hand edit wrote the map's translated copy, a Live run's start
+        # synced it into the working copy, then the run failed with part of
+        # the map saved: that part is collected, or the lines it paid for read
+        # as never sent and are sent again.
+        from dazedtl.translation import hand_edits
+
+        def edited(owner, name, saved, _job, collect):
+            source = digest((owner / "files" / name).read_bytes())
+            write_json(owner / "translated" / name, {"edited": "by hand"})
+            edit = digest((owner / "translated" / name).read_bytes())
+            write_json(
+                owner / hand_edits._COPIES,
+                {name: {"digest": edit, "base": source}},
+            )
+            # The run's start (workflow `phase`, sync).
+            write_json(owner / "files" / name, {"edited": "by hand"})
+            saved({"translated": "the name"})
+            collect()
+            return {"translated": "the name"}
+
+        self._collected_map_run(edited, start={"edited": "by hand"})
+
+    def test_a_failed_run_is_collected_over_a_copy_edited_again_after_its_start(
+        self,
+    ):
+        # The run started from a hand-edited copy, then another edit, saved
+        # while a run of another task held the map, wrote over it: the part
+        # the failed run saved is still collected.
+        from dazedtl.translation import hand_edits
+
+        def edited(owner, name, saved, _job, collect):
+            source = digest((owner / "files" / name).read_bytes())
+            copies = [source]
+            for text in ("by hand", "again"):
+                write_json(owner / "translated" / name, {"edited": text})
+                copies.append(digest((owner / "translated" / name).read_bytes()))
+                # As a save writes it (hand_edits `_write`).
+                hand_edits._keep(owner, name, copies[-1], copies[-2])
+                if text == "by hand":
+                    # The run's start (workflow `phase`, sync).
+                    write_json(owner / "files" / name, {"edited": "by hand"})
+            saved({"translated": "the name"})
+            collect()
+            return {"translated": "the name"}
+
+        self._collected_map_run(edited, start={"edited": "by hand"})
+
+    def _collected_map_run(self, steps, start=None):
+        """Runs *steps* over one Live run of a map in a Guided workspace,
+        given the workspace's folder, the map's name, a function that saves
+        the run's output and its checkpoint, the run's record and a function
+        that collects; the map's translated copy must end as *steps* returns.
+        *start* is the working copy the run's plan starts from, the map's
+        source by default."""
+        import os
+        import time
+
+        workflow = ModuleType("desktop.backend.workflow")
+
+        class Workflows:
+            def __init__(self, workspace, lock, operations, manual, _locate):
+                self.root, self.operations, self.manual = workspace, operations, manual
+
+            def folder(self, identity):
+                return self.root / identity
+
+            def _collect(self, project):
+                pass
+
+            def save(self, project):
+                pass
+
+        workflow.Workflows = Workflows
+        with (
+            TemporaryDirectory() as temporary,
+            replaced_modules({workflow.__name__: workflow}),
+        ):
+            root = Path(temporary)
+            run = root / "runs/maps"
+            manual = SimpleNamespace(jobs={}, folder=lambda identity: run)
+            phases = phased_workflows(
+                root / "phases", None, SimpleNamespace(jobs={}), manual, {}.get
+            )
+            owner = phases.folder("owner")
+            name = "Map002.json"
+            write_json(owner / "files" / name, {"source": name})
+            write_json(run / "files" / name, start or {"source": name})
+            write_json(
+                run / "plan.json",
+                {
+                    "workflow": {"id": "owner"},
+                    "files": [
+                        {
+                            "name": name,
+                            "sha256": digest((run / "files" / name).read_bytes()),
+                        }
+                    ],
+                },
+            )
+            plan_hash = digest((run / "plan.json").read_bytes())
+
+            def saved(value):
+                write_json(run / "translated" / name, value)
+                write_json(
+                    run / "log/dazedtl-checkpoints.json",
+                    {
+                        "version": 1,
+                        "plan_hash": plan_hash,
+                        "files": {
+                            name: digest((run / "translated" / name).read_bytes())
+                        },
+                    },
+                )
+                past = time.time() - 60
+                for path in [run, *run.rglob("*")]:
+                    os.utime(path, (past, past))
+
+            manual.jobs["maps"] = {
+                "id": "maps",
+                "files": [name],
+                "mode": "translate",
+                "status": "failed",
+                "plan_hash": plan_hash,
+            }
+            project = {"id": "owner", "source": str(root / "game")}
+            expected = steps(
+                owner,
+                name,
+                saved,
+                manual.jobs["maps"],
+                lambda: phases._collect(project),
+            )
+            self.assertEqual(
+                json.loads((owner / "translated" / name).read_text("utf-8")),
+                expected,
+            )
 
     def test_full_overwrite_ignores_game_edits_but_binds_the_reviewed_working_output(
         self,

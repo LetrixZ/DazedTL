@@ -253,7 +253,7 @@ class TranslationFileTests(unittest.TestCase):
         # which is no error: the page says what the method still lacks.
         self.assertEqual(
             exchange.files(self.identity),
-            {"lacks": "organize", "files": [], "more": False},
+            {"lacks": "organize", "files": [], "more": False, "types": []},
         )
         self.assertEqual(
             exchange.rows(self.identity, None, "はい"),
@@ -263,6 +263,7 @@ class TranslationFileTests(unittest.TestCase):
                 "next": None,
                 "left": 0,
                 "reasons": None,
+                "types": None,
                 "code": None,
             },
         )
@@ -351,6 +352,27 @@ class TranslationFileTests(unittest.TestCase):
             ],
             [["m/1"], []],
         )
+        # The Type menu offers every kind of unit across files, an opened
+        # file counts the types it holds whatever narrows its rows, and a
+        # type alone lists its lines in every file.
+        self.assertEqual(
+            listed["types"], ["Dialogue", "Narration", "Interface text", "Unsorted"]
+        )
+        self.assertEqual(
+            exchange.rows(self.identity, "Map001", "はい")["types"],
+            [{"type": "Dialogue", "lines": 3}],
+        )
+        self.assertEqual(
+            [
+                [row["id"] for row in exchange.rows(self.identity, *asked)["rows"]]
+                for asked in (
+                    (None, "", False, None, False, "Dialogue"),
+                    (None, "", True, None, False, "Dialogue"),
+                    ("Map001", "", False, None, False, "Interface text"),
+                )
+            ],
+            [["m/1", "m/2", "m/3", "n/1"], ["n/1"], []],
+        )
         # Every file's lines are asked for only by a search or the filter.
         self.assertEqual(
             exchange.rows(self.identity),
@@ -360,6 +382,7 @@ class TranslationFileTests(unittest.TestCase):
                 "next": None,
                 "left": 0,
                 "reasons": None,
+                "types": None,
                 "code": None,
             },
         )
@@ -467,7 +490,7 @@ class TranslationFileTests(unittest.TestCase):
         exchange = Exchange(self.service, None)
         self.assertEqual(
             exchange.files(self.identity),
-            {"lacks": "file", "files": [], "more": False},
+            {"lacks": "file", "files": [], "more": False, "types": []},
         )
         source = self.file(
             "extracted.json",
@@ -903,6 +926,9 @@ class _Guided:
             },
         )()
         self.idled = 0
+        self.batch_monitor = type(
+            "BatchMonitor", (), {"retire": lambda _self, _native, _names: None}
+        )()
 
     def record(self, _project_id):
         return {}, self.native
@@ -988,6 +1014,42 @@ class GuidedLineTests(unittest.TestCase):
             },
         )
 
+    def test_an_import_waits_for_a_batch_of_any_task_that_writes_its_file(self):
+        # An Update comparisons Batch held at the provider writes the maps
+        # too: an import into one is refused until the Batch is collected, or
+        # collecting it writes over the imported lines.
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        from dazedtl.translation.guided_lines import GuidedLines
+
+        guided = self.game("held", ORIGINAL)
+        guided.observations = SimpleNamespace(read=nullcontext)
+        guided.owned_runs = lambda _native: ["comparisons"]
+        guided.run_configuration = lambda _identity: {
+            "workflow": {"phase": "variables"}
+        }
+        guided.backend.manual = SimpleNamespace(
+            jobs={
+                "comparisons": {
+                    "mode": "batch",
+                    "files": ["Map001.json"],
+                    "status": "complete",
+                }
+            }
+        )
+        guided.inspection = SimpleNamespace(working=lambda _identity: False)
+        watched = {"state": "monitoring"}
+        guided.batch_monitor = SimpleNamespace(view=lambda _identity: watched)
+        guided.working.record = dict
+        line = next(
+            row["id"] for row in GuidedLines(guided, "held", PAIR, True).lines()
+        )
+        with self.assertRaisesRegex(ValueError, "Map001.json is with the provider"):
+            GuidedLines(guided, "held", PAIR, True).idle([line])
+        watched["state"] = "collected"
+        GuidedLines(guided, "held", PAIR, True).idle([line])
+
     def test_lines_shows_a_file_as_translate_counts_its_lines(self):
         from dazedtl.translation import file_lines
         from dazedtl.translation.guided_lines import GuidedLines
@@ -1010,20 +1072,34 @@ class GuidedLineTests(unittest.TestCase):
             ],
         )
         rows = lines.rows("Map001.json")
-        # A message is one row under the speaker its name box names, each
-        # choice is a row, and the lines of an event page share its heading.
+        # A message is one row headed by its name box, the name and its
+        # translation shown as the game holds them, each choice is a row,
+        # and the lines of an event page share its heading.
         page = "EV001 \u00b7 Page 1"
+        self.assertEqual(rows[0]["name"], {"source": "リリ", "translation": "Lili"})
+        self.assertEqual([row["name"] for row in rows[1:]], [None] * 4)
         self.assertEqual(
             [
                 (row["scene"], row["label"], row["source"], row["translation"])
                 for row in rows
             ],
             [
-                (page, "リリ", "こんにちは。\n元気？", "Hello.\nHow are you?"),
+                (page, "", "こんにちは。\n元気？", "Hello.\nHow are you?"),
                 (page, "Choice", "はい", "Yes"),
                 (page, "Choice", "いいえ", "No"),
                 (page, "", "さようなら。", None),
                 ("Map properties", "Map name", "はじまりの村", "Village"),
+            ],
+        )
+        # Each row says its type, which Lines' Type menu narrows by.
+        self.assertEqual(
+            [row["type"] for row in rows],
+            [
+                "Messages (401)",
+                "Choices (102)",
+                "Choices (102)",
+                "Messages (401)",
+                "Map names",
             ],
         )
         counted = file_lines.count(
@@ -1074,7 +1150,9 @@ class GuidedLineTests(unittest.TestCase):
         # Between two messages, text Other event text reads: a variable
         # translated, one whose reply kept a kanji, so every run sends it
         # again, one not sent yet, and a comment the engine reads again for
-        # its Japanese marker but sends no provider, its reply holding none.
+        # its Japanese marker but sends no provider, its reply holding none,
+        # and a plugin command two handlers read, each line its own.
+        popup = _command(356, "PushGab LL_InfoPopupWIndowMV showWindow 金貨 3")
         original = _map(
             [
                 _command(401, "変数を見てみよう。"),
@@ -1082,6 +1160,7 @@ class GuidedLineTests(unittest.TestCase):
                 script(12, "祠"),
                 script(13, "洞窟"),
                 _command(108, "NW名前指定 村長"),
+                popup,
                 _command(401, "さようなら。"),
                 _command(0),
             ]
@@ -1093,11 +1172,17 @@ class GuidedLineTests(unittest.TestCase):
                 script(12, "The 祠"),
                 script(13, "洞窟"),
                 _command(108, "NW名前指定 Elder"),
+                popup,
                 _command(401, "Goodbye.", _original="さようなら。"),
                 _command(0),
             ]
         )
-        on = {"CODE122": True, "CODE122_VAR_RANGES": "11-13", "CODE108": True}
+        on = {
+            "CODE122": True,
+            "CODE122_VAR_RANGES": "11-13",
+            "CODE108": True,
+            "CODE356": True,
+        }
 
         def read(options):
             lines = GuidedLines(
@@ -1112,10 +1197,29 @@ class GuidedLineTests(unittest.TestCase):
                 ),
             )
             rows = lines.rows("Map001.json")
+            self.assertEqual(len({row["id"] for row in rows}), len(rows))
             reasons = [
                 reason and left_reason.sentence(reason)
                 for reason in lines.reasons("Map001.json")
             ]
+            # A code line's type is its family, and the Type menu offers
+            # only the families the options read.
+            offered = lines.types()
+            self.assertTrue(
+                all(row["type"] == row["family"] for row in rows if row["family"])
+            )
+            self.assertEqual(
+                [
+                    key
+                    for key, family in (
+                        ("CODE122", "Variable assignments (122)"),
+                        ("CODE356", "MV plugin commands (356)"),
+                        ("CODE108", "Comment labels (108)"),
+                    )
+                    if family in offered
+                ],
+                [key for key in ("CODE122", "CODE356", "CODE108") if options[key]],
+            )
             return (
                 [
                     (row["label"], row.get("family"), row["source"], row["translation"])
@@ -1127,6 +1231,7 @@ class GuidedLineTests(unittest.TestCase):
 
         rows, reasons, code = read(on)
         family = "Variable assignments (122)"
+        plugins = "MV plugin commands (356)"
         self.assertEqual(
             rows,
             [
@@ -1135,6 +1240,8 @@ class GuidedLineTests(unittest.TestCase):
                 ("Variable 12", family, "祠", "The 祠"),
                 ("Variable 13", family, "洞窟", None),
                 ("NW名前指定", "Comment labels (108)", "村長", "Elder"),
+                ("PushGab", plugins, "LL InfoPopupWIndowMV showWindow 金貨 3", None),
+                ("LL_InfoPopupWIndowMV", plugins, "金貨", None),
                 ("", None, "さようなら。", "Goodbye."),
             ],
         )
@@ -1149,12 +1256,15 @@ class GuidedLineTests(unittest.TestCase):
                 ),
                 "The run is still working on it.",
                 None,
+                "The run is still working on it.",
+                "The run is still working on it.",
                 None,
             ],
         )
-        self.assertEqual(code, {"lines": 4, "translated": 2})
+        self.assertEqual(code, {"lines": 6, "translated": 2})
         # Off, the file lists its own lines alone, as Translate counts them.
-        rows, reasons, code = read({**on, "CODE122": False, "CODE108": False})
+        off = {"CODE122": False, "CODE108": False, "CODE356": False}
+        rows, reasons, code = read({**on, **off})
         self.assertEqual(
             [row[2] for row in rows], ["変数を見てみよう。", "さようなら。"]
         )
@@ -1177,6 +1287,63 @@ class GuidedLineTests(unittest.TestCase):
         # most files of a game so, and needs neither the original nor notes.
         copy = file_lines.Copy(TRANSLATED, unread, differs=unread)
         self.assertEqual(file_lines.code("Map001.json", copy, settings), [])
+
+    def test_a_script_pattern_that_does_not_compile_reads_no_line(self):
+        from dazedtl.translation import file_lines
+        from util import rpgmaker_code_text as code_text
+        from util.engine_options import engine_options
+
+        settings = {
+            field["key"]: field["default"]
+            for field in engine_options()["rpgmakermvmz"]["fields"]
+        }
+        settings.update(
+            CODE355655=True, ENABLED_PATTERNS_355655=["BrokenLog", "MobNameSet"]
+        )
+        # A pattern that fails to compile, as this.BLogAdd's once did: its
+        # line reads as none, and the file's other lines are listed still.
+        document = _map(
+            [
+                _command(355, 'BrokenLog("村に着いた")'),
+                _command(355, 'MobNameSet("村長")'),
+                _command(0),
+            ]
+        )
+        broken = {"BrokenLog": (r'BrokenLog\?(.+?"(.+?)"\)', False)}
+        with patch.dict(code_text.PATTERNS_355655, broken):
+            found = file_lines.code("Map001.json", file_lines.Copy(document), settings)
+        self.assertEqual(
+            [(line.label, line.source) for line in found], [("MobNameSet", "村長")]
+        )
+
+    def test_a_plugin_commands_reply_reads_as_its_source_was_sent(self):
+        from dazedtl.translation import file_lines
+        from util.engine_options import engine_options
+
+        settings = {
+            field["key"]: field["default"]
+            for field in engine_options()["rpgmakermvmz"]["fields"]
+        }
+        settings.update(CODE356=True)
+        # The engine writes a built-in handler's reply with its spaces as
+        # underscores, and sends its source with a line break and its
+        # underscores as spaces: Lines reads the reply so too.
+        popup = "LL_InfoPopupWIndowMV showWindow"
+        document = _map(
+            [
+                _command(356, "D_TEXT See_you 24", _original="D_TEXT またね 24"),
+                _command(356, f"{popup} Old_map 3", _original=f"{popup} 古い\n地図 3"),
+                _command(0),
+            ]
+        )
+        found = file_lines.code("Map001.json", file_lines.Copy(document), settings)
+        self.assertEqual(
+            [(line.source, line.text, line.state) for line in found],
+            [
+                ("またね", "See you", "translated"),
+                ("古い 地図", "Old map", "translated"),
+            ],
+        )
 
     def test_lines_keeps_text_qas_corrections_and_a_translation_file_none(self):
         from dazedtl.translation import guided_lines
@@ -1229,10 +1396,11 @@ class GuidedLineTests(unittest.TestCase):
             return _where(name, document, SimpleNamespace(paths=[path], kind=kind))
 
         # A database file lists a field's lines together, so the field heads
-        # them and each names its entry, by the name the game shipped.
+        # them and each names its entry, by its translated name once it has
+        # one, beside the shipped name in the Name field's own row.
         items = [None, {"id": 1, "name": "Herb", "_original": {"name": "薬草"}}]
         self.assertEqual(
-            where("Items.json", items, 1, "description"), ("Description", "薬草 (1)")
+            where("Items.json", items, 1, "description"), ("Description", "Herb (1)")
         )
         # VX Ace keys its map list by ID.
         self.assertEqual(
@@ -1316,6 +1484,24 @@ class GuidedLineTests(unittest.TestCase):
             f"{head}~1": ("dialogue", name, speech, english),
         }
         self.assertEqual(rows(self.game("run", translated, original, on)), expected)
+        # Lines heads the speech with its nameplate and the nameplate's
+        # translation, which it had left out.
+        shown = GuidedLines(
+            self.game("run", translated, original, on), "game", PAIR, True
+        )
+        self.assertEqual(
+            [
+                (row["name"], row["source"], row["translation"])
+                for row in shown.rows("Map001.json")
+            ],
+            [
+                (
+                    {"source": name, "translation": "Rookie Police Officer"},
+                    speech,
+                    english,
+                )
+            ],
+        )
         self.assertEqual(
             rows(self.game("joined", joined, original, on)),
             {head: ("unknown", None, f"{name}\n{speech}", whole)},

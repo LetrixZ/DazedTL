@@ -297,6 +297,59 @@ test("the Runs list holds every paid run newest first, with actions only for the
   assert.deepEqual(labels(len.quote.actions), ["Approve…", "Discard estimate"]);
   // A run from before the last start over stays listed, without actions.
   assert.deepEqual(len.earlier.actions, []);
+  // The list's read of every run holds those past the poll's newest, and
+  // the poll's copy of a run it carries replaces the read's.
+  const read = runRows(
+    { ...guidedProject, method: "len" },
+    snapshot(guided, translation),
+    [
+      apiRun({ id: "earlier", own: false, approved: true, status: "complete" }),
+      apiRun({
+        id: "older",
+        approved: true,
+        status: "complete",
+        usage_cost: 1.5,
+        created: "2026-11-01T00:00:00Z",
+      }),
+    ],
+  );
+  assert.deepEqual(
+    read.slice(-2).map((row) => [row.run, row.cost]),
+    [
+      ["earlier", "$0.25"],
+      ["older", "$1.50"],
+    ],
+  );
+  // A run that may have been billed reads as its strip does, not Failed.
+  const unsure = runRows(
+    { ...guidedProject, method: "len" },
+    snapshot(null, {
+      ...translation,
+      jobs: [
+        apiRun({
+          id: "batch",
+          mode: "batch",
+          approved: true,
+          status: "failed",
+          batches: [{ state: "unmatched" }],
+        } as Partial<TranslationJob>),
+        apiRun({
+          id: "live",
+          approved: true,
+          status: "failed",
+          issues: [{ index: 0, id: "scene", state: "uncertain" }],
+        } as Partial<TranslationJob>),
+      ],
+    } as unknown as TranslationState),
+  );
+  assert.deepEqual(
+    unsure.map((row) => [row.run, row.status, row.outcome]),
+    [
+      ["batch", "warning", "Not sure a Batch was sent"],
+      ["live", "warning", "Not sure a request was sent"],
+    ],
+  );
+  assert.match(unsure[0].detail, /may be billed/);
   // While the app is busy, an older run's resume waits for it.
   const busy = runRows(guidedProject, snapshot(guided, translation, true));
   assert.equal(

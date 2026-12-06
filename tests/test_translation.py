@@ -375,6 +375,15 @@ class TranslationTests(unittest.TestCase):
             # for, which a model leaves out as often as not.
             "stray": "\\F[k5]\\AA[F]\\カナデさん……。",
             "stray_first": "\\ヘレン\\C[1]の体力は高い。",
+            # A system term's or MZ message's placeholders, which the game
+            # fills with a value or a battler's name.
+            "term": "%1を手に入れた！",
+            "stat": "%1の%2が上がった！",
+            # MV writes the name before such a message; a fix may add the %1
+            # MZ fills, as Text QA allows.
+            "fell": "は倒れた！",
+            # A percentage before a number is no placeholder.
+            "rate": "攻撃力が10%2回上がる。",
         }
         row = logical_request({"id": "scene", "sources": sources}, {"user": ""})
         checked = partial(result_files.translated, row, codes=True)
@@ -392,6 +401,10 @@ class TranslationTests(unittest.TestCase):
             # slash.
             "stray": "\\F[k5]\\AA[F]Kanade-san...",
             "stray_first": "Helen's \\C[1]stamina is high.",
+            "term": "Obtained %1!",
+            "stat": "%1's %2 rose!",
+            "fell": "%1 fell!",
+            "rate": "Attack rises 10% twice.",
         }
         for identity, reply in [
             ("colour", "\\C[2]Name is here."),
@@ -408,6 +421,8 @@ class TranslationTests(unittest.TestCase):
             ("stray", "\\F[k5]\\AA[F]\\Kanade-\\San..."),
             ("stray", "\\F[k5]\\AA[F]Kanade-san\\."),
             ("stray", "\\F[k5]\\AA[F]Kanade-san...\\I[5]"),
+            ("term", "Obtained!"),
+            ("stat", "%1's stat rose!"),
         ]:
             with (
                 self.subTest(identity=identity, reply=reply),
@@ -420,6 +435,11 @@ class TranslationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "formatting scope order changed"):
             checked({**good, "colour": "\\C[0]Name\\C[2] is here."})
         self.assertEqual(checked(good), good)
+        # The one save check, which imports and hand edits on Lines pass too.
+        self.assertIn(
+            "term",
+            result_files.line_problems(row, {"term": "Obtained!"}, codes=True),
+        )
         self.assertEqual(
             checked({**good, "ruby": "Can you read this kanji?"})["ruby"],
             "Can you read this kanji?",
@@ -4003,3 +4023,48 @@ class ClarifyOnceTests(unittest.TestCase):
                     self.assertEqual(first.choices[0].message.refusal, MESSAGE)
                 self.assertEqual(again.choices[0].message, first.choices[0].message)
                 self.assertEqual(again.usage.prompt_tokens, 0)
+
+
+class PolledRunsTests(unittest.TestCase):
+    """What a status poll carries of a project's saved runs (service
+    `polled`), so the Runs list's read of the rest stays current."""
+
+    def test_a_poll_keeps_the_newest_runs_and_every_older_one_that_can_change(self):
+        from dazedtl.translation.service import POLLED_RUNS, polled
+
+        def run(
+            identity,
+            status="complete",
+            quote=None,
+            rows=("accepted",),
+            kind="translation",
+        ):
+            return {
+                "id": identity,
+                "kind": kind,
+                "status": status,
+                "quote": quote,
+                "states": {
+                    str(index): {"state": state} for index, state in enumerate(rows)
+                },
+            }
+
+        newest = [run(f"new{index}") for index in range(POLLED_RUNS)]
+        older = [
+            run("waiting", "ready", quote={"cost": 1}, rows=("pending",)),
+            run("replaced", "ready", quote={"cost": 1}, rows=("pending",)),
+            run("stopped", "stopped", quote={"cost": 1}, rows=("accepted", "pending")),
+            run("unsure", "failed", quote={"cost": 1}, rows=("uncertain",)),
+            run("failed", "failed", quote={"cost": 1}, rows=("failed",)),
+            run("ended", "failed", quote={"cost": 1}, rows=("accepted", "declined")),
+            run("done", "complete", quote={"cost": 1}),
+            run("dropped", "canceled", quote={"cost": 1}, rows=("pending",)),
+            run("release", "failed", kind="operation", rows=()),
+        ]
+        approved = {"stopped", "unsure", "failed", "ended", "done", "dropped"}
+        kept = polled(newest + older, lambda job: job["id"] in approved)
+        self.assertEqual(kept[:POLLED_RUNS], newest)
+        self.assertEqual(
+            [job["id"] for job in kept[POLLED_RUNS:]],
+            ["waiting", "stopped", "unsure", "failed", "ended"],
+        )

@@ -2399,6 +2399,197 @@ try:
                 '"3_t=16_subject=",',
                 "]);",
             ], result
+            # A built-in script pattern or comment marker sends its text alone,
+            # never the code around it, and writes the reply inside the
+            # string the text sat in: a reply that dropped a quote, a
+            # semicolon or a closing bracket broke the game's script or tag.
+            english.update(
+                {
+                    "旅に出よう": 'Let\'s "go"',
+                    "冒険の始まり": "The adventure begins",
+                    "月が綺麗だ": 'The "moon" is\nlovely',
+                    "うそだ": "It's a lie",
+                    "近づくと\\C[2]話す\\C[0]": "Come \\C[2]talk\\C[0]",
+                }
+            )
+            built_in_sent = []
+
+            def built_in_reply(text, *_, **_places):
+                built_in_sent.extend(text)
+                return [[english[value] for value in text], [0, 0]]
+
+            with patch.multiple(
+                parser,
+                CODE355655=True,
+                CODE108=True,
+                ENABLED_PATTERNS_355655={"=", "const text", "moji"},
+                CUSTOM_355655=[],
+                CUSTOM_108=[],
+                translateAI=extensions.point(built_in_reply),
+            ):
+                result = parse(
+                    [
+                        command(355, ['f("=",); const text="旅に出よう";']),
+                        command(355, ['const label = "冒険の始まり", size = 1;']),
+                        command(355, ['f("=",); let moji = "";']),
+                        command(655, ['moji += "月が綺麗だ";']),
+                        command(655, ["moji += 'うそだ';"]),
+                        command(108, ["<ActiveMessage:近づくと\\C[2]話す\\C[0]>"]),
+                    ]
+                )
+            assert sorted(built_in_sent) == sorted(
+                [
+                    "旅に出よう",
+                    "冒険の始まり",
+                    "月が綺麗だ",
+                    "うそだ",
+                    "近づくと\\C[2]話す\\C[0]",
+                ]
+            ), built_in_sent
+            assert [row["parameters"][0] for row in result[:6]] == [
+                'f("=",); const text="Let\'s \\"go\\"";',
+                'const label = "The adventure begins", size = 1;',
+                'f("=",); let moji = "";',
+                "moji += \"The 'moon' is\\nlovely\";",
+                "moji += 'It\\'s a lie';",
+                "<ActiveMessage:Come_\\C[2]talk\\C[0]>",
+            ], result
+            # A script line two readers take writes both replies: the inline
+            # AddCmnt handler wrote back the text it read over a built-in
+            # pattern's reply, and after a block pattern into the block's
+            # last 655 rather than its own 355. AddMaill counted its sender
+            # and title among every quoted string of the line, so a string
+            # before the call sent its mail id and left its title.
+            english.update(
+                {
+                    "剣": "Sword",
+                    "今日も": "Today too",
+                    "星が光る": "The stars shine",
+                    "リリィ": "Lily",
+                    "お得なクーポン": "A coupon",
+                }
+            )
+            with patch.multiple(
+                parser,
+                CODE355655=True,
+                ENABLED_PATTERNS_355655={"gameVariables.setValue", "moji"},
+                CUSTOM_355655=[],
+                translateAI=extensions.point(built_in_reply),
+            ):
+                result = parse(
+                    [
+                        command(
+                            355,
+                            [
+                                '$gameVariables.setValue(5, "剣"); this.AddCmnt(["今日も"], 0);'
+                            ],
+                        ),
+                        command(355, ['let moji = ""; this.AddCmnt(["今日も"], 0);']),
+                        command(655, ['moji += "星が光る";']),
+                        command(
+                            355,
+                            [
+                                (
+                                    '$gameVariables.setValue(5, "剣"); '
+                                    'this.AddMaill("M_IcoMail","liliy","リリィ","お得なクーポン",_MTxt)'
+                                )
+                            ],
+                        ),
+                    ]
+                )
+            assert [row["parameters"][0] for row in result[:4]] == [
+                '$gameVariables.setValue(5, "Sword"); this.AddCmnt(["Today too"], 0);',
+                'let moji = ""; this.AddCmnt(["Today too"], 0);',
+                'moji += "The stars shine";',
+                (
+                    '$gameVariables.setValue(5, "Sword"); '
+                    'this.AddMaill("M_IcoMail","liliy","Lily","A coupon",_MTxt)'
+                ),
+            ], result
+            # The `$gameMessage.add` and `let out` block patterns ended in a
+            # lazy group, so each 655 sent its first character alone and
+            # kept the rest of the line in Japanese.
+            english.update(
+                {"星が見える": "I can see the stars", "夜が来た": "Night came"}
+            )
+            built_in_sent.clear()
+            with patch.multiple(
+                parser,
+                CODE355655=True,
+                ENABLED_PATTERNS_355655={"$gameMessage.add", "let out"},
+                CUSTOM_355655=[],
+                translateAI=extensions.point(built_in_reply),
+            ):
+                result = parse(
+                    [
+                        command(355, ["$gameMessage.add(0)"]),
+                        command(655, ["$gameMessage.add(1)星が見える"]),
+                        command(355, ["let out1 = (x)"]),
+                        command(655, ["let out2 = (x)夜が来た"]),
+                    ]
+                )
+            assert sorted(built_in_sent) == ["夜が来た", "星が見える"], built_in_sent
+            assert [row["parameters"][0] for row in result[:4]] == [
+                "$gameMessage.add(0)",
+                "$gameMessage.add(1)I can see the stars",
+                "let out1 = (x)",
+                "let out2 = (x)Night came",
+            ], result
+            # Each handler of an MV plugin command writes onto the command
+            # as written so far: the popup's write, made from the command's
+            # source, replaced the reply written before it.
+            english.update(
+                {
+                    "こんにちは": "Hello",
+                    "金貨": "Gold coins",
+                    "店主": "Shopkeeper",
+                    "LL InfoPopupWIndowMV showWindow 金貨 3": "Popup Gold 3",
+                }
+            )
+
+            def plugin_reply(text, *_, **_places):
+                # namePop sends its name alone, as a string, on both
+                # passes: the second its first reply.
+                if isinstance(text, str):
+                    return [english.get(text, text), [0, 0]]
+                return [[english[value] for value in text], [0, 0]]
+
+            with patch.multiple(
+                parser,
+                CODE356=True,
+                CUSTOM_356=[],
+                translateAI=extensions.point(plugin_reply),
+            ):
+                result = parse(
+                    [
+                        command(
+                            356,
+                            [
+                                (
+                                    "CommonPopup add text:こんにちは count:3 "
+                                    "LL_InfoPopupWIndowMV showWindow 金貨 3"
+                                )
+                            ],
+                        ),
+                        command(
+                            356,
+                            ["<namePop: 店主> LL_InfoPopupWIndowMV showWindow 金貨 3"],
+                        ),
+                        command(
+                            356, ["PushGab LL_InfoPopupWIndowMV showWindow 金貨 3"]
+                        ),
+                    ]
+                )
+            assert [row["parameters"][0] for row in result[:3]] == [
+                (
+                    "CommonPopup add text:Hello count:3 "
+                    "LL_InfoPopupWIndowMV showWindow Gold_coins 3"
+                ),
+                "<namePop: Shopkeeper> LL_InfoPopupWIndowMV showWindow Gold_coins 3",
+                # The popup sits in the text PushGab shows, whose reply holds
+                # it.
+                "PushGab Popup_Gold_3",
+            ], result
             # VX Ace evaluates a text variable's script with Ruby, where the
             # template literal MV/MZ reads ran a shell command. An Ace
             # project's runs, Batch's saved profile included, say it is Ace.
@@ -4992,6 +5183,26 @@ try:
         assert "Lines kept in Japanese: Map002.json" in (
             live_root / "log/mismatchHistory.txt"
         ).read_text(encoding="utf-8")
+        # Map names a Batch groups into one request are checked as a Live
+        # run checks one name: a mark or a name left in Japanese keeps the
+        # source, where only an empty reply was refused.
+        bodies.append('{"translations":[".","神殿の地下 Temple","Harbor Town"]}')
+        config.batchSize, config.validationRetries = 3, 0
+        with (
+            patch.dict(os.environ, {"BATCH_PHASE": "", "API_PROVIDER": "openai"}),
+            patch.object(
+                translation.openai,
+                "chat",
+                SimpleNamespace(completions=SimpleNamespace(create=completion)),
+            ),
+        ):
+            output, _ = translation.translateAI(
+                ["王都の北門前", "神殿の地下", "港町"],
+                parser.ctx("names.location"),
+                config,
+                filename="Map004.json",
+            )
+        assert output == ["王都の北門前", "神殿の地下", "Harbor Town"], output
         # A request a gateway timed out was sent again with the whole call,
         # five times, though it may have been billed. Under the resend policy
         # a request is sent again, alone, only while it fails unprocessed
@@ -5724,18 +5935,14 @@ try:
                         recorded = None
 
                 # Only these handlers send their text again, as they read no
-                # translation; and gaps the bug list holds: a script line a
-                # game's own pattern captures is read without its source, so
-                # a kaomoji its reply kept reads left; a comment whose marker
-                # is Japanese always reads left; and a comment of a game
-                # translated without source records is read without the
-                # original.
+                # translation; and a gap the bug list holds: a comment whose
+                # marker is Japanese always reads left. A kaomoji a reply
+                # kept reads as the source's, in a script line a game's own
+                # pattern captures and in a comment of a game translated
+                # without source records alike.
                 resenders = {"AdvExtentionllk", "LL_GalgeChoiceWindow"}
-                gaps = {
-                    (355, "Notice.show('See you (・ω・)ﾉ');"),
-                    (108, "NW名前指定 Tested_2"),
-                }
-                gaps_off = {*gaps, (108, "info:See you (・ω・)ﾉ")}
+                gaps = {(108, "NW名前指定 Tested_2")}
+                gaps_off = gaps
 
                 def resent(document, place, off):
                     """Whether the event command holding *place* is one a
@@ -5754,7 +5961,7 @@ try:
                     **dict.fromkeys(CODES, True),
                     "CODE122_VAR_RANGES": "1-9999",
                     "ENABLED_PLUGINS_357": set(parser.HEADER_MAPPINGS_357),
-                    "ENABLED_PATTERNS_355655": set(parser.PATTERNS_355655),
+                    "ENABLED_PATTERNS_355655": set(parser.code_text.PATTERNS_355655),
                     "VOCAB": "",
                 }
                 # What the app runs, its event-text phase (desktop/backend
@@ -6009,7 +6216,12 @@ try:
                 # the game's own 357 handler reads only Japanese, the skip
                 # setting off too; its own 356 pattern leaves a line KEEP_356
                 # holds and, the skip setting on, a reply that kept a
-                # kaomoji its source holds.
+                # kaomoji its source holds, and takes a command before a
+                # built-in handler reads a name in it; the popup reads a
+                # line break as a space, none of the game's patterns on;
+                # a built-in handler's line drops the name a standing
+                # picture set, which a message whose name box is not read
+                # is sent behind.
                 assert read_alike(step(122, 11, 11, 0, 4, '"村長の\\n家"')) == [
                     "村長の 家"
                 ]
@@ -6022,6 +6234,34 @@ try:
                     "_original": "MapCaption show 森(・ω・)ﾉ",
                 }
                 assert read_alike(reply) == []
+                caption = step(356, "MapCaption show 森 Tachie showName ミカ")
+                assert read_alike(caption) == ["森"]
+                popup = step(356, "LL_InfoPopupWIndowMV showWindow 古い\n地図 3")
+                assert read_alike(popup, CUSTOM_356=[]) == ["古い 地図"]
+                message = (step(101, "", 0, 0, 2), step(401, "こんにちは"))
+                assert read_alike(
+                    step(356, "Tachie showName ミカ"),
+                    step(356, "D_TEXT 宝箱 24"),
+                    *message,
+                    CODE401=True,
+                ) == ["ミカ", "宝箱", "こんにちは"]
+                # A script line's first key whose capture holds a letter
+                # decides, the skip setting off too; a block takes its 655
+                # lines from the game's own patterns and the inline
+                # handlers, which a line the game's own pattern reads skips.
+                script = 'MobNameSet("〆"); AddAddress(1, "港")'
+                assert read_alike(step(355, script), IGNORETLTEXT=False) == ["港"]
+                assert read_alike(
+                    step(355, "Notice; $gameMessage.show(this,"),
+                    step(655, "Notice.show('村に着いた')"),
+                ) == ["村に着いた"]
+                mail = 'this.AddMaill("M","id","ミカ","手紙",[24],193,true,504,1);'
+                assert read_alike(
+                    step(355, "$gameMessage.show(this,"),
+                    step(655, "'森へ');"),
+                    step(655, mail),
+                ) == ["森へ"]
+                assert read_alike(step(355, f"Notice.show('宝箱'); {mail}")) == ["宝箱"]
 
             check_engine_requests(policy)
             # The currency unit and the name the plugin draws are sent, and

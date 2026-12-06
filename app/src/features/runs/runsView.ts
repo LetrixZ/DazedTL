@@ -190,6 +190,13 @@ export const stripNeeded = (strip: Strip | null): strip is Strip =>
  */
 function apiRunControls(run: TranslationJob) {
   const own = run.mode !== "agent" && !run.superseded;
+  const attach = run.batches.flatMap((batch, index) =>
+    unconfirmedBatch(batch) ? [index] : [],
+  );
+  const uncertain =
+    run.mode === "live"
+      ? run.issues.filter((issue) => issue.state === "uncertain")
+      : [];
   return {
     /** Approve its waiting estimate and start it. */
     approve:
@@ -216,14 +223,11 @@ function apiRunControls(run: TranslationJob) {
         ? "Cancel provider batch"
         : null,
     /** Its submissions the provider never confirmed, by their index. */
-    attach: run.batches.flatMap((batch, index) =>
-      unconfirmedBatch(batch) ? [index] : [],
-    ),
+    attach,
     /** Its Live requests that may have been billed. */
-    uncertain:
-      run.mode === "live"
-        ? run.issues.filter((issue) => issue.state === "uncertain")
-        : [],
+    uncertain,
+    /** Whether it may have been billed for work it holds no result of. */
+    unsure: !!uncertain.length || run.status === "uncertain" || !!attach.length,
   };
 }
 
@@ -499,9 +503,14 @@ function apiRow(
   const batch = run.mode === "batch";
   const quote = awaitingQuote(run);
   const charged = run.usage.openrouter_cost ?? run.usage_cost;
-  const [status, outcome] = quote
-    ? (["review", "Waiting for approval"] as const)
-    : apiOutcomes[run.status] || (["idle", run.status] as const);
+  const strip = assistantStrip(run, state);
+  // A run that may have been billed says so as its strip does.
+  const unsure = strip && apiRunControls(run).unsure ? strip : null;
+  const [status, outcome] = unsure
+    ? [unsure.status, unsure.title]
+    : quote
+      ? (["review", "Waiting for approval"] as const)
+      : apiOutcomes[run.status] || (["idle", run.status] as const);
   return {
     run: run.id,
     created: run.created,
@@ -519,8 +528,8 @@ function apiRow(
         : "",
     status,
     outcome,
-    detail: quote ? "" : run.message || "",
-    actions: (current && assistantStrip(run, state)?.actions) || [],
+    detail: unsure?.detail || (quote ? "" : run.message || ""),
+    actions: (current && strip?.actions) || [],
   };
 }
 
@@ -532,8 +541,20 @@ function apiRow(
 export function runRows(
   project: RunsProject,
   snapshot: WorkspaceSnapshot | null | undefined,
+  /** Every API run the list read (`project_runs`), as `runsRead` says when. */
+  history: readonly TranslationJob[] = [],
 ): RunRow[] {
-  const { guided, translation, busy } = projectRuns(project, snapshot);
+  const { guided, busy, ...runs } = projectRuns(project, snapshot);
+  // The poll carries the newest runs and every older one that can still
+  // change, whose copies are fresher than the list's read of the rest.
+  const polled = new Set(runs.translation?.jobs.map((job) => job.id));
+  const translation = runs.translation && {
+    ...runs.translation,
+    jobs: [
+      ...runs.translation.jobs,
+      ...history.filter((job) => !polled.has(job.id)),
+    ],
+  };
   const { method } = project;
   const attempt = new Set(
     translation ? attemptJobs(translation).map((job) => job.id) : [],
@@ -553,6 +574,21 @@ export function runRows(
         apiRow(job, translation!, method !== "guided" && attempt.has(job.id)),
       ),
   ].sort((a, b) => b.created.localeCompare(a.created));
+}
+
+/**
+ * When the Runs list reads every API run of the project again: once a run
+ * the poll carries changes how it stands, such as an older run resumed or
+ * settled from the list; null while the poll holds another project's.
+ */
+export function runsRead(
+  project: RunsProject,
+  snapshot: WorkspaceSnapshot | null | undefined,
+) {
+  const { translation } = projectRuns(project, snapshot);
+  return translation
+    ? `${project.id}\n${translation.jobs.map((job) => `${job.id}:${job.status}:${job.approved}`).join(",")}`
+    : null;
 }
 
 /** The Guided runs the Runs list holds: paid runs, never an estimate, an

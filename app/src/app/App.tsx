@@ -95,6 +95,8 @@ export default function App() {
   // Lines stays mounted the same way, keeping its open file and its place.
   const [linesOpened, setLinesOpened] = useState(false);
   if (state?.screen === "lines" && !linesOpened) setLinesOpened(true);
+  // A file another page asked Lines to show; each request opens it again.
+  const [linesRequest, setLinesRequest] = useState<{ file: string }>();
   // Project tabs and requests belong to one game; switching starts fresh.
   const [owner, setOwner] = useState(project?.id);
   if (owner !== project?.id) {
@@ -105,6 +107,7 @@ export default function App() {
     setMethodOpen(false);
     setCompareOpened(state?.screen === "compare");
     setLinesOpened(state?.screen === "lines");
+    setLinesRequest(undefined);
   }
   if (askMethod && project) {
     setAskMethod(false);
@@ -183,6 +186,10 @@ export default function App() {
   const openSettings = (section?: SettingsSection) => {
     if (section) setSettingsRequest({ section });
     void navigate("settings");
+  };
+  const openLines = (file: string) => {
+    setLinesRequest({ file });
+    void navigate("lines");
   };
   const openGuide = (section?: GuideSection) => {
     setGuideRequest({ section });
@@ -537,6 +544,7 @@ export default function App() {
                       opening={action.busy}
                       settings={openSettings}
                       openProject={openProject}
+                      openLines={openLines}
                       intent={intent}
                       intentHandled={() => setIntent(null)}
                     />
@@ -591,6 +599,7 @@ export default function App() {
                           key={project.id}
                           project={project}
                           visible={state?.screen === "lines"}
+                          show={linesRequest}
                           openTranslation={() => openTranslation()}
                           openGuided={openGuided}
                         />

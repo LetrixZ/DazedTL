@@ -46,7 +46,7 @@ source dropped is said on the line it was made on (`dropped`).
 import copy
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -114,6 +114,22 @@ _ROLES = {
     "nickname change": "Nickname change",
     "profile change": "Profile change",
 }
+# What type each line is, by its kind, as Lines' Type menu names it, in the
+# menu's order; a code line's type is its family's name (_FAMILIES), listed
+# after these.
+_TYPES = {
+    "message": "Messages (401)",
+    "scroll": "Scrolling text (405)",
+    "choice": "Choices (102)",
+    "help": "Choice help",
+    "name change": "Name changes (320)",
+    "nickname change": "Nickname changes (324)",
+    "profile change": "Profile changes (325)",
+    "map name": "Map names",
+    "label": "Note labels",
+    "database field": "Database text",
+    "system term": "System terms",
+}
 # The heading each phase's files list under, as Translate names its tasks.
 _SECTIONS = {"database": "Database", "dialogue": "Maps & events"}
 
@@ -125,14 +141,16 @@ def _words(key):
     return text[:1].upper() + text[1:].lower()
 
 
-def _named(owner, what, place):
+def _named(owner, what, place, *, translated=False):
     """An event, troop or entry by its number in words, such as EV003 from
     the *what* `EV{:03}`, after the name it keeps in the game's own
-    language. Its number is its own ID, which a VX Ace map's list of events
-    doesn't hold it at, or its *place* where it has none."""
+    language, or with *translated* the name the copy holds, as a database
+    entry's translated name reads. Its number is its own ID, which a VX Ace
+    map's list of events doesn't hold it at, or its *place* where it has
+    none."""
     name, number = "", place
     if isinstance(owner, dict):
-        kept = owner.get("_original")
+        kept = None if translated else owner.get("_original")
         name = (kept.get("name") if isinstance(kept, dict) else None) or owner.get(
             "name"
         )
@@ -172,7 +190,7 @@ def _where(name, document, line):
     if "list" in path[1:]:
         what = "Troop {}" if page else "Common event {}"
         return _named(entry, what, path[0]) + page, role
-    return role or _words(path[-1]), _named(entry, "{}", path[0])
+    return role or _words(path[-1]), _named(entry, "{}", path[0], translated=True)
 
 
 def _pointer(path):
@@ -628,6 +646,17 @@ class GuidedLines(LineReader):
             raise ValueError("Lines doesn't list this file.")
         return self._kept(name)[1]
 
+    def types(self):
+        """The types Lines' Type menu offers across files, in its order:
+        each kind of line, then each family of code lines Other event text
+        reads now (_code_settings)."""
+        settings = self._code_settings()[0]
+        return [*_TYPES.values()] + [
+            label
+            for key, label in zip(event_text.CODES, event_text.LABELS, strict=True)
+            if settings.get(key) is True
+        ]
+
     def code(self, name):
         """How many of rows(name) are code lines, {"lines", "translated"},
         which count apart from the file's own lines; None of a file with
@@ -717,10 +746,11 @@ class GuidedLines(LineReader):
                     ],
                 )
             )
-            # A line holding only a name, its speech empty or out of scope,
-            # shows the name itself.
+            # A line's name box or nameplate heads its text as the game
+            # holds it, codes and all; a line holding only a name, its
+            # speech empty or out of scope, shows the name as its text.
             texts = [unit for unit in members if not unit["names"]] or members
-            speakers = [unit["speaker"] for unit in members if unit["speaker"]]
+            names = [unit for unit in members if unit not in texts]
             scene, role = members[0]["where"]
             translated = [unit["translation"] for unit in texts]
             rows.append(
@@ -728,7 +758,16 @@ class GuidedLines(LineReader):
                     "id": texts[0]["id"],
                     "file": name,
                     "scene": scene,
-                    "label": speakers[0] if speakers else role,
+                    "label": role,
+                    "name": {
+                        "source": "\n".join(unit["source"] for unit in names),
+                        "translation": None
+                        if any(unit["translation"] is None for unit in names)
+                        else "\n".join(unit["translation"] for unit in names),
+                    }
+                    if names
+                    else None,
+                    "type": _TYPES[members[0]["line"]],
                     "family": None,
                     "source": "\n".join(unit["source"] for unit in texts),
                     "translation": None
@@ -768,7 +807,8 @@ class GuidedLines(LineReader):
         carried as *file_copy*'s document (file_lines `code`), as rows in
         file order, each with where it sits in play order, its value's path
         and what its reason asks (reasons()). Its ID names its value as a
-        line's does: by its place in the game's original file (_copy())."""
+        line's does: by its place in the game's original file (_copy()),
+        numbered after the first where more lines read the value."""
         settings = self._code_settings()[0]
         sourced = file_copy
         if b'"_original"' not in raw:
@@ -794,18 +834,27 @@ class GuidedLines(LineReader):
             else "Skip already translated text is off",
         )
         found = []
+        # Two handlers may read one value, such as an MV plugin command's
+        # text and the popup in it: its next lines' IDs add #2, #3 and on.
+        seen = Counter()
         for line in lines:
             scene, _role = _where(name, document, _Shown((line.path,), "code"))
             translated = line.state == "translated"
+            identity = f"{name}#{_pointer(file_copy.place(line.path))}"
+            seen[identity] += 1
+            if seen[identity] > 1:
+                identity += f"#{seen[identity]}"
             found.append(
                 (
                     _order(line.command),
                     line.path,
                     {
-                        "id": f"{name}#{_pointer(file_copy.place(line.path))}",
+                        "id": identity,
                         "file": name,
                         "scene": scene,
                         "label": line.label,
+                        "name": None,
+                        "type": _FAMILIES[line.family],
                         "family": _FAMILIES[line.family],
                         "source": line.source,
                         "translation": line.text
@@ -901,9 +950,29 @@ class GuidedLines(LineReader):
         )
         return problems
 
-    def idle(self):
-        """Refuses while a run or tool operation is working on the game."""
+    def idle(self, translations=()):
+        """Refuses while a run or tool operation is working on the game, or
+        while the provider may still answer a run that writes a file the
+        *translations*, by ID, go into (at_provider): collecting that run
+        would replace them, or they its paid replies."""
         self.guided.idle(self.project_id)
+        units = self._units()
+        for name in sorted({units[identity]["file"] for identity in translations}):
+            if self.at_provider(name):
+                raise ValueError(
+                    f"{name} is with the provider in a run that hasn't answered "
+                    "yet, so its lines can't be imported now. Import once the "
+                    "run ends."
+                )
+
+    def at_provider(self, name):
+        """Whether the provider may still answer a run that writes the file
+        *name*: a run of any task holding the file still at work or watched
+        at the provider (FileRuns `writing`), or a request of uncertain
+        outcome holding one of its lines (left_reason `at_provider`)."""
+        return self._runs.writing(name) or any(
+            left_reason.at_provider(reason) for reason in self.reasons(name)
+        )
 
     def save(self, translations, _name):
         """Writes *translations* into their files' working copies, each file
@@ -921,6 +990,8 @@ class GuidedLines(LineReader):
                 written[name] = engine_json(
                     write_units(before, rows, name, self.pair["target"], self.reading)
                 )
+        # A stopped run of these files would write its output over them.
+        self.guided.batch_monitor.retire(self.native, list(written))
         prepared = [name for name in written if not self.inputs.saved("files", name)]
         if prepared:
             self.inputs.prepare(prepared)

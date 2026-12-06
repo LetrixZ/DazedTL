@@ -1477,6 +1477,10 @@ def routes(app):
         app.translation.checkpoints,
         lambda value, _params: value,
     )
+    methods["project_runs"] = (
+        app.translation.runs,
+        lambda value, _params: value,
+    )
     for name, function in (
         ("export", app.exchange.export),
         ("preview", app.exchange.preview),
