@@ -1253,7 +1253,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "replaces_sha256"):
             accept(second, earlier, saved["translations"])
         stranger = {**earlier, "fingerprint": "f" * 64}
-        with self.assertRaisesRegex(ValueError, "bind translations"):
+        with self.assertRaisesRegex(ValueError, "match this request's fingerprint"):
             accept(second, stranger, corrected, value["result_sha256"])
         with self.assertRaisesRegex(ValueError, "Unknown request ID"):
             accept(second, {**stranger, "id": "z/1"}, corrected, value["result_sha256"])
