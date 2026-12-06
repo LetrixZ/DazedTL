@@ -297,6 +297,16 @@ def _step(qa, native, focus, assistant) -> str:
     return "review"
 
 
+def _open_question_summary(row: dict[str, Any]) -> dict[str, str]:
+    """Compact identity and summary of an open QA question for status."""
+    return {
+        "id": str(row["id"]),
+        "reason": str(row.get("reason") or ""),
+        "current": str(row.get("current") or ""),
+        "proposal": str(row.get("proposal") or ""),
+    }
+
+
 def _next(qa, native, step) -> str:
     """What the assistant does next at the *step* of its review (_step), the
     next of `qa --status` before what its other lists add."""
@@ -896,9 +906,14 @@ class TextQA:
             raise ValueError("This task's findings are already applied.")
         waiting = [row for row in qa["questions"] if "choice" not in row]
         if waiting:
+            listed = "; ".join(
+                f"{row['id']} ({row['reason']})" if row.get("reason") else str(row["id"])
+                for row in waiting[:5]
+            )
+            more = f" (+{len(waiting) - 5} more)" if len(waiting) > 5 else ""
             raise ValueError(
                 f"{len(waiting)} question(s) wait for the user's choice in DazedTL's "
-                "Text QA task; apply follows their answers."
+                f"Text QA task ({listed}{more}); apply follows their answers."
             )
         chosen = [row["id"] for row in qa["findings"] if not row.get("state")]
         proposals = [
@@ -1213,6 +1228,11 @@ class TextQA:
             "applied": qa["applied"],
             "findings": len(qa["findings"]),
             "questions": len(waiting),
+            **(
+                {"open_questions": [_open_question_summary(row) for row in waiting]}
+                if waiting
+                else {}
+            ),
             "message": qa["message"],
             "next": following,
             "progress": qa["status"],

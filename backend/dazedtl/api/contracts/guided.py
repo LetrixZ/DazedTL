@@ -472,6 +472,15 @@ class QaOutside(TypedDict):
     ]
 
 
+class QaOpenQuestion(TypedDict):
+    """Summary of an open question waiting for the user's choice."""
+
+    id: str
+    reason: str
+    current: str
+    proposal: str
+
+
 class TextQaStatus(TypedDict):
     """Where the game's text QA stands, for the assistant's project helper."""
 
@@ -482,6 +491,12 @@ class TextQaStatus(TypedDict):
     applied: bool
     findings: Annotated[int, "Findings with a correction."]
     questions: Annotated[int, "Open playtest or context questions."]
+    open_questions: NotRequired[
+        Annotated[
+            list[QaOpenQuestion],
+            "Open questions with their identity and summary for --choose.",
+        ]
+    ]
     message: str
     next: Annotated[str, "The step to run next."]
     progress: Annotated[dict[str, object], "The engine's checkpoint status."]

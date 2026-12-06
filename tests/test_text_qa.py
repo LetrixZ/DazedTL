@@ -127,13 +127,35 @@ class TextQATests(unittest.TestCase):
                 "applied": False,
                 "message": "",
                 "findings": [{"id": "QA-0001"}, {"id": "QA-0002"}],
-                "questions": [{"id": "Map001.json#/1", "proposal": "Better."}],
+                "questions": [
+                    {
+                        "id": "Map001.json#/1",
+                        "reason": "Awkward phrasing",
+                        "current": "Old.",
+                        "proposal": "Better.",
+                    }
+                ],
                 "status": {"stage": "complete"},
             }
             guided, calls = fake_guided(folder, qa)
             service = TextQA(guided)  # type: ignore[arg-type]
+            # Status lists open questions with their identity and summary.
+            st = service.run("project", "status")
+            self.assertEqual(
+                st["open_questions"],
+                [
+                    {
+                        "id": "Map001.json#/1",
+                        "reason": "Awkward phrasing",
+                        "current": "Old.",
+                        "proposal": "Better.",
+                    }
+                ],
+            )
             # An open question waits for the user's answer, given in the app.
-            with self.assertRaisesRegex(ValueError, "user's choice"):
+            with self.assertRaisesRegex(
+                ValueError, r"user's choice.*Map001\.json#/1 \(Awkward phrasing\)"
+            ):
                 service.run("project", "apply")
             service.run("project", "choose", question="Map001.json#/1", choice="use")
             # The task keeps the answer, where its ledger reads it.
