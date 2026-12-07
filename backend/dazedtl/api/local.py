@@ -19,6 +19,16 @@ from dazedtl.translation.helper_command import CONNECTION
 # orchestrator reach it.
 AGENT_METHODS = frozenset(
     {
+        "project_locate",
+        "project_operation",
+        "project_lines_files",
+        "project_lines",
+        "project_line",
+        "project_line_save",
+        "project_data_patches",
+        "project_data_patch_set",
+        "project_data_patch_remove",
+        "project_data_patches_apply",
         "images_state",
         "images_list",
         "images_preview",

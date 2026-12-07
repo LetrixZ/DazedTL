@@ -142,8 +142,7 @@ A Guided file's rows are the lines this counts, its status and count the Transla
 Assistant-led and Manual count units by group from accepted results, a few groups per read on a large game ([GroupTranslations](../backend/dazedtl/translation/unit_results.py)).
 A line left says why by one rule ([left_reason](../backend/dazedtl/translation/left_reason.py)): Guided from its file's last run ([line_record](../backend/dazedtl/compatibility/line_record.py)), others from their jobs ([unit_reasons](../backend/dazedtl/translation/unit_reasons.py)).
 
-Lines saves a Guided line's edit through [hand_edits](../backend/dazedtl/translation/hand_edits.py): every writer of translated text keeps it (`hold`), and no reader counts its line left (`keeping` in source_text).
-Assistant-led and Manual save theirs through [unit_edits](../backend/dazedtl/translation/unit_edits.py), one record per method: a located unit is written into the game as one checkpoint, others wait as receipts that results give and the injection writes, and no run sends an edited unit.
+Lines saves Guided edits via [hand_edits](../backend/dazedtl/translation/hand_edits.py) (`hold`), Assistant-led and Manual via [unit_edits](../backend/dazedtl/translation/unit_edits.py) (located units write as one checkpoint, others wait for injection), and non-text `data/*.json` overrides in `.dazedtl/data-patches.json` ([data_patches](../backend/dazedtl/engine/util/data_patches.py)), re-applied after writers and skipping conflicts.
 
 ### Apply and release
 

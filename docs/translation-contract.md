@@ -6,8 +6,7 @@ No API credentials belong in adapter files or prompts.
 
 ## Project helper
 
-The assistant runs the generated command prefix with `scripts/project.py`, which talks only to the running app's authenticated loopback endpoint, never through a proxy or redirect.
-Keep DazedTL open; once reopened, the command resumes saved state.
+The assistant runs the generated command prefix with `scripts/project.py`, talking only to the running app's authenticated loopback endpoint, never through a proxy or redirect. Keep DazedTL open; reopening resumes saved state.
 
 - The pasted session orchestrates: `orchestrate` names the next phase and its worker's one-line prompt; the worker gets its steps from `brief --phase`, ending with `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)).
 - A worker starts with `state`, which reports the portable options, Git state, whether the original game files are recorded, saved progress, drafts, frozen runs and any run that needs recovery.
@@ -20,12 +19,14 @@ The helper also drives the app's tasks:
 
 | Command | What it does |
 | --- | --- |
-| `plugins` | Reads the active Plugin files request; `--continue-request ID` checks the saved report and returns the next request, until every plugin file is done and every label Text QA found too long is shortened or kept. `--capture` plays the game with the working copies and shows how each label draws. |
-| `images` | Runs Assistant-led's Images steps, `--scan`, `--investigate`, `--translate` and `--apply`, and `--status` names the next; they wait for operations, not runs. Archive images decode into the folder `--scan --root` names. |
-| `qa` | Text QA: `--prepare` prepares or resumes its task, whose README its coordinator follows; `--apply` applies findings (`--wait` for the user's answers) as a checkpoint on RPG Maker MV/MZ and VX Ace, or elsewhere as correction receipts to inject ([units_qa](../backend/dazedtl/translation/units_qa.py)); `--undo`/`--apply-again` undo or redo one. Off RPG Maker, or with Checks only, `--check` runs text-only checks. |
+| `plugins` | Reads Plugin files requests; `--continue-request ID` checks the saved report and returns the next request until every file and squeezed label is done. `--capture` shows how shortened labels draw. |
+| `images` | Runs Assistant-led Images (`--scan`, `--investigate`, `--translate`, `--apply`; `--status` names the next); `--scan --root` decodes archive images there. |
+| `qa` | Text QA: `--prepare` prepares/resumes, `--apply` (`--wait` for user answers) checkpoints RPG Maker or writes correction receipts ([units_qa](../backend/dazedtl/translation/units_qa.py)), `--undo`/`--apply-again` undo or redo, `--check` runs text-only checks. |
 | `playtest` | The release playtest for MV/MZ: `--run` plays the game in a hidden window, `--stops FILE` adds places to visit, and `--fix` writes the fixes plugin only once a play with it breaks nothing new. |
 | `launch-check` | Starts the game as its player does and reports what it showed: `--step untouched`, `canary` or `final`; nothing waits for one. `--text` names text to look for, `--looked` what the picture showed; an unchanged step answers from its record, `--again` looks anew; `--problem` shows the user a build problem ([launch_gate](../backend/dazedtl/translation/launch_gate.py)). |
 | `screen-proof` / `visual-qa` | Hidden-display/desktop copy runs ([screen_proof](../backend/dazedtl/translation/screen_proof.py), [visual_qa](../backend/dazedtl/translation/visual_qa.py)). |
+| `lines` | `files`, `search`, `get`, `set`: edits Lines with checkpoints (`--game <path>` resolves `--workspace`/`--project`). |
+| `patches` | `list`, `set`, `remove`, `apply`: `.dazedtl/data-patches.json` non-text `data/*.json` overrides, re-applied after writers. |
 
 ### Sandboxed connections
 

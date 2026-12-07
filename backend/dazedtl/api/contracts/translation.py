@@ -1344,3 +1344,53 @@ class TranslationResults(TypedDict):
     path: str
     translated: int
     missing: dict[str, int]
+
+
+class ProjectLocated(TypedDict):
+    """Project metadata resolved from a game directory path."""
+
+    project_id: str
+    name: str
+    method: str
+    source: str
+
+
+class DataPatch(TypedDict):
+    """One deterministic JSON override in ``.dazedtl/data-patches.json``."""
+
+    id: str
+    file: str
+    pointer: str
+    value: object
+    expected: NotRequired[object]
+    note: NotRequired[str]
+
+
+class DataPatchApplied(TypedDict):
+    id: str
+    file: str
+    pointer: str
+    changed: bool
+
+
+class DataPatchConflict(TypedDict):
+    id: str
+    file: str
+    pointer: str
+    reason: str
+    message: str
+    expected: NotRequired[object]
+    actual: NotRequired[object]
+
+
+class DataPatchesList(TypedDict):
+    patches: list[DataPatch]
+
+
+class DataPatchApplyResult(TypedDict):
+    applied: list[DataPatchApplied]
+    unchanged: list[DataPatchApplied]
+    conflicts: list[DataPatchConflict]
+    files: list[str]
+    checkpoint: str | None
+    patch: NotRequired[DataPatch]

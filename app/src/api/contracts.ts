@@ -2631,6 +2631,54 @@ export type TranslationResults = {
   missing: Record<string, number>;
 };
 
+/** Project metadata resolved from a game directory path. */
+export type ProjectLocated = {
+  project_id: string;
+  name: string;
+  method: string;
+  source: string;
+};
+
+/** One deterministic JSON override in ``.dazedtl/data-patches.json``. */
+export type DataPatch = {
+  id: string;
+  file: string;
+  pointer: string;
+  value: unknown;
+  expected?: unknown;
+  note?: string;
+};
+
+export type DataPatchApplied = {
+  id: string;
+  file: string;
+  pointer: string;
+  changed: boolean;
+};
+
+export type DataPatchConflict = {
+  id: string;
+  file: string;
+  pointer: string;
+  reason: string;
+  message: string;
+  expected?: unknown;
+  actual?: unknown;
+};
+
+export type DataPatchesList = {
+  patches: DataPatch[];
+};
+
+export type DataPatchApplyResult = {
+  applied: DataPatchApplied[];
+  unchanged: DataPatchApplied[];
+  conflicts: DataPatchConflict[];
+  files: string[];
+  checkpoint: string | null;
+  patch?: DataPatch;
+};
+
 export type SourceLanguage = "Japanese" | "English";
 
 export type PreferenceValues = {
@@ -3786,6 +3834,31 @@ export type ProjectRequest = {
   project_id: string;
 };
 
+export type ProjectLocateRequest = {
+  path: string;
+};
+
+export type ProjectOperationRequest = {
+  project_id: string;
+  operation_id: string;
+};
+
+export type DataPatchSetRequest = {
+  project_id: string;
+  patch: Record<string, unknown>;
+  apply?: boolean;
+};
+
+export type DataPatchRemoveRequest = {
+  project_id: string;
+  id: string;
+};
+
+export type DataPatchApplyRequest = {
+  project_id: string;
+  files?: string[] | null;
+};
+
 export type LocateProjectRequest = {
   project_id: string;
   source: string;
@@ -4901,10 +4974,25 @@ export type RpcContract = {
     request: RunDiagnosticsRequest;
     response: RunDiagnostics;
   };
+  project_locate: { request: ProjectLocateRequest; response: ProjectLocated };
+  project_operation: { request: ProjectOperationRequest; response: Job };
   project_lines_files: { request: ProjectRequest; response: LinesFiles };
   project_lines: { request: LinesRequest; response: LinesRows };
   project_line: { request: LineRequest; response: LineEditor };
   project_line_save: { request: LineSaveRequest; response: LineSave };
+  project_data_patches: { request: ProjectRequest; response: DataPatchesList };
+  project_data_patch_set: {
+    request: DataPatchSetRequest;
+    response: DataPatchApplyResult;
+  };
+  project_data_patch_remove: {
+    request: DataPatchRemoveRequest;
+    response: DataPatchesList;
+  };
+  project_data_patches_apply: {
+    request: DataPatchApplyRequest;
+    response: DataPatchApplyResult;
+  };
   manual_load: { request: TranslationFileRequest; response: ManualLoad };
   manual_example: {
     request: TranslationFileRequest;
@@ -5246,6 +5334,11 @@ export const ACTIONS = {
   line_edit: {
     label: "Edit a line",
     family: "background",
+    reports_outcome: false,
+  },
+  data_patch: {
+    label: "Apply data patches",
+    family: "helper",
     reports_outcome: false,
   },
   full_estimate: {

@@ -96,6 +96,8 @@ from dazedtl.api.contracts.translation import (
     BackupCatalog,
     CheckpointChanges,
     CheckpointTimeline,
+    DataPatchApplyResult,
+    DataPatchesList,
     GameUpdateStatus,
     HookProbes,
     LaunchCheckReply,
@@ -108,6 +110,7 @@ from dazedtl.api.contracts.translation import (
     ManualLoad,
     PhaseReply,
     PreparedHandoff,
+    ProjectLocated,
     ProjectOptions,
     ReleaseInspection,
     ReleasePreview,
@@ -152,6 +155,31 @@ class Method:
 
 class ProjectRequest(TypedDict):
     project_id: str
+
+
+class ProjectLocateRequest(TypedDict):
+    path: str
+
+
+class ProjectOperationRequest(TypedDict):
+    project_id: str
+    operation_id: str
+
+
+class DataPatchSetRequest(TypedDict):
+    project_id: str
+    patch: dict[str, object]
+    apply: NotRequired[bool]
+
+
+class DataPatchRemoveRequest(TypedDict):
+    project_id: str
+    id: str
+
+
+class DataPatchApplyRequest(TypedDict):
+    project_id: str
+    files: NotRequired[list[str] | None]
 
 
 class LocateProjectRequest(TypedDict):
@@ -1259,11 +1287,18 @@ METHODS: dict[str, Method] = {
     ),
     # The Lines page: its files, one file's lines and a search across them
     # (translation/exchange), each asked for, never polled.
+    "project_locate": Method(ProjectLocateRequest, ProjectLocated, refresh=False),
+    "project_operation": Method(ProjectOperationRequest, Job, refresh=False),
     "project_lines_files": Method(ProjectRequest, LinesFiles, refresh=False),
     "project_lines": Method(LinesRequest, LinesRows, refresh=False),
     # A line's editor, and its save, which starts a tool operation.
     "project_line": Method(LineRequest, LineEditor, refresh=False),
     "project_line_save": Method(LineSaveRequest, LineSave),
+    # Deterministic post-Apply JSON overrides (.dazedtl/data-patches.json).
+    "project_data_patches": Method(ProjectRequest, DataPatchesList, refresh=False),
+    "project_data_patch_set": Method(DataPatchSetRequest, DataPatchApplyResult),
+    "project_data_patch_remove": Method(DataPatchRemoveRequest, DataPatchesList),
+    "project_data_patches_apply": Method(DataPatchApplyRequest, DataPatchApplyResult),
     "manual_load": Method(TranslationFileRequest, ManualLoad),
     "manual_example": Method(
         TranslationFileRequest, TranslationFileExport, refresh=False

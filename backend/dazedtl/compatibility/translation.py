@@ -1172,6 +1172,7 @@ class TranslationEngine:
                 self.line_layout(root),
                 _file_corrections(root, output, corrections),
                 (edits or {}).get(relative.as_posix(), ()),
+                root=Path(root),
             )
             game.wrote(relative.as_posix())
         return {**result, "path": str(result["path"])}

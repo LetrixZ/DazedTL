@@ -10,7 +10,7 @@ from pathlib import Path
 from dazedtl import system
 from dazedtl.freshness import Basis, compare
 from dazedtl.projects import location
-from dazedtl.storage import exclusive, write_json
+from dazedtl.storage import exclusive, write_bytes, write_json
 from dazedtl.translation import publication
 from dazedtl.translation.files import (
     decode_json,
@@ -1214,9 +1214,11 @@ def _frozen(plan):
     # Each file's hash without the Text QA corrections an Apply keeps in it,
     # so those alone read as no later edit.
     qa_only = {}
+    patch_conflicts = []
     # An Apply, and a save of a line, which publishes its file as one does.
     applies = action in {"export_selected", hand_edits.ACTION}
     if applies:
+        from util import data_patches
         from util.qa.apply import _render_json_like, carry
         from util.qa.records import _set_pointer
         from util.rpgmaker_blocks import restore_conditions
@@ -1298,6 +1300,16 @@ def _frozen(plan):
                     if fitted is not None
                     else _render_json_like(output, document)
                 )
+            # Non-text / layout data patches keep their overrides after text writes.
+            patched, conflicts = data_patches.hold(root, name, document)
+            if conflicts:
+                patch_conflicts.extend(conflicts)
+            if patched:
+                fitted = (
+                    engine_json(document)
+                    if fitted is not None
+                    else _render_json_like(output, document)
+                )
             if fitted is not None:
                 candidates[(prefix / name).as_posix()] = fitted
                 written[name] = digest(fitted)
@@ -1313,6 +1325,7 @@ def _frozen(plan):
         # New Line widths: the translated text of the files DazedTL applied,
         # in the areas the widths changed, wherever a line no longer fits.
         # Files it never applied, such as ones translated by hand, stay.
+        from util import data_patches
         from util.len_originals import LISTED_MISFITS
 
         layout = fitting_layout(plan)
@@ -1339,6 +1352,13 @@ def _frozen(plan):
             # A line edited by hand keeps the rows it was typed with in a
             # window as wide as before.
             if hand_edits.hold(plan, name, document, layout):
+                fitted = engine_json(document, newline=raw.endswith(b"\n"))
+                if fitted == raw:
+                    fitted = None
+            patched, conflicts = data_patches.hold(root, name, document)
+            if conflicts:
+                patch_conflicts.extend(conflicts)
+            if patched:
                 fitted = engine_json(document, newline=raw.endswith(b"\n"))
                 if fitted == raw:
                     fitted = None
@@ -1456,10 +1476,19 @@ def _frozen(plan):
                     ) from exc
                 raise
             changed = {row["file"] for row in selected["operations"]}
+            from util import data_patches
+            from util.qa.apply import _render_json_like
+
             for name in changed:
-                candidates[(prefix / name).as_posix()] = project_path(
-                    scratch, name
-                ).read_bytes()
+                scratch_file = project_path(scratch, name)
+                raw = scratch_file.read_bytes()
+                document = decode_json(raw)
+                patched, conflicts = data_patches.hold(root, name, document)
+                if conflicts:
+                    patch_conflicts.extend(conflicts)
+                if patched:
+                    write_bytes(scratch_file, _render_json_like(raw, document))
+                candidates[(prefix / name).as_posix()] = scratch_file.read_bytes()
             if state["current"]:
                 # The game's text with this batch in it is the task's own, so
                 # its Apply or Undo leaves the task current; a batch on text
@@ -1502,6 +1531,8 @@ def _frozen(plan):
         )
     if action == "export_selected":
         plan["overwrite_runtime"] = True
+    if patch_conflicts:
+        plan["patch_conflicts"] = patch_conflicts
     plan["publication"] = frozen
     receipt = applied_receipt(folder)
     previous = receipt.get("files", {})
@@ -1602,9 +1633,14 @@ def run_undo(plan, log):
 
 def run_publication(plan, log):
     validate_publication(plan)
-    return publication.publish(
+    for conflict in plan.get("patch_conflicts") or ():
+        log(conflict["message"])
+    result = publication.publish(
         plan["folder"], plan["project"]["source"], plan["publication"], log
     )
+    if plan.get("patch_conflicts"):
+        result = {**result, "patch_conflicts": plan["patch_conflicts"]}
+    return result
 
 
 def validate_publication(plan):

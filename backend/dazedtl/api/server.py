@@ -41,6 +41,7 @@ from dazedtl.storage import WorkspaceLock
 from dazedtl.system import private_stdin
 from dazedtl.translation import derived, launch_check
 from dazedtl.translation.assistant_tasks import AssistantTasks
+from dazedtl.translation.data_patches import DataPatches
 from dazedtl.translation.exchange import Exchange
 from dazedtl.translation.files import read_json
 from dazedtl.translation.guided import Guided
@@ -108,6 +109,7 @@ class Application:
         )
         self.manual = Manual(self.translation)
         self.exchange = Exchange(self.translation, self.guided)
+        self.data_patches = DataPatches(self.projects, self.guided)
         self.images = ImageService(
             self.projects, self.translation, self.settings, self.backend
         )
@@ -1287,6 +1289,37 @@ class Application:
         self.guided.idle()
         return self.settings.remove_connection(revision, connection_id, unfinished)
 
+    def resolve_project(self, path):
+        resolved = Path(path).expanduser().resolve()
+        record = self.projects.at(resolved)
+        if record is None:
+            known = {p["id"] for p in self.projects.data["projects"]}
+            claimed = location.claimed(resolved, known)
+            if claimed:
+                record = self.projects.get(claimed)
+        if record is None:
+            raise ValueError(
+                f"No DazedTL project is registered for {resolved}. Open the game folder in DazedTL first."
+            )
+        return {
+            "project_id": record["id"],
+            "name": record.get("name") or resolved.name,
+            "method": working_method(record, True),
+            "source": record["source"],
+        }
+
+    def operation_status(self, project_id, operation_id):
+        record = self.projects.get(project_id)
+        allowed = {project_id}
+        if record.get("backend_id"):
+            allowed.add(record["backend_id"])
+        op = self.backend.operations.jobs.get(operation_id)
+        if op is None or op.get("project_id") not in allowed:
+            raise ValueError(
+                f"Operation {operation_id!r} was not found for this project."
+            )
+        return views.job(op)
+
 
 def routes(app):
     """Each method's handler and the view that shapes its result."""
@@ -1547,10 +1580,16 @@ def routes(app):
         lambda value, _params: value,
     )
     for name, function in (
+        ("locate", app.resolve_project),
+        ("operation", app.operation_status),
         ("lines_files", app.exchange.files),
         ("lines", app.exchange.rows),
         ("line", app.exchange.line),
         ("line_save", app.exchange.edit),
+        ("data_patches", app.data_patches.list),
+        ("data_patch_set", app.data_patches.set),
+        ("data_patch_remove", app.data_patches.remove),
+        ("data_patches_apply", app.data_patches.apply),
     ):
         methods["project_" + name] = (function, lambda value, _params: value)
     methods["manual_load"] = (app.manual.load, lambda value, _params: value)

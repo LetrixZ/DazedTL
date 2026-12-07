@@ -4,6 +4,7 @@
 import argparse
 import io
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -200,6 +201,197 @@ def wait_capture(workspace, params, result, minutes):
     return result
 
 
+def default_workspace():
+    """Default DazedTL workspace path matching Electron's userData/workspace."""
+    if os.environ.get("DAZEDTL_WORKSPACE"):
+        return Path(os.environ["DAZEDTL_WORKSPACE"]).expanduser().resolve()
+    if os.environ.get("DAZEDTL_PROFILE"):
+        return Path(os.environ["DAZEDTL_PROFILE"]).expanduser().resolve() / "workspace"
+    if os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData/Roaming"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    released = base / "DazedTL2"
+    prerelease = base / "DazedTLNext"
+    profile = prerelease if not released.exists() and prerelease.exists() else released
+    return profile / "workspace"
+
+
+def wait_operation(workspace, project_id, operation_id, minutes=10):
+    """Wait until a background operation finishes and return its job status."""
+    deadline = time.monotonic() + minutes * 60
+    pause = 0.25
+    while True:
+        job = call(
+            workspace,
+            "project_operation",
+            {"project_id": project_id, "operation_id": operation_id},
+        )
+        if job["status"] not in {"ready", "running", "waiting"}:
+            return job
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return job
+        time.sleep(min(pause, remaining))
+        pause = min(pause * 2, 1)
+
+
+def run_lines(args):
+    """Execute `lines` subcommands against the running DazedTL instance."""
+    base = {"project_id": args.project}
+    action = args.lines_command
+    if action == "files":
+        result = call(args.workspace, "project_lines_files", base)
+        while result.get("more"):
+            time.sleep(0.05)
+            result = call(args.workspace, "project_lines_files", base)
+        return result
+    if action == "search":
+        after = None
+        rows = []
+        last = None
+        while True:
+            last = call(
+                args.workspace,
+                "project_lines",
+                {
+                    **base,
+                    "file": args.file,
+                    "query": args.query,
+                    "untranslated": args.untranslated,
+                    "edited": args.edited,
+                    "after": after,
+                    "line_type": args.line_type,
+                },
+            )
+            rows.extend(last.get("rows", []))
+            after = last.get("next")
+            if not after:
+                break
+        return {**last, "rows": rows, "next": None, "left": 0}
+    if action == "get":
+        return call(
+            args.workspace,
+            "project_line",
+            {**base, "file": args.file, "line": args.id},
+        )
+    if action == "set":
+        view = call(
+            args.workspace,
+            "project_line",
+            {**base, "file": args.file, "line": args.id},
+        )
+        if view.get("locked"):
+            raise ValueError(view["locked"])
+        if args.remove:
+            parts = []
+        elif args.parts_file is not None:
+            raw_parts = json.loads(args.parts_file.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw_parts, list):
+                raise ValueError(
+                    "--parts-file must hold a JSON list of {id, text} objects."
+                )
+            by_id = {p["id"]: p for p in view["parts"]}
+            parts = [
+                {
+                    "id": item["id"],
+                    "text": item["text"],
+                    "loaded": item.get("loaded", by_id[item["id"]]["loaded"]),
+                }
+                for item in raw_parts
+            ]
+        else:
+            new_text = (
+                args.text_file.read_text(encoding="utf-8-sig")
+                if args.text_file is not None
+                else args.text
+            )
+            if args.part_id is not None:
+                matches = [p for p in view["parts"] if p["id"] == args.part_id]
+                if not matches:
+                    raise ValueError(f"Line {args.id!r} has no part {args.part_id!r}.")
+                target = matches[0]
+            elif len(view["parts"]) == 1:
+                target = view["parts"][0]
+            else:
+                non_name = [p for p in view["parts"] if not p.get("name")]
+                if len(non_name) == 1:
+                    target = non_name[0]
+                else:
+                    raise ValueError(
+                        "This line has multiple parts; pass --part-id or --parts-file."
+                    )
+            parts = [
+                {
+                    "id": part["id"],
+                    "text": new_text if part["id"] == target["id"] else part["text"],
+                    "loaded": part["loaded"],
+                }
+                for part in view["parts"]
+            ]
+        reply = call(
+            args.workspace,
+            "project_line_save",
+            {
+                **base,
+                "file": args.file,
+                "line": args.id,
+                "parts": parts,
+                "remove": bool(args.remove),
+            },
+        )
+        if reply.get("problem"):
+            missing = reply.get("missing") or []
+            suffix = f" (missing codes: {', '.join(missing)})" if missing else ""
+            raise ValueError(reply["problem"] + suffix)
+        if reply.get("operation"):
+            job = wait_operation(args.workspace, args.project, reply["operation"])
+            if job["status"] != "complete":
+                raise ValueError(job.get("message") or "Line save did not complete.")
+            return {**reply, "job": job}
+        return reply
+    raise ValueError(f"Unknown lines command: {action}")
+
+
+def run_patches(args):
+    """Execute `patches` subcommands against the running DazedTL instance."""
+    base = {"project_id": args.project}
+    action = args.patches_command
+    if action == "list":
+        return call(args.workspace, "project_data_patches", base)
+    if action == "set":
+        patch = {
+            "id": args.id,
+            "file": args.file,
+            "pointer": args.pointer,
+            "value": json.loads(args.value_json),
+        }
+        if args.expected_json is not None:
+            patch["expected"] = json.loads(args.expected_json)
+        if args.note is not None:
+            patch["note"] = args.note
+        return call(
+            args.workspace,
+            "project_data_patch_set",
+            {**base, "patch": patch, "apply": not args.no_apply},
+        )
+    if action == "remove":
+        return call(
+            args.workspace,
+            "project_data_patch_remove",
+            {**base, "id": args.id},
+        )
+    if action == "apply":
+        return call(
+            args.workspace,
+            "project_data_patches_apply",
+            {**base, "files": args.file or None},
+        )
+    raise ValueError(f"Unknown patches command: {action}")
+
+
 def main():
     # Assistants read this through a pipe, which Windows encodes in the ANSI
     # code page; game names and text need UTF-8 however the helper is started.
@@ -207,8 +399,12 @@ def main():
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workspace", required=True)
-    parser.add_argument("--project", required=True)
+    parser.add_argument("--workspace")
+    parser.add_argument("--project")
+    parser.add_argument(
+        "--game",
+        help="Game folder path: resolves --workspace and --project automatically",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("state")
     orchestrate = commands.add_parser(
@@ -866,8 +1062,69 @@ def main():
         help="The tool feedback instruction, or with --input, the feedback saved",
     )
     feedback.add_argument("--input")
+    lines_cmd = commands.add_parser(
+        "lines",
+        help="Search, inspect, and edit project lines (synced with Lines & checkpoints)",
+    )
+    lines_sub = lines_cmd.add_subparsers(dest="lines_command", required=True)
+    lines_sub.add_parser("files", help="List files available in Lines")
+    lines_search = lines_sub.add_parser("search", help="Search or list lines")
+    lines_search.add_argument("--file")
+    lines_search.add_argument("--query", default="")
+    lines_search.add_argument("--untranslated", action="store_true")
+    lines_search.add_argument("--edited", action="store_true")
+    lines_search.add_argument("--type", dest="line_type")
+    lines_get = lines_sub.add_parser("get", help="Inspect one line by file and ID")
+    lines_get.add_argument("--file", required=True)
+    lines_get.add_argument("--id", required=True)
+    lines_set = lines_sub.add_parser(
+        "set", help="Save or remove a validated hand edit on one line"
+    )
+    lines_set.add_argument("--file", required=True)
+    lines_set.add_argument("--id", required=True)
+    lines_text = lines_set.add_mutually_exclusive_group(required=True)
+    lines_text.add_argument("--text")
+    lines_text.add_argument("--text-file", type=Path)
+    lines_text.add_argument("--parts-file", type=Path)
+    lines_text.add_argument("--remove", action="store_true")
+    lines_set.add_argument("--part-id")
+    patches_cmd = commands.add_parser(
+        "patches",
+        help="Manage deterministic post-Apply JSON overrides in .dazedtl/data-patches.json",
+    )
+    patches_sub = patches_cmd.add_subparsers(dest="patches_command", required=True)
+    patches_sub.add_parser("list", help="List saved data patches")
+    patches_set = patches_sub.add_parser("set", help="Create or update a data patch")
+    patches_set.add_argument("--id", required=True)
+    patches_set.add_argument("--file", required=True)
+    patches_set.add_argument("--pointer", required=True)
+    patches_set.add_argument("--value-json", required=True)
+    patches_set.add_argument("--expected-json")
+    patches_set.add_argument("--note")
+    patches_set.add_argument("--no-apply", action="store_true")
+    patches_rm = patches_sub.add_parser("remove", help="Remove a saved data patch")
+    patches_rm.add_argument("--id", required=True)
+    patches_apply = patches_sub.add_parser(
+        "apply", help="Apply saved data patches to the game as a checkpoint"
+    )
+    patches_apply.add_argument("--file", action="append")
     args = parser.parse_args()
     try:
+        if args.command not in {"units-format", "plan-format"}:
+            if not args.workspace:
+                if args.game:
+                    args.workspace = str(default_workspace())
+                else:
+                    parser.error("--workspace or --game is required")
+            if not args.project:
+                if args.game:
+                    args.project = call(
+                        args.workspace,
+                        "project_locate",
+                        {"path": str(Path(args.game).expanduser().resolve())},
+                    )["project_id"]
+                else:
+                    parser.error("--project or --game is required")
         if args.command == "units-format":
             result = UNITS_EXAMPLE
         elif args.command == "plan-format":
@@ -888,6 +1145,10 @@ def main():
                     }
                 ],
             }
+        elif args.command == "lines":
+            result = run_lines(args)
+        elif args.command == "patches":
+            result = run_patches(args)
         else:
             params = {"project_id": args.project}
             method = "translation_" + args.command.replace("-", "_")

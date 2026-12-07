@@ -330,7 +330,13 @@ def fit_written(document, filename: str, layout) -> dict:
 
 
 def write_rpgmaker_json(
-    source: Path, translated: Path, output: Path, layout=None, corrections=(), edits=()
+    source: Path,
+    translated: Path,
+    output: Path,
+    layout=None,
+    corrections=(),
+    edits=(),
+    root: Path | None = None,
 ) -> dict:
     """Validate staged text and atomically write one file with preserved sources.
 
@@ -387,6 +393,21 @@ def write_rpgmaker_json(
         else 0
     )
     hold(result, list(edits), output.name, layout)
+    patch_conflicts: list[dict] = []
+    game_root = root
+    if game_root is None:
+        parent = output.resolve().parent
+        if parent.name.lower() == "data":
+            grandparent = parent.parent
+            game_root = (
+                grandparent.parent if grandparent.name.lower() == "www" else grandparent
+            )
+        elif parent.name.lower() == "ace_json":
+            game_root = parent.parent.parent
+    if game_root is not None:
+        from util import data_patches
+
+        _patched, patch_conflicts = data_patches.hold(game_root, output.name, result)
     split = [
         {"file": output.name, **row} for row in split_changes(source_doc, result)
     ]
@@ -402,6 +423,7 @@ def write_rpgmaker_json(
         "split_count": len(split),
         **({"text_qa_kept": kept} if kept else {}),
         **({"hand_edits_kept": held} if held else {}),
+        **({"data_patches_conflicts": patch_conflicts} if patch_conflicts else {}),
     }
 
 

@@ -488,6 +488,13 @@ ROWS = (
         stopped=EDIT_STOPPED,
     ),
     ActionSpec(
+        "data_patch",
+        "Apply data patches",
+        "helper",
+        stage="Check",
+        writes_text=True,
+    ),
+    ActionSpec(
         "full_estimate",
         "Estimate the translation cost",
         "background",

@@ -1,5 +1,5 @@
 {
-  "version": "88477b175e973512",
+  "version": "2c84583d751042da",
   "methods": {
     "workspace_snapshot": {
       "refresh": false,
@@ -461,6 +461,14 @@
       "refresh": false,
       "duringClose": false
     },
+    "project_locate": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "project_operation": {
+      "refresh": false,
+      "duringClose": false
+    },
     "project_lines_files": {
       "refresh": false,
       "duringClose": false
@@ -474,6 +482,22 @@
       "duringClose": false
     },
     "project_line_save": {
+      "refresh": true,
+      "duringClose": false
+    },
+    "project_data_patches": {
+      "refresh": false,
+      "duringClose": false
+    },
+    "project_data_patch_set": {
+      "refresh": true,
+      "duringClose": false
+    },
+    "project_data_patch_remove": {
+      "refresh": true,
+      "duringClose": false
+    },
+    "project_data_patches_apply": {
       "refresh": true,
       "duringClose": false
     },
