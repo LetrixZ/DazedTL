@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from dazedtl.engine.util.visual_qa import measure
 from PIL import Image, ImageDraw
@@ -112,6 +114,76 @@ class VisualQaMeasureTests(unittest.TestCase):
             )
             self.assertEqual(res["total"], 2)
             self.assertGreaterEqual(res["overflow_count"], 1)
+
+    def test_hook_labels_and_ocr_detect_untranslated_source_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean = root / "clean.png"
+            img = Image.new("RGB", (320, 240), (20, 20, 30))
+            ImageDraw.Draw(img).rectangle((40, 40, 200, 100), fill=(220, 220, 220))
+            img.save(clean)
+
+            blank = root / "blank.png"
+            Image.new("RGB", (320, 240), (0, 0, 0)).save(blank)
+
+            # Hooked label containing Japanese text -> auto:hook-untranslated.
+            hooked = measure.analyze_capture(
+                clean,
+                ocr=False,
+                hook_labels=[
+                    {
+                        "box": "dialog",
+                        "text": "こんにちは",
+                        "x": 10,
+                        "y": 10,
+                        "width": 100,
+                        "height": 24,
+                        "screen_width": 320,
+                        "screen_height": 240,
+                    },
+                    {
+                        "box": "ok",
+                        "text": "Continue",
+                        "x": 10,
+                        "y": 50,
+                        "width": 100,
+                        "height": 24,
+                        "screen_width": 320,
+                        "screen_height": 240,
+                    },
+                ],
+            )
+            self.assertEqual(
+                [f["source"] for f in hooked],
+                ["auto:hook-untranslated"],
+            )
+
+            # Synthetic Tesseract TSV -> grouped line bbox, ignores low conf and English.
+            tsv = (
+                "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+                "5\t1\t1\t1\t1\t1\t10\t20\t30\t18\t85.0\t魔\n"
+                "5\t1\t1\t1\t1\t2\t42\t20\t30\t18\t90.0\t法\n"
+                "5\t1\t1\t1\t2\t1\t10\t50\t40\t18\t15.0\t低\n"
+                "5\t1\t1\t1\t3\t1\t10\t80\t80\t18\t95.0\tSettings\n"
+            )
+            ocr_faults = measure.analyze_capture(clean, ocr_tsv=tsv)
+            ocr_hits = [f for f in ocr_faults if f["source"] == "auto:ocr-untranslated"]
+            self.assertEqual(len(ocr_hits), 1)
+            self.assertEqual(
+                ocr_hits[0]["bbox"],
+                {"x": 10, "y": 20, "width": 62, "height": 18},
+            )
+            self.assertIn("魔法", ocr_hits[0]["description"])
+
+            # Blank frames skip OCR even when ocr_tsv is supplied.
+            blank_faults = measure.analyze_capture(blank, ocr_tsv=tsv)
+            self.assertFalse(
+                any(f["source"] == "auto:ocr-untranslated" for f in blank_faults)
+            )
+
+            # Missing tesseract binary degrades cleanly to [].
+            with patch.object(shutil, "which", return_value=None):
+                self.assertEqual(measure._detect_ocr_untranslated(clean), [])
 
 
 if __name__ == "__main__":

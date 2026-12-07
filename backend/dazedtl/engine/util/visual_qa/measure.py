@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image, ImageChops, ImageFont, ImageStat
+from util import system
+from util.source_text import source_left
 
 FALLBACK_FONTS = [
     r"C:\Windows\Fonts\arial.ttf",
@@ -411,6 +414,16 @@ def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]
                     "fix": "text-qa",
                 }
             )
+        if text and source_left(text):
+            faults.append(
+                {
+                    "kind": "untranslated",
+                    "severity": "blocking",
+                    "source": "auto:hook-untranslated",
+                    "description": f"[{box}] Untranslated source text at ({x},{y} {w}x{h}px): {text[:60]}",
+                    "fix": "text-qa",
+                }
+            )
         rects.append((box, text, x, y, w, h))
 
     # Pairwise overlap across distinct boxes.
@@ -435,11 +448,99 @@ def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]
     return faults
 
 
+def _detect_ocr_untranslated(
+    build_png: str | Path,
+    *,
+    ocr_tsv: str | None = None,
+    min_conf: float = 40.0,
+) -> list[dict[str, Any]]:
+    """Run local Tesseract (if available) or parse *ocr_tsv* for leftover source text."""
+    if ocr_tsv is None:
+        tesseract = shutil.which("tesseract")
+        if not tesseract:
+            return []
+        try:
+            proc = system.run(
+                [tesseract, str(build_png), "stdout", "-l", "jpn+eng", "--psm", "6", "tsv"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+        except (OSError, ValueError):
+            return []
+        if proc.returncode != 0 or not proc.stdout:
+            return []
+        tsv_text = proc.stdout
+    else:
+        tsv_text = ocr_tsv
+
+    lines = tsv_text.splitlines()
+    if not lines:
+        return []
+    header = lines[0].split("\t")
+    needed = ("block_num", "par_num", "line_num", "left", "top", "width", "height", "conf", "text")
+    if any(col not in header for col in needed):
+        return []
+    idx = {col: header.index(col) for col in needed}
+
+    grouped: dict[tuple[str, str, str], list[tuple[int, int, int, int, str]]] = {}
+    for raw in lines[1:]:
+        fields = raw.split("\t")
+        if len(fields) != len(header):
+            continue
+        text = fields[idx["text"]].strip()
+        if not text:
+            continue
+        try:
+            conf = float(fields[idx["conf"]])
+            x = int(float(fields[idx["left"]]))
+            y = int(float(fields[idx["top"]]))
+            w = int(float(fields[idx["width"]]))
+            h = int(float(fields[idx["height"]]))
+        except ValueError:
+            continue
+        if conf < min_conf or not source_left(text):
+            continue
+        key = (
+            fields[idx["block_num"]],
+            fields[idx["par_num"]],
+            fields[idx["line_num"]],
+        )
+        grouped.setdefault(key, []).append((x, y, x + max(0, w), y + max(0, h), text))
+
+    faults: list[dict[str, Any]] = []
+    for words in grouped.values():
+        x0 = min(item[0] for item in words)
+        y0 = min(item[1] for item in words)
+        x1 = max(item[2] for item in words)
+        y1 = max(item[3] for item in words)
+        bw, bh = x1 - x0, y1 - y0
+        snippet = "".join(item[4] for item in words)
+        faults.append(
+            {
+                "kind": "untranslated",
+                "severity": "blocking",
+                "source": "auto:ocr-untranslated",
+                "description": f"OCR detected untranslated text at ({x0},{y0} {bw}x{bh}px): {snippet[:60]}",
+                "fix": "text-qa",
+                "bbox": {"x": x0, "y": y0, "width": bw, "height": bh},
+            }
+        )
+        if len(faults) >= 10:
+            break
+    return faults
+
+
 def analyze_capture(
     build_png: str | Path,
     original_png: str | Path | None = None,
     prev_png: str | Path | None = None,
     hook_labels: list[dict[str, Any]] | None = None,
+    *,
+    ocr: bool = True,
+    ocr_tsv: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run automated pixel + hooked-geometry fault checks on a captured screen."""
     build_img = Image.open(build_png).convert("RGB")
@@ -461,6 +562,8 @@ def analyze_capture(
     faults.extend(_detect_tofu_boxes(build_arr))
     if hook_labels:
         faults.extend(_check_hook_labels(hook_labels))
+    if ocr and not any(f["source"] == "auto:blank" for f in faults):
+        faults.extend(_detect_ocr_untranslated(build_png, ocr_tsv=ocr_tsv))
     return faults
 
 

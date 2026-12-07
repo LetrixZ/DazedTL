@@ -33,6 +33,7 @@ from pathlib import Path
 
 LABELS = ("screen", "box", "text", "x", "y", "width", "height", "screen_width", "screen_height")
 MESSAGES = ("kind", "key", "box", "text", "width", "room")
+_SOURCE_JP = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 
 
 def unescape(value):
@@ -113,6 +114,9 @@ def faults(build, original=None):
                 seen.add((a, b))
                 said.append(f"overlap\t{screen}\t{key[0]} / {key[1]}\t{across:.0f} px\t{a!r} / {b!r}")
         for row in rows:
+            if _SOURCE_JP.search(row["text"]) and ("untranslated", screen, row["box"], row["text"]) not in seen:
+                seen.add(("untranslated", screen, row["box"], row["text"]))
+                said.append(f"untranslated\t{screen}\t{row['box']}\t{row['text']!r}")
             bottom = row["y"] + row["height"]
             if bottom > max(row["screen_height"], reach[row["box"]]) and row["y"] < row["screen_height"] + row["height"] * 3:
                 if (row["text"],) not in seen:
