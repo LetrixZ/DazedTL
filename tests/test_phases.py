@@ -440,6 +440,362 @@ class Phases(unittest.TestCase):
         self.assertIn("sequentially, one after another", seq_setup)
         self.assertNotIn("cannot run concurrently, report the\n   blocker", seq_setup)
 
+    def test_finish_check_preserves_holder_on_refusal_and_runs_after_release_guard(
+        self,
+    ):
+        """Catches a refused exit gate releasing the worker or bypassing a release."""
+        name = self.move()["start"][0]["worker"]
+        self.take("preparation", name)
+        called = 0
+
+        def fail():
+            nonlocal called
+            called += 1
+            raise ValueError("missing step")
+
+        with self.assertRaisesRegex(ValueError, "missing step"):
+            phases.finish(
+                self.workspace,
+                "game",
+                "preparation",
+                OPTIONS,
+                worker=name,
+                check=fail,
+            )
+        # Worker still holds the phase and can finish once the invariant passes.
+        self.assertEqual(called, 1)
+        self.assertEqual(self.move()["holder"], name)
+        phases.finish(
+            self.workspace,
+            "game",
+            "preparation",
+            OPTIONS,
+            worker=name,
+            check=lambda: None,
+        )
+        # --blocked and --stopped skip the exit check.
+        name2 = self.move()["start"][0]["worker"]
+        self.take("investigation", name2)
+        phases.finish(
+            self.workspace,
+            "game",
+            "investigation",
+            OPTIONS,
+            worker=name2,
+            blocked="Need user choice",
+            check=fail,
+        )
+        self.assertEqual(called, 1)
+        # A released worker still gets "You were released" before check runs.
+        self.take("extraction", "extraction-1")
+        phases.release(self.workspace, "game", "extraction")
+        with self.assertRaisesRegex(ValueError, "You were released"):
+            phases.finish(
+                self.workspace,
+                "game",
+                "extraction",
+                OPTIONS,
+                worker="extraction-1",
+                check=fail,
+            )
+        self.assertEqual(called, 1)
+
+
+class PhaseExitGates(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+
+        from dazedtl.storage import write_json
+        from dazedtl.translation.service import Translation
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.workspace = self.root / "workspace"
+        self.game = self.root / "game"
+        self.game.mkdir(parents=True)
+        self.project_id = "game-1"
+        self.options = {
+            **OPTIONS,
+            "include_images": False,
+            "images_extract_only": False,
+        }
+        self.git_configured = False
+        self.setup_issue = None
+        self.progress_value = {"phases": {"qa": "pending"}, "warnings": []}
+        self.runtime_paths_value = []
+        self.service = Translation.__new__(Translation)
+        self.service.workspace = self.workspace
+        self.service.image_units = None
+        self.service.review_state = None
+        self.service.qa_unfinished = None
+        self.service.engine = SimpleNamespace(
+            git_status=lambda _root, _opts: {"configured": self.git_configured},
+            setup_mismatch=lambda _root, _opts: self.setup_issue,
+            progress=lambda _root, _opts, verify=False: self.progress_value,
+            runtime_paths=lambda doc: self.runtime_paths_value,
+        )
+        self.project_obj = SimpleNamespace(
+            root=self.game,
+            read=lambda: {"options": self.options},
+        )
+        self.service.project = lambda pid: ({}, self.project_obj)
+        self.write_json = write_json
+        self.lifecycle_path = (
+            self.workspace / "translation/projects" / self.project_id / "lifecycle.json"
+        )
+
+    def _set_lifecycle(self, data):
+        self.write_json(self.lifecycle_path, {"version": 1, **data})
+
+    def test_preparation_gate_requires_engine_originals_git_and_setup(self):
+        from dazedtl.translation import originals
+
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "preparation",
+            self.options,
+            worker="preparation-1",
+        )
+        with self.assertRaisesRegex(ValueError, "identify"):
+            self.service.phase_finish(
+                self.project_id, "preparation", worker="preparation-1"
+            )
+        self.write_json(
+            self.workspace / "translation/projects" / self.project_id / "engine.json",
+            {"engine": "rpgmaker_mv"},
+        )
+        with (
+            patch.object(originals, "available", return_value=False),
+            self.assertRaisesRegex(ValueError, "record_original"),
+        ):
+            self.service.phase_finish(
+                self.project_id, "preparation", worker="preparation-1"
+            )
+        with patch.object(originals, "available", return_value=True):
+            with self.assertRaisesRegex(ValueError, "git_setup"):
+                self.service.phase_finish(
+                    self.project_id, "preparation", worker="preparation-1"
+                )
+            self._set_lifecycle({"runtime_manifest": "manifest.json"})
+            self.git_configured = True
+            self.setup_issue = ("Install GameUpdate first.", "Setup mismatch.")
+            with self.assertRaisesRegex(ValueError, "Install GameUpdate first"):
+                self.service.phase_finish(
+                    self.project_id, "preparation", worker="preparation-1"
+                )
+            self.setup_issue = None
+            result = self.service.phase_finish(
+                self.project_id, "preparation", worker="preparation-1"
+            )
+            self.assertEqual(result["phase"], "preparation")
+
+    def test_extraction_gate_checks_inventory_and_current_run(self):
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "extraction",
+            self.options,
+            worker="extraction-1",
+        )
+        with (
+            patch.object(
+                self.service,
+                "require_inventory",
+                side_effect=__import__(
+                    "dazedtl.translation.assistant_release",
+                    fromlist=["PackageRefusal"],
+                ).PackageRefusal("Run organize --complete.", "User msg"),
+            ),
+            self.assertRaisesRegex(ValueError, "organize --complete"),
+        ):
+            self.service.phase_finish(
+                self.project_id, "extraction", worker="extraction-1"
+            )
+        with (
+            patch.object(self.service, "require_inventory", return_value=None),
+            patch.object(self.service, "_counts_nothing", return_value=False),
+            patch.object(
+                self.service, "translation_facts", return_value={"state": "missing"}
+            ),
+            self.assertRaisesRegex(ValueError, "Organize a current translation run"),
+        ):
+            self.service.phase_finish(
+                self.project_id, "extraction", worker="extraction-1"
+            )
+        with (
+            patch.object(self.service, "require_inventory", return_value=None),
+            patch.object(self.service, "_counts_nothing", return_value=True),
+        ):
+            result = self.service.phase_finish(
+                self.project_id, "extraction", worker="extraction-1"
+            )
+            self.assertEqual(result["phase"], "extraction")
+
+    def test_images_gate_checks_unapplied_images_unless_extract_only(self):
+        self.options["include_images"] = True
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "images",
+            self.options,
+            worker="images-1",
+        )
+        with (
+            patch.object(self.service, "_images_left", return_value=["img/a.png"]),
+            self.assertRaisesRegex(ValueError, "images --apply"),
+        ):
+            self.service.phase_finish(self.project_id, "images", worker="images-1")
+        self.options["images_extract_only"] = True
+        with patch.object(self.service, "_images_left", return_value=["img/a.png"]):
+            result = self.service.phase_finish(
+                self.project_id, "images", worker="images-1"
+            )
+            self.assertEqual(result["phase"], "images")
+
+    def test_injection_gate_checks_results_export_and_manifest_coverage(self):
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "injection",
+            self.options,
+            worker="injection-1",
+        )
+        with (
+            patch.object(self.service, "_counts_nothing", return_value=False),
+            patch.object(
+                self.service,
+                "translation_facts",
+                return_value={"state": "done", "run": "run-1"},
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "results --run run-1"):
+                self.service.phase_finish(
+                    self.project_id, "injection", worker="injection-1"
+                )
+            self.write_json(
+                self.game / ".dazedtl/len-method/work/results/run-1.json",
+                {"run_id": "run-1", "translations": {}},
+            )
+            self._set_lifecycle({"runtime_manifest": "manifest.json"})
+            self.write_json(self.game / "manifest.json", {"files": []})
+            with (
+                patch.object(
+                    self.service, "_left_out", return_value=["data/Map001.json"]
+                ),
+                self.assertRaisesRegex(ValueError, "runtime manifest"),
+            ):
+                self.service.phase_finish(
+                    self.project_id, "injection", worker="injection-1"
+                )
+            with patch.object(self.service, "_left_out", return_value=[]):
+                result = self.service.phase_finish(
+                    self.project_id, "injection", worker="injection-1"
+                )
+                self.assertEqual(result["phase"], "injection")
+
+    def test_checks_gate_allows_early_handoffs_and_requires_settled_qa_at_end(self):
+        from dazedtl.translation import delivery
+
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "checks",
+            self.options,
+            worker="checks-1",
+        )
+        with (
+            patch.object(self.service, "_visual_qa_settled", return_value=False),
+            self.assertRaisesRegex(ValueError, "visual-qa status"),
+        ):
+            self.service.phase_finish(self.project_id, "checks", worker="checks-1")
+
+        # Early handoff when untranslated text triggered a new run.
+        with (
+            patch.object(self.service, "_visual_qa_settled", return_value=None),
+            patch.object(
+                self.service, "translation_facts", return_value={"state": "working"}
+            ),
+        ):
+            result = self.service.phase_finish(
+                self.project_id, "checks", worker="checks-1"
+            )
+            self.assertEqual(result["phase"], "checks")
+
+        # Early handoff when Text QA review waits for orchestrator.
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "checks",
+            self.options,
+            worker="checks-2",
+        )
+        self.service.review_state = lambda _pid: {"step": "prepare"}
+        with (
+            patch.object(self.service, "_visual_qa_settled", return_value=True),
+            patch.object(
+                self.service, "translation_facts", return_value={"state": "done"}
+            ),
+        ):
+            result = self.service.phase_finish(
+                self.project_id, "checks", worker="checks-2"
+            )
+            self.assertEqual(result["phase"], "checks")
+
+        # Final checks exit enforces qa_unfinished, QA progress, and delivery.
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "checks",
+            self.options,
+            worker="checks-3",
+        )
+        self.service.review_state = lambda _pid: {"step": "done"}
+        self.service.qa_unfinished = lambda _pid: "QA findings still open."
+        with (
+            patch.object(self.service, "_visual_qa_settled", return_value=True),
+            patch.object(
+                self.service, "translation_facts", return_value={"state": "done"}
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "QA findings still open"):
+                self.service.phase_finish(self.project_id, "checks", worker="checks-3")
+            self.service.qa_unfinished = None
+            with self.assertRaisesRegex(ValueError, "Complete QA"):
+                self.service.phase_finish(self.project_id, "checks", worker="checks-3")
+            self.progress_value = {"phases": {"qa": "complete"}, "warnings": []}
+            self._set_lifecycle({"runtime_manifest": "manifest.json"})
+            with patch.object(delivery, "require_patch", return_value=None):
+                result = self.service.phase_finish(
+                    self.project_id, "checks", worker="checks-3"
+                )
+                self.assertEqual(result["phase"], "checks")
+
+    def test_patch_gate_requires_current_delivery(self):
+        from dazedtl.translation import release
+
+        phases.take(
+            self.workspace,
+            self.project_id,
+            "patch",
+            self.options,
+            worker="patch-1",
+        )
+        with self.assertRaisesRegex(ValueError, "operation package"):
+            self.service.phase_finish(self.project_id, "patch", worker="patch-1")
+        self._set_lifecycle({"delivery": {"path": "out.zip"}})
+        with (
+            patch.object(release, "current", return_value=False),
+            self.assertRaisesRegex(ValueError, "operation package"),
+        ):
+            self.service.phase_finish(self.project_id, "patch", worker="patch-1")
+        with patch.object(release, "current", return_value=True):
+            result = self.service.phase_finish(
+                self.project_id, "patch", worker="patch-1"
+            )
+            self.assertEqual(result["phase"], "patch")
+
 
 if __name__ == "__main__":
     unittest.main()

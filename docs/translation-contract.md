@@ -8,7 +8,7 @@ No API credentials belong in adapter files or prompts.
 
 The assistant runs the generated command prefix with `scripts/project.py`, talking only to the running app's authenticated loopback endpoint, never through a proxy or redirect. Keep DazedTL open; reopening resumes saved state.
 
-- The pasted session orchestrates: `orchestrate` names the next phase and its worker's one-line prompt; the worker gets its steps from `brief --phase`, ending with `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)).
+- The pasted session orchestrates: `orchestrate` names the next phase and its worker's one-line prompt; the worker gets its steps from `brief --phase`, ending with `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)). Finishing as done checks the phase's saved invariants and keeps the worker as holder on refusal so it can fix and retry; `--blocked` and `--stopped` bypass exit checks.
 - A worker starts with `state`, which reports the portable options, Git state, whether the original game files are recorded, saved progress, drafts, frozen runs and any run that needs recovery.
 - Record the engine with `identify` and a project-relative investigation report.
 - Commands that start work return a saved job ID, and `run --wait MINUTES` waits until its state changes.

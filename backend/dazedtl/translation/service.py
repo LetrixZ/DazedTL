@@ -2192,7 +2192,134 @@ class Translation:
             worker=worker,
             blocked=blocked,
             stopped=stopped,
+            check=lambda: self._check_phase_exit(project_id, project, phase),
         )
+
+    def _check_phase_exit(self, project_id, project, phase):
+        """Verifies saved phase invariants before accepting a done report."""
+        selected = project.read()["options"]
+        cmd = helper_command(self.workspace, project_id)
+        if phase == "preparation":
+            if not (
+                self.workspace / "translation/projects" / project_id / "engine.json"
+            ).is_file():
+                raise ValueError(
+                    f"Identify the game engine first with `{cmd} identify --engine <name> --evidence <project-relative report>`."
+                )
+            if not originals.available(self.workspace, project_id, project.root):
+                raise ValueError(
+                    f"Record the original game files first with `{cmd} operation record_original`."
+                )
+            state = lifecycle(self.workspace, project_id)
+            if not state.get("runtime_manifest") or not self.engine.git_status(
+                project.root, selected
+            ).get("configured"):
+                raise ValueError(
+                    f"Complete Git setup and register the runtime manifest first with `{cmd} operation git_setup`."
+                )
+            if mismatch := self.engine.setup_mismatch(project.root, selected):
+                raise ValueError(mismatch[0])
+            return
+        if phase == "extraction":
+            try:
+                self.require_inventory(project_id, None)
+            except PackageRefusal as refusal:
+                raise ValueError(str(refusal)) from refusal
+            if not self._counts_nothing(project_id) and self.translation_facts(
+                project_id, project
+            )["state"] in {"missing", "stale"}:
+                raise ValueError(
+                    f"Organize a current translation run for this project's mode before finishing extraction (`{cmd} organize --input <units file> --complete`)."
+                )
+            return
+        if phase == "images":
+            if (
+                selected["include_images"]
+                and not selected.get("images_extract_only")
+                and (left := self._images_left(project_id))
+            ):
+                tail = (
+                    " and more" if len(left) > 5 else ""
+                ) + f"): run `{cmd} images --status` and `{cmd} images --apply`."
+                raise ValueError(
+                    "Finish applying listed images before finishing the images phase ("
+                    + ", ".join(left[:5])
+                    + tail
+                )
+            return
+        if phase == "injection":
+            if self._counts_nothing(project_id):
+                return
+            facts = self.translation_facts(project_id, project)
+            if run_id := facts.get("run"):
+                results_file = (
+                    Path(project.root) / WORK / "work/results" / f"{run_id}.json"
+                )
+                if not results_file.is_file():
+                    raise ValueError(
+                        f"Export the run's translations first with `{cmd} results --run {run_id}` and inject them into the game before finishing injection."
+                    )
+            if manifest_rel := lifecycle(self.workspace, project_id).get(
+                "runtime_manifest"
+            ):
+                from util.version_update.git_workflow import GitWorkflowError
+
+                try:
+                    document = runtime_manifest(project.root, manifest_rel)
+                    self.engine.runtime_paths(document)
+                except OSError, ValueError, GitWorkflowError:
+                    document = None
+                if document is not None and (
+                    left := self._left_out(project_id, project.root, document)
+                ):
+                    raise ValueError(
+                        "The game holds "
+                        + ", ".join(left[:5])
+                        + (" and more" if len(left) > 5 else "")
+                        + " changed from its original, but the patch leaves "
+                        + ("it" if len(left) == 1 else "them")
+                        + " out, so players would keep the original text. Add "
+                        + ("it" if len(left) == 1 else "each")
+                        + " to the runtime manifest, or restore the original."
+                    )
+            return
+        if phase == "checks":
+            if self._visual_qa_settled(project_id) is False:
+                raise ValueError(
+                    f"Resolve open visual QA findings and re-run `{cmd} visual-qa tour` until `{cmd} visual-qa status` reports settled: true."
+                )
+            if self.translation_facts(project_id, project)["state"] != "done":
+                return
+            if (
+                review_focus(selected)
+                and self.review_state is not None
+                and (self.review_state(project_id) or {}).get("step") != "done"
+            ):
+                return
+            if self.qa_unfinished is not None and (
+                reason := self.qa_unfinished(project_id)
+            ):
+                raise ValueError(reason)
+            progress = self.engine.progress(project.root, selected, verify=True)
+            if progress.get("warnings") or progress["phases"].get("qa") != "complete":
+                raise ValueError(
+                    f"Complete QA and record current QA progress with `{cmd} progress --input <report>` before finishing checks."
+                )
+            if manifest_rel := lifecycle(self.workspace, project_id).get(
+                "runtime_manifest"
+            ):
+                delivery.require_patch(project.root, manifest_rel)
+            return
+        if phase == "patch":
+            from . import release
+
+            saved_delivery = lifecycle(self.workspace, project_id).get("delivery")
+            if not isinstance(saved_delivery, dict) or not release.current(
+                saved_delivery, project.root
+            ):
+                raise ValueError(
+                    f"Build a current local patch first with `{cmd} operation package` before finishing the patch phase."
+                )
 
     def phase_release(self, project_id, phase):
         """The helper's `release --phase`: frees *phase* from its holder."""

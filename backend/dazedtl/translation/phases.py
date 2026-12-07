@@ -52,7 +52,7 @@ work on the state of any piece of work one worker holds, a phase or such a
 task, which a `Work` names for the replies.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -274,12 +274,21 @@ def take(workspace, project_id, phase, options, *, worker=None, alone=None):
 
 
 def finish(
-    workspace, project_id, phase, options, *, worker=None, blocked=None, stopped=None
+    workspace,
+    project_id,
+    phase,
+    options,
+    *,
+    worker=None,
+    blocked=None,
+    stopped=None,
+    check: Callable[[], None] | None = None,
 ):
     """Records *phase*'s end report from its holder: done, *blocked* on
     what it needs from the user, or *stopped* for why it can't go on, in one
     line. Without *worker* it is the session's own end of a phase it does
-    alone, or of the thorough investigation it coordinates."""
+    alone, or of the thorough investigation it coordinates. When finishing
+    as done, *check* runs before the phase is released."""
     if phase not in BRIEFED:
         raise ValueError("Choose a phase a worker does.")
     with _held(workspace, project_id) as record:
@@ -290,6 +299,7 @@ def finish(
             blocked=blocked,
             stopped=stopped,
             unheld=phase == "investigation" and options["thorough_investigation"],
+            check=check,
         )
     return {
         "role": "worker" if worker is not None else "orchestrator",
@@ -353,12 +363,22 @@ def hold(state, found, work, *, worker=None, alone=None):
     return _answered(state)
 
 
-def end(state, work, *, worker=None, blocked=None, stopped=None, unheld=False):
+def end(
+    state,
+    work,
+    *,
+    worker=None,
+    blocked=None,
+    stopped=None,
+    unheld=False,
+    check: Callable[[], None] | None = None,
+):
     """Records the end report of *work*, whose *state* this is, from its
     holder named *worker*: done, *blocked* on what it needs from the user,
     or *stopped* for why it can't go on, in one line, which it returns.
     Without *worker* it is the session's own end of work it does alone, or,
-    *unheld*, of work it coordinates itself."""
+    *unheld*, of work it coordinates itself. When finishing as done, *check*
+    runs after holder checks and before mutating *state*."""
     if blocked is not None and stopped is not None:
         raise ValueError("End with --blocked or --stopped, not both.")
     line = (
@@ -382,6 +402,8 @@ def end(state, work, *, worker=None, blocked=None, stopped=None, unheld=False):
         raise ValueError(f"{work.name} is held by {holder}, which finishes it itself.")
     elif not holder and not unheld:
         raise ValueError(f"Name the worker that finishes {work.name}.")
+    if blocked is None and stopped is None and check is not None:
+        check()
     report = {
         "worker": None if holder == _SESSION else holder,
         "at": workers.now(),
