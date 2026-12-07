@@ -584,6 +584,7 @@ export default function App() {
                       onCheckpointsView={setCheckpointsView}
                       openTask={openTask}
                       openTranslation={openTranslation}
+                      openLines={() => void navigate("lines")}
                       chooseMethod={() => setMethodOpen(true)}
                       settings={openSettings}
                       openGuided={openGuided}

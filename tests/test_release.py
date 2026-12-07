@@ -69,6 +69,9 @@ class ReleaseTests(unittest.TestCase):
                 "LICENSE.txt",
                 # MV's layout, as Windows has one folder for data and Ace's Data.
                 "www/data/Items.json",
+                # A game's own folders can share a save folder's name.
+                "www/img/newUi/save/button.png",
+                "img/system/cache/frame.png",
             }
             private = {
                 ".api_key",
@@ -78,7 +81,9 @@ class ReleaseTests(unittest.TestCase):
                 "debug.log",
                 ".venv/bin/python",
                 "www/save/file.rpgsave",
-                "nested/logs/debug.txt",
+                "save/file1.rmmzsave",
+                "Save01.rvdata2",
+                "logs/debug.txt",
                 "www/data/Items.json.bak",
                 "cache/scan.json",
                 "AGENTS.md",
@@ -180,6 +185,119 @@ class ReleaseTests(unittest.TestCase):
             for name in ("\x1bq", "notes?.txt", "aux.json", "data/old./Map001.json"):
                 self.assertIsNotNone(exclusion(name))
             self.assertIsNone(exclusion("img/pictures/メニュー画面_ロゴ.png"))
+
+    def test_save_named_game_folders_ship_where_saves_never_live(self):
+        # An MZ game's img/newUi/save was left out of its clean ZIP, as was
+        # every folder named save, log or cache at any depth; patches and
+        # game updates read the same rule.
+        from util.len_patch_scope import _path
+        from util.len_translation import _WORK_IGNORE_BLOCK
+        from util.version_update.git_workflow import (
+            GitWorkflowError,
+            _is_local_only_asset,
+        )
+
+        game = (
+            "img/newUi/save/button.png",
+            "img/system/save_window.png",
+            "www/img/logs/a.png",
+        )
+        local = (
+            "save/file1.rmmzsave",
+            "www/save/file1.rpgsave",
+            "Save/SaveData01.sav",
+            "game/cache/bytecode.rpyb",
+            "logs/x.txt",
+        )
+        for name in game:
+            self.assertIsNone(exclusion(name), name)
+            self.assertEqual(_path(name), name)
+            self.assertFalse(_is_local_only_asset(name), name)
+        for name in local:
+            self.assertIsNotNone(exclusion(name), name)
+            with self.assertRaises(GitWorkflowError):
+                _path(name)
+            self.assertTrue(_is_local_only_asset(name), name)
+        self.assertTrue(_is_local_only_asset("Save01.rvdata2"))
+        # Git reads the Assistant-led work block the same way, so a patch's
+        # rule can include an image under a game's own save folder.
+        with TemporaryDirectory() as folder:
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            Path(folder, ".gitignore").write_text(_WORK_IGNORE_BLOCK, encoding="utf-8")
+            checked = subprocess.run(
+                ["git", "-C", folder, "check-ignore", "--no-index", "--stdin"],
+                # Bytes, since a text stdin writes "\r\n" on Windows.
+                input=("\n".join(game + local) + "\n").encode(),
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(set(checked.stdout.decode().split()), set(local))
+
+    def test_a_game_update_left_pending_under_the_earlier_asset_rule_finishes(self):
+        # A pending update's plan holds a digest of the assets the rule of its
+        # time counted, which left out audio/se/Save.ogg; finishing it under
+        # the current rule refused it for good as "The official folder
+        # changed", so every game write stayed refused.
+        from util.dazedformat import format_json_files
+        from util.len_git import setup_git
+        from util.len_translation import LenProject
+        from util.version_update import (
+            GitWorkflowError,
+            apply_official_update,
+            continue_with_official,
+            git_workflow,
+            inspect_repository,
+            preview_official_update,
+        )
+
+        fixture = Path(__file__).parent / "fixtures/mz-game"
+        with TemporaryDirectory() as folder:
+            game, release = Path(folder, "game"), Path(folder, "release")
+            for target, sound in ((game, b"v1"), (release, b"v2")):
+                shutil.copytree(fixture, target)
+                (target / "audio/se").mkdir(parents=True)
+                for name in ("Save.ogg", "Cursor.ogg"):
+                    (target / "audio/se" / name).write_bytes(sound)
+                (target / ".gitignore").write_text("/audio/\n", encoding="utf-8")
+            format_json_files(game / "data")
+            setup_git(LenProject(game), version="1.0", current_is_untranslated=True)
+            preview = preview_official_update(game, release, "1.01")
+            with (
+                patch.object(
+                    git_workflow, "_sync_external_assets", side_effect=OSError("locked")
+                ),
+                self.assertRaises(OSError),
+            ):
+                apply_official_update(
+                    game,
+                    release,
+                    "1.01",
+                    expected_tree=preview.proposed_tree,
+                    expected_original_commit=preview.original_commit,
+                    expected_translation_commit=preview.translation_commit,
+                    expected_asset_manifest=preview.proposed_asset_manifest,
+                    expected_baseline_asset_manifest=preview.baseline_asset_manifest,
+                )
+            status = inspect_repository(game)
+            self.assertTrue(status.asset_sync_pending)
+            path = git_workflow._asset_state_path(
+                status.repo_root, status.game_prefix, "pending-assets"
+            )
+            plan = json.loads(path.read_text(encoding="utf-8"))
+            # The same plan under the current rule still refuses a folder
+            # that changed since.
+            path.write_text(
+                json.dumps({**plan, "manifest_digest": "0" * 64}), encoding="utf-8"
+            )
+            with self.assertRaises(GitWorkflowError):
+                continue_with_official(game, release)
+            plan.pop("asset_rule", None)
+            path.write_text(
+                json.dumps({**plan, "manifest_digest": "0" * 64}), encoding="utf-8"
+            )
+            self.assertTrue(continue_with_official(game, release).complete)
+            self.assertFalse(inspect_repository(game).asset_sync_pending)
+            self.assertEqual((game / "audio/se/Save.ogg").read_bytes(), b"v2")
 
     def test_a_big_file_says_how_much_is_written_and_a_stop_ends_it_midway(self):
         # A build named a big file once and then went quiet until it was

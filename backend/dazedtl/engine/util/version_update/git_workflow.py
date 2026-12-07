@@ -41,6 +41,7 @@ from util.paths import (
     game_tool_gitattributes_text,
     is_portable_game_file,
     is_project_file,
+    local_state,
     staging_folder,
 )
 from util.playtest import fixes
@@ -130,6 +131,11 @@ _FONT_EXTENSIONS = frozenset({".eot", ".otf", ".ttf", ".woff", ".woff2"})
 # Windows batch/registry scripts are CRLF-sensitive; keep their exact bytes.
 _CRLF_SENSITIVE_EXTENSIONS = frozenset({".bat", ".cmd", ".reg"})
 _ASSET_MANIFEST_FORMAT = 1
+# Which files _is_local_only_asset counts as local. A pending plan saved under
+# another rule holds a digest this one can't make again: rule 2 counts save-
+# named folders and files inside a game's assets, such as img/newUi/save, as
+# the game's (rule 1 counted them local).
+_ASSET_RULE = 2
 _ASSET_BASELINE_SOURCE_BOOTSTRAP = "bootstrap"
 _ASSET_BASELINE_SOURCE_CURRENT_GAME = "current-game"
 _ASSET_BASELINE_SOURCE_PREVIOUS_OFFICIAL = "previous-official"
@@ -145,25 +151,6 @@ _TOOL_RESOURCE_DIRECTORIES = frozenset(
         "gameupdate",
         "prompts",
         "skills",
-    }
-)
-_LOCAL_ONLY_DIRECTORIES = frozenset(
-    {
-        ".dazedtl",
-        ".venv",
-        "venv",
-        "__pycache__",
-        "cache",
-        "caches",
-        "crash",
-        "crashes",
-        "log",
-        "logs",
-        "save",
-        "saves",
-        "screenshots",
-        "temp",
-        "tmp",
     }
 )
 _NON_GAME_RESOURCE_EXTENSIONS = frozenset(
@@ -1410,6 +1397,7 @@ def _save_pending_asset_plan(
             "version": version,
             "original_commit": original_commit,
             "manifest_digest": manifest_digest,
+            "asset_rule": _ASSET_RULE,
             "preserved_translation_assets": tuple(preserved_translation_assets),
             "patch_overlay": patch_overlay,
         },
@@ -1443,8 +1431,12 @@ def _load_pending_asset_plan(
         patch_overlay = document.get("patch_overlay", False)
         if not isinstance(patch_overlay, bool):
             raise ValueError("invalid patch overlay setting")
+        asset_rule = document.get("asset_rule", 1)
+        if type(asset_rule) is not int:
+            raise ValueError("invalid asset rule")
         return {
             **{key: document[key] for key in required},
+            "asset_rule": asset_rule,
             "preserved_translation_assets": tuple(preserved_translation_assets),
             "patch_overlay": patch_overlay,
         }
@@ -1687,7 +1679,9 @@ def _is_local_only_asset(path: str) -> bool:
     lowered_parts = tuple(part.casefold() for part in pure.parts)
     if lowered_parts and lowered_parts[0] in _TOOL_RESOURCE_DIRECTORIES:
         return True
-    if any(part in _LOCAL_ONLY_DIRECTORIES for part in lowered_parts[:-1]):
+    if local_state(path) or any(
+        part in {".dazedtl", ".venv", "venv", "__pycache__"} for part in lowered_parts[:-1]
+    ):
         return True
     if lowered_parts[:2] == ("wolf_json", "originals"):
         return True
@@ -1697,7 +1691,6 @@ def _is_local_only_asset(path: str) -> bool:
         or name in {".env", ".api_key", "api_keys.json"}
         or name.startswith(".env.")
         or name.endswith(("_key.txt", "_keys.txt"))
-        or name.startswith("save")
         or name.startswith("bsxscript_")
         or Path(name).suffix in _NON_GAME_RESOURCE_EXTENSIONS | {".log", ".tmp"}
     )
@@ -3627,6 +3620,7 @@ def _rebuilt_pending_asset_plan(
         "version": result.version,
         "original_commit": result.original_commit,
         "manifest_digest": _manifest_digest(proposed),
+        "asset_rule": _ASSET_RULE,
         # The assets an update keeps the translation's copy of are files Git
         # tracks, never among those copied outside it.
         "preserved_translation_assets": (),
@@ -3669,7 +3663,12 @@ def _complete_pending_asset_plan(
         proposed.update(supplied)
     else:
         proposed = supplied
-    if _manifest_digest(proposed) != plan["manifest_digest"]:
+    # A plan saved under an earlier asset rule is finished from its folder
+    # as it is now, as a damaged plan is rebuilt from it.
+    if (
+        plan["asset_rule"] == _ASSET_RULE
+        and _manifest_digest(proposed) != plan["manifest_digest"]
+    ):
         raise GitWorkflowError(
             "The official folder changed before its assets were synchronized. "
             "Restore that folder and finish the asset update."

@@ -545,6 +545,16 @@ class LinesWaiting(TypedDict):
     files: list[str]
 
 
+class LinesHanded(TypedDict):
+    """The lines handed to the assistant from Lines while any waits
+    (translation/line_tasks `current`): the task's lines, how many are in,
+    and their files."""
+
+    lines: int
+    saved: int
+    files: list[str]
+
+
 class LinesFiles(TypedDict):
     # What the method still needs before it has lines: its text organized,
     # or its text file loaded.
@@ -564,6 +574,8 @@ class LinesFiles(TypedDict):
     # hold yet, which its assistant writes in (unit_edits `waiting`), and
     # the files they are in; None for another method's.
     waiting: LinesWaiting | None
+    # The lines handed to the assistant while any waits, None after.
+    handed: LinesHanded | None
 
 
 class LineName(TypedDict):
@@ -604,6 +616,10 @@ class LinesRow(TypedDict):
     edited: bool
     note: str
     reason: str | None
+    # Whether Lines can hand it to the assistant: not waiting for it
+    # already, nor game code, a line Lines can't edit or one a run holds
+    # at the provider (translation/line_tasks `handable`).
+    handable: bool
 
 
 class LinePart(TypedDict):
@@ -740,6 +756,14 @@ class ToolFeedback(TypedDict):
     savedAt: str
 
 
+class AssistantStop(TypedDict):
+    """An Assistant-led phase its worker stopped, under the progress
+    report's phase, and why, in one line."""
+
+    phase: str
+    reason: str
+
+
 class TranslationState(ProjectOptions):
     engine: str
     legacyRun: LegacyRun | None
@@ -750,6 +774,9 @@ class TranslationState(ProjectOptions):
     # When the user's assistant last used the project helper, so Progress
     # shows its run started before the first report.
     assistantSeenAt: str | None
+    # Where the assistant stopped since the user last copied the prompt, and
+    # why (phases.stopped_at); None while it goes on, and for another method.
+    assistantStopped: AssistantStop | None
     # The census coverage organize last found; None before a census.
     coverage: Coverage | None
     git: GitStatus | None
@@ -1328,6 +1355,8 @@ class PhaseReply(TypedDict):
     since: NotRequired[str]
     # What a phase's worker needs from the user.
     blocked: NotRequired[str]
+    # Why a phase's worker can't go on, until the user copies the prompt again.
+    stopped: NotRequired[str]
     # The worker a release freed, None for the session working alone.
     released: NotRequired[str | None]
     run_id: NotRequired[str]

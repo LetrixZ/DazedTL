@@ -3,6 +3,73 @@
 Every DazedTL release, newest first, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 [release.mjs](scripts/release.mjs) writes each entry from [release/notes.md](release/notes.md).
 
+## [2.85.0] - 2026-12-06
+
+### Changed
+
+- **Assistant-led:** when your assistant's model won't go on, such as with text it refuses, Progress now says why and how to resume.
+- **Assistant-led:** the assistant is now told about game files of a type DazedTL can't read, such as a game's own archives, to look into.
+
+### Fixed
+
+- **Translation:** lines of punctuation alone, such as ……。 or 【？？？】, are now written in English punctuation, which a Unity patch's checks accept.
+- **Translation:** a one-letter translation of a short label, such as X for エックス型, is no longer refused as too short.
+- **Assistant-led:** KiriKiri and TyranoScript games no longer ask for an extraction of punctuation that tags split off a line.
+
+## [2.84.4] - 2026-12-06
+
+### Fixed
+
+- **Lists:** dragging the scroll bar of a long list, such as Maps & events' files, now follows the pointer from the first try.
+
+## [2.84.3] - 2026-12-06
+
+### Fixed
+
+- **Forge:** a player's own cheats key and launcher setting no longer reset at every game start; install Forge again to update a game.
+
+## [2.84.2] - 2026-12-06
+
+### Fixed
+
+- **Lines:** saving an edit no longer erases your earlier hand edits when their saved record is damaged; DazedTL now says so instead.
+- **Text QA:** applying or undoing a correction no longer fails with "source identity coverage changed after corrections" after the game was written again.
+- **GameUpdate:** players on Windows 11 without PowerShell 7 can update from GitGud again; recreate the game's GameUpdate files and push to pass it on.
+- **Checkpoints:** a game whose first save was stopped midway no longer fails every later save with "not a git repository".
+
+## [2.84.1] - 2026-12-06
+
+### Fixed
+
+- **Images:** undoing an Apply made after a game update changed the encryption key no longer leaves the image blocked with "cannot identify image file".
+
+## [2.84.0] - 2026-12-06
+
+### Added
+
+- **Lines:** Copy translation task in a line's editor, or Copy task for its untranslated lines, has your coding assistant translate them with the game's context.
+
+### Fixed
+
+- **Compare models:** estimating an OpenAI model on an Assistant-led or Manual game no longer fails with "cache_read_tokens".
+
+## [2.83.1] - 2026-12-06
+
+### Fixed
+
+- **Game updates:** a game update no longer stores another copy of the game's audio, video and other large files the translation never changes.
+
+## [2.83.0] - 2026-12-06
+
+### Added
+
+- **Translate:** a Lines icon on each file row opens that file in Lines.
+
+### Fixed
+
+- **Release:** game folders named save, log or cache inside the game's images now ship in Clean game ZIPs and patches.
+- **Images:** after a game update changes the encryption key, translated images show Ready again and Apply and Restore use the new key.
+
 ## [2.82.0] - 2026-12-05
 
 ### Added
@@ -1987,6 +2054,14 @@ Every DazedTL release, newest first, in the [Keep a Changelog](https://keepachan
 - The first release of DazedTL as a desktop app, installed from a ZIP with a START launcher and updated from inside the app.
 - **Guided steps** for RPG Maker MV, MZ and VX Ace games, and **Assistant-led** for any game.
 
+[2.85.0]: https://github.com/dazedanon/DazedTL/compare/v2.84.4...v2.85.0
+[2.84.4]: https://github.com/dazedanon/DazedTL/compare/v2.84.3...v2.84.4
+[2.84.3]: https://github.com/dazedanon/DazedTL/compare/v2.84.2...v2.84.3
+[2.84.2]: https://github.com/dazedanon/DazedTL/compare/v2.84.1...v2.84.2
+[2.84.1]: https://github.com/dazedanon/DazedTL/compare/v2.84.0...v2.84.1
+[2.84.0]: https://github.com/dazedanon/DazedTL/compare/v2.83.1...v2.84.0
+[2.83.1]: https://github.com/dazedanon/DazedTL/compare/v2.83.0...v2.83.1
+[2.83.0]: https://github.com/dazedanon/DazedTL/compare/v2.82.0...v2.83.0
 [2.82.0]: https://github.com/dazedanon/DazedTL/compare/v2.81.0...v2.82.0
 [2.81.0]: https://github.com/dazedanon/DazedTL/compare/v2.80.0...v2.81.0
 [2.80.0]: https://github.com/dazedanon/DazedTL/compare/v2.79.2...v2.80.0

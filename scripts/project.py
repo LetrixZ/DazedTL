@@ -392,12 +392,39 @@ def run_patches(args):
     raise ValueError(f"Unknown patches command: {action}")
 
 
-def main():
-    # Assistants read this through a pipe, which Windows encodes in the ANSI
-    # code page; game names and text need UTF-8 however the helper is started.
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8")
+def lines_saved(workspace, params, translations):
+    """Saves *translations* of the lines the user handed over, waiting
+    while DazedTL writes each save into the game, then replies with what
+    came of them and the next lines."""
+    reply = {"saved": 0, "saves": [], "refused": []}
+    left = dict(translations)
+    for _round in range(100):
+        result = call(
+            workspace, "lines_task", {**params, "action": "save", "translations": left}
+        )
+        reply["saved"] += result.get("saved", 0)
+        reply["refused"] += result.get("refused", [])
+        left = {key: left[key] for key in result.get("later", []) if key in left}
+        following = call(workspace, "lines_task", {**params, "action": "next"})
+        while following.get("saving"):
+            time.sleep(1)
+            following = call(workspace, "lines_task", {**params, "action": "next"})
+        if following.get("last_save"):
+            reply["saves"].append(following.pop("last_save"))
+        if not left:
+            if reply["refused"]:
+                following["next"] = (
+                    "Fix each line under `refused` as its problem says and save it"
+                    " again; then "
+                    + following["next"][0].lower()
+                    + following["next"][1:]
+                )
+            return {**reply, **following}
+    raise ValueError("DazedTL kept these lines waiting; run lines again.")
+
+
+def _build_parser():
+    """Build the CLI argument parser for the project helper."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace")
     parser.add_argument("--project")
@@ -420,8 +447,8 @@ def main():
     )
     finish = commands.add_parser(
         "finish",
-        help="Assistant-led: a phase's last command, saying it is done, or with "
-        "--blocked what it needs from the user",
+        help="Assistant-led: a phase's last command, saying it is done, with "
+        "--blocked what it needs from the user, or with --stopped why it can't go on",
     )
     finish.add_argument("--phase", choices=PHASES, required=True)
     finish.add_argument(
@@ -430,14 +457,22 @@ def main():
         help="The worker finishing the phase it holds; without it, the session "
         "finishes a phase it does itself",
     )
-    finish.add_argument(
+    finish_end = finish.add_mutually_exclusive_group()
+    finish_end.add_argument(
         "--blocked",
         metavar="NEED",
         help="One line: what the phase needs from the user to go on",
     )
+    finish_end.add_argument(
+        "--stopped",
+        metavar="WHY",
+        help="One line: why the phase's model won't or can't go on with the work, "
+        "which no answer from the user settles",
+    )
     task = commands.add_parser(
         "task",
-        help="Guided: a copied task's text for the worker named or with --alone for "
+        help="Guided, and Lines in every method: a copied task's text for the worker "
+        "named or with --alone for "
         "this session itself, its end report with --finish, its holder freed with "
         "--release, or where it stands and what comes next",
     )
@@ -455,7 +490,8 @@ def main():
         "--finish",
         action="store_true",
         help="The task's last command: its worker, or this session working alone, "
-        "says it is done, or with --blocked what it needs from the user",
+        "says it is done, with --blocked what it needs from the user, or with "
+        "--stopped why it can't go on",
     )
     task_step.add_argument(
         "--release",
@@ -468,11 +504,60 @@ def main():
         help="One line: the user's answer to what the task's worker needed, which "
         "its next worker's text carries",
     )
-    task.add_argument(
+    task_end = task.add_mutually_exclusive_group()
+    task_end.add_argument(
         "--blocked",
         metavar="NEED",
         help="With --finish: one line, what the task needs from the user to go on",
     )
+    task_end.add_argument(
+        "--stopped",
+        metavar="WHY",
+        help="With --finish: one line, why the task's model won't or can't go on "
+        "with the work, which no answer from the user settles",
+    )
+    lines = commands.add_parser(
+        "lines",
+        help="The lines the user handed you on Lines: the next ones with their requests; "
+        "with --save your translations saved as the user's edits, then the next ones; "
+        "with --decline the lines you won't translate; or search/get/set subcommands "
+        "(synced with Lines & checkpoints)",
+    )
+    lines.add_argument("--worker", metavar="NAME")
+    lines_step = lines.add_mutually_exclusive_group()
+    lines_step.add_argument(
+        "--save",
+        metavar="FILE",
+        type=Path,
+        help="A JSON object mapping each line ID to its translation",
+    )
+    lines_step.add_argument("--decline", metavar="ID", nargs="+")
+    lines.add_argument(
+        "--reason",
+        help="With --decline: one line, at most 300 characters, without game text",
+    )
+    lines_sub = lines.add_subparsers(dest="lines_command", required=False)
+    lines_sub.add_parser("files", help="List files available in Lines")
+    lines_search = lines_sub.add_parser("search", help="Search or list lines")
+    lines_search.add_argument("--file")
+    lines_search.add_argument("--query", default="")
+    lines_search.add_argument("--untranslated", action="store_true")
+    lines_search.add_argument("--edited", action="store_true")
+    lines_search.add_argument("--type", dest="line_type")
+    lines_get = lines_sub.add_parser("get", help="Inspect one line by file and ID")
+    lines_get.add_argument("--file", required=True)
+    lines_get.add_argument("--id", required=True)
+    lines_set = lines_sub.add_parser(
+        "set", help="Save or remove a validated hand edit on one line"
+    )
+    lines_set.add_argument("--file", required=True)
+    lines_set.add_argument("--id", required=True)
+    lines_text = lines_set.add_mutually_exclusive_group(required=True)
+    lines_text.add_argument("--text")
+    lines_text.add_argument("--text-file", type=Path)
+    lines_text.add_argument("--parts-file", type=Path)
+    lines_text.add_argument("--remove", action="store_true")
+    lines_set.add_argument("--part-id")
     images = commands.add_parser(
         "images",
         help="Read the selected project's indexed images, scoped handoffs and saved reports; "
@@ -887,7 +972,7 @@ def main():
     event_text.add_argument("--apply", action="store_true")
     commands.add_parser(
         "context",
-        help="Read verified context investigation results and current document revisions",
+        help="Guided steps only: read verified context investigation results and current document revisions",
     )
     census_command = commands.add_parser(
         "census",
@@ -1062,32 +1147,6 @@ def main():
         help="The tool feedback instruction, or with --input, the feedback saved",
     )
     feedback.add_argument("--input")
-    lines_cmd = commands.add_parser(
-        "lines",
-        help="Search, inspect, and edit project lines (synced with Lines & checkpoints)",
-    )
-    lines_sub = lines_cmd.add_subparsers(dest="lines_command", required=True)
-    lines_sub.add_parser("files", help="List files available in Lines")
-    lines_search = lines_sub.add_parser("search", help="Search or list lines")
-    lines_search.add_argument("--file")
-    lines_search.add_argument("--query", default="")
-    lines_search.add_argument("--untranslated", action="store_true")
-    lines_search.add_argument("--edited", action="store_true")
-    lines_search.add_argument("--type", dest="line_type")
-    lines_get = lines_sub.add_parser("get", help="Inspect one line by file and ID")
-    lines_get.add_argument("--file", required=True)
-    lines_get.add_argument("--id", required=True)
-    lines_set = lines_sub.add_parser(
-        "set", help="Save or remove a validated hand edit on one line"
-    )
-    lines_set.add_argument("--file", required=True)
-    lines_set.add_argument("--id", required=True)
-    lines_text = lines_set.add_mutually_exclusive_group(required=True)
-    lines_text.add_argument("--text")
-    lines_text.add_argument("--text-file", type=Path)
-    lines_text.add_argument("--parts-file", type=Path)
-    lines_text.add_argument("--remove", action="store_true")
-    lines_set.add_argument("--part-id")
     patches_cmd = commands.add_parser(
         "patches",
         help="Manage deterministic post-Apply JSON overrides in .dazedtl/data-patches.json",
@@ -1108,6 +1167,16 @@ def main():
         "apply", help="Apply saved data patches to the game as a checkpoint"
     )
     patches_apply.add_argument("--file", action="append")
+    return parser
+
+
+def main():
+    # Assistants read this through a pipe, which Windows encodes in the ANSI
+    # code page; game names and text need UTF-8 however the helper is started.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+    parser = _build_parser()
     args = parser.parse_args()
     try:
         if args.command not in {"units-format", "plan-format"}:
@@ -1145,7 +1214,14 @@ def main():
                     }
                 ],
             }
-        elif args.command == "lines":
+        elif args.command == "lines" and args.lines_command:
+            if any(
+                getattr(args, key) is not None
+                for key in ("worker", "save", "decline", "reason")
+            ):
+                parser.error(
+                    "--worker, --save, --decline and --reason don't go with lines subcommands"
+                )
             result = run_lines(args)
         elif args.command == "patches":
             result = run_patches(args)
@@ -1437,10 +1513,25 @@ def main():
                         params[key] = getattr(args, key)
             if args.command == "orchestrate" and args.answer is not None:
                 params["answer"] = args.answer
+            if args.command == "lines":
+                method = "lines_task"
+                if args.reason is not None and not args.decline:
+                    parser.error("--reason goes with --decline")
+                if args.worker is not None:
+                    params["worker"] = args.worker
+                if args.decline:
+                    if args.reason is None:
+                        parser.error("--decline needs --reason")
+                    params.update(
+                        action="decline", lines=args.decline, reason=args.reason
+                    )
+                else:
+                    params["action"] = "next"
             if args.command == "task":
                 method = "guided_task"
-                if args.blocked is not None and not args.finish:
-                    parser.error("--blocked goes with --finish")
+                for end in ("blocked", "stopped"):
+                    if getattr(args, end) is not None and not args.finish:
+                        parser.error(f"--{end} goes with --finish")
                 if (args.release or args.answer is not None) and (
                     args.worker is not None or args.alone is not None
                 ):
@@ -1450,7 +1541,7 @@ def main():
                         "finish a task you do alone with --finish and no --alone"
                     )
                 params["kind"] = args.kind
-                for key in ("worker", "alone", "blocked", "answer"):
+                for key in ("worker", "alone", "blocked", "stopped", "answer"):
                     if getattr(args, key) is not None:
                         params[key] = getattr(args, key)
                 for key in ("finish", "release"):
@@ -1459,7 +1550,7 @@ def main():
             if args.command == "finish":
                 method = "translation_phase_finish"
                 params["phase"] = args.phase
-                for key in ("worker", "blocked"):
+                for key in ("worker", "blocked", "stopped"):
                     if getattr(args, key) is not None:
                         params[key] = getattr(args, key)
             if args.command == "next":
@@ -1521,7 +1612,19 @@ def main():
                         else args.arguments
                     ),
                 )
-            result = call(args.workspace, method, params)
+            if args.command == "lines" and args.save is not None:
+                translations = json.loads(args.save.read_text(encoding="utf-8-sig"))
+                if not isinstance(translations, dict):
+                    raise ValueError(
+                        "Save a JSON object mapping each line ID to its translation."
+                    )
+                result = lines_saved(args.workspace, params, translations)
+            else:
+                result = call(args.workspace, method, params)
+            if args.command == "lines" and args.save is None and not args.decline:
+                while result.get("saving"):
+                    time.sleep(1)
+                    result = call(args.workspace, method, params)
             if args.command in {"compile", "organize"}:
                 result = prepared(args.workspace, args.project, result)
             if args.command == "launch-check":

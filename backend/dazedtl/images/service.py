@@ -42,6 +42,7 @@ from .inventory import (
     inspect_row,
     png_metadata,
     png_preview,
+    rekeyed,
     sha_file,
 )
 
@@ -187,6 +188,28 @@ def _notes(value):
 def _remember(row, entry):
     """Adds an entry to an image's revision history, keeping the latest."""
     row["revisions"] = ((row.get("revisions") or []) + [entry])[-REVISIONS_KEPT:]
+
+
+def _apply(row, applied):
+    """Records `applied`, an apply that replaced what the game held before
+    it: a restored application, or an edit a new encryption key took out of
+    the game. While the file it replaced is that edit's, the application
+    keeps it, so undoing the apply leaves the edit ready again."""
+    earlier = rekeyed(row)
+    row.pop("restored", None)
+    row.pop("rekeyed", None)
+    if earlier.get("earlier") == applied["sourceHash"]:
+        applied = {**applied, "replaced": earlier}
+    row["applied"] = applied
+
+
+def _review(row):
+    """Whose review an apply of `row`'s edit rests on."""
+    if row.get("aiReviewed"):
+        return "ai"
+    if row.get("userReviewed"):
+        return "user"
+    return rekeyed(row).get("review") or "user"
 
 
 def _set_aside(row):
@@ -615,7 +638,12 @@ class ImageService:
             "checks": deepcopy(row.get("checks", {})),
             "reviewEvidence": (row.get("aiReview") or {}).get("evidence", ""),
             "candidateMetadata": row.get("candidateMetadata"),
-            "applied": deepcopy(row.get("applied")),
+            # What an application replaced is the backend's own.
+            "applied": {
+                key: value for key, value in row["applied"].items() if key != "replaced"
+            }
+            if row.get("applied")
+            else None,
             "revisions": deepcopy(row.get("revisions") or []),
         }
 
@@ -866,10 +894,15 @@ class ImageService:
                 for key in ("dimensions", "mode", "transparency", "frames")
                 if not checks[key]
             ]
+        earlier = rekeyed(row)
         source_changed = bool(
             row.get("originalRuntimeHash")
-            and row.get("sourceHash") != row["originalRuntimeHash"]
-            and row.get("sourceHash") != (row.get("applied") or {}).get("runtimeHash")
+            and row.get("sourceHash")
+            not in {
+                row["originalRuntimeHash"],
+                (row.get("applied") or {}).get("runtimeHash"),
+                earlier.get("earlier"),
+            }
         )
         if source_changed:
             issues.append(
@@ -954,7 +987,13 @@ class ImageService:
                 "editable",
                 "No edited output is saved yet.",
             )
-        elif row["aiReviewed"] or row["userReviewed"]:
+        # An edit the game lost to a new encryption key is ready again on
+        # the approval that applied it (`inventory._rekey`).
+        elif (
+            row["aiReviewed"]
+            or row["userReviewed"]
+            or earlier.get("candidateHash") == row.get("candidateHash")
+        ):
             row["state"], row["blockedReason"] = "ready", ""
         else:
             row["state"], row["blockedReason"] = (
@@ -1156,15 +1195,17 @@ class ImageService:
                     if actual == frozen["expectedRuntimeHash"]:
                         changed.append(frozen["id"])
                         if journal["action"] == "apply":
-                            row.pop("restored", None)
-                            row["applied"] = {
-                                "candidateHash": frozen["candidateHash"],
-                                "runtimeHash": actual,
-                                "sourceHash": frozen["sourceHash"],
-                                "saved": journal["saved"],
-                                "review": frozen["review"],
-                                "recovered": True,
-                            }
+                            _apply(
+                                row,
+                                {
+                                    "candidateHash": frozen["candidateHash"],
+                                    "runtimeHash": actual,
+                                    "sourceHash": frozen["sourceHash"],
+                                    "saved": journal["saved"],
+                                    "review": frozen["review"],
+                                    "recovered": True,
+                                },
+                            )
                         else:
                             _set_aside(row)
                             row.pop("aiReview", None)
@@ -3001,9 +3042,12 @@ class ImageService:
         """The game's bytes each image had when Prepare kept its original,
         for Restore: a copy Prepare saved before restores read Git, else the
         game's record of its original files, else an older publisher's
-        backup. An image none of them holds is refused, or, given `issues`,
-        named there with why, so a preview reads every image in one pass;
-        without `keep` it holds their hashes, not their bytes."""
+        backup, else, for an encrypted image, its frozen original encrypted
+        with the game's key, the same bytes for the same pixels and key, as
+        after an update encrypted the images with another key
+        (`inventory._rekey`). An image none of them holds is refused, or,
+        given `issues`, named there with why, so a preview reads every image
+        in one pass; without `keep` it holds their hashes, not their bytes."""
         found = {}
         for row in rows:
             if row.get("runtimeBackup"):
@@ -3041,6 +3085,20 @@ class ImageService:
                     root, families.BACKUPS + row["runtime"], exists=False
                 )
                 raw = backup.read_bytes() if backup.is_file() else None
+                if raw is not None and not keep:
+                    raw = digest(raw)
+            if (raw is None or hashed(raw) != row["runtimeBackupHash"]) and row.get(
+                "encrypted"
+            ):
+                try:
+                    raw = self.adapter.encode(
+                        root,
+                        row,
+                        project_path(root, row["frozen"]).read_bytes(),
+                        self.adapter.key(root, self._profile(project_id)),
+                    )
+                except OSError, ValueError, KeyError:
+                    raw = None
                 if raw is not None and not keep:
                     raw = digest(raw)
             if raw is None or hashed(raw) != row["runtimeBackupHash"]:
@@ -3141,7 +3199,7 @@ class ImageService:
                         for key in ("runtimeBackup", "runtimeBackupHash")
                         if key in row
                     },
-                    "review": "ai" if row.get("aiReviewed") else "user",
+                    "review": _review(row),
                     "reviewVersion": REVIEW_VERSION,
                 }
             )
@@ -3173,14 +3231,16 @@ class ImageService:
                     for row in current:
                         runtime_hash = sha_file(project_path(root, row["runtime"]))
                         if action == "apply":
-                            row.pop("restored", None)
-                            row["applied"] = {
-                                "candidateHash": row["candidateHash"],
-                                "runtimeHash": runtime_hash,
-                                "sourceHash": row["sourceHash"],
-                                "saved": now(),
-                                "review": "ai" if row.get("aiReviewed") else "user",
-                            }
+                            _apply(
+                                row,
+                                {
+                                    "candidateHash": row["candidateHash"],
+                                    "runtimeHash": runtime_hash,
+                                    "sourceHash": row["sourceHash"],
+                                    "saved": now(),
+                                    "review": _review(row),
+                                },
+                            )
                         else:
                             _set_aside(row)
                             row.pop("aiReview", None)

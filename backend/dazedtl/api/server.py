@@ -45,6 +45,7 @@ from dazedtl.translation.data_patches import DataPatches
 from dazedtl.translation.exchange import Exchange
 from dazedtl.translation.files import read_json
 from dazedtl.translation.guided import Guided
+from dazedtl.translation.line_tasks import LineTasks
 from dazedtl.translation.manual import Manual
 from dazedtl.translation.playtest import Playtest
 from dazedtl.translation.service import Translation, assistant_request
@@ -128,6 +129,7 @@ class Application:
         self.assistant_tasks = AssistantTasks(
             self.workspace, lambda project_id: self.projects.get(project_id)["source"]
         )
+        self.line_tasks = LineTasks(self.exchange, self.assistant_tasks)
         self.image_editor = ImageEditor(self.images)
         self.image_native = ImageNativeTranslation(self.images, self.image_editor)
         self.translation.image_units = self.images.progress_units
@@ -816,6 +818,7 @@ class Application:
         alone=None,
         finish=False,
         blocked=None,
+        stopped=None,
         release=False,
         answer=None,
     ):
@@ -830,6 +833,7 @@ class Application:
             alone=alone,
             finish=finish,
             blocked=blocked,
+            stopped=stopped,
             release=release,
             answer=answer,
         )
@@ -1590,8 +1594,13 @@ def routes(app):
         ("data_patch_set", app.data_patches.set),
         ("data_patch_remove", app.data_patches.remove),
         ("data_patches_apply", app.data_patches.apply),
+        ("lines_hand", app.line_tasks.hand),
+        ("lines_copy", app.line_tasks.copy),
+        ("lines_cancel", app.line_tasks.cancel),
     ):
         methods["project_" + name] = (function, lambda value, _params: value)
+    # The helper's `lines`, by which the assistant translates them.
+    methods["lines_task"] = (app.line_tasks.ask, lambda value, _params: value)
     methods["manual_load"] = (app.manual.load, lambda value, _params: value)
     methods["manual_example"] = (app.manual.example, lambda value, _params: value)
     methods["manual_estimate"] = (app.manual.estimate, lambda value, _params: value)

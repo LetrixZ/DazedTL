@@ -229,6 +229,41 @@ class HandedTaskTests(unittest.TestCase):
             self.task(worker=fresh, finish=True)
         self.assertIn("start", self.task())
 
+    def test_a_stopped_worker_stops_the_task_until_the_user_copies_again(self):
+        """Catches a task whose model refuses the work being handed to
+        another worker that refuses too, and a stop the task's row never
+        shows or shows after the user's next copy."""
+        self.copy()
+        self.task(worker="plugins-1")
+        with self.assertRaisesRegex(ValueError, "--finish"):
+            self.task(worker="plugins-1", stopped="Refused.")
+        ended = self.task(worker="plugins-1", finish=True, stopped="Refused.")
+        self.assertIn("tells the user", ended["next"])
+        [row] = self.tasks.view(PROJECT)
+        self.assertEqual(row["stopped"], "Refused.")
+        told = self.task()
+        self.assertNotIn("start", told)
+        self.assertIn("Refused. Tell the user", told["next"])
+        self.copy()
+        [row] = self.tasks.view(PROJECT)
+        self.assertIsNone(row["stopped"])
+        self.assertIn("start", self.task())
+
+    def test_a_task_done_after_ends_with_no_report_shows_no_stop(self):
+        """Catches a task row reading Blocked after the session finished
+        alone a task two workers ended without a report."""
+        self.copy()
+        for _ in range(2):
+            self.task(worker=self.started())
+            self.task(release=True)
+        self.task(alone="The user said so")
+        self.report.write_text("{}", encoding="utf-8")
+        later = time.time() + 5
+        os.utime(self.report, (later, later))
+        self.task(finish=True)
+        [row] = self.tasks.view(PROJECT)
+        self.assertIsNone(row["stopped"])
+
     def test_a_copy_pasted_again_names_another_worker(self):
         """Catches two sessions given copies of one task each starting a
         worker of the same name, which one holder's name would let both

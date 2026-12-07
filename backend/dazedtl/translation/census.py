@@ -126,6 +126,45 @@ SKIPPED_DIRS = {".git", ".dazedtl", "save", "saves", "locales", "swiftshader"}
 # Mod loaders and runtimes installed beside a game hold their own text, such
 # as an AutoTranslator cache, never the game's.
 TOOL_DIRS = {"bepinex", "melonloader", "monobleedingedge"}
+# Files that hold no game text by their type: pictures, sound, video, fonts,
+# programs and libraries, RPG Maker's encrypted pictures and sound, Unity's
+# streamed textures and audio, and Effekseer effects. Any other file the
+# census neither reads nor knows to need a dump is listed as unknown
+# (`unknown`), since a game's own container, such as a Unity game's .aba,
+# may hold its text.
+NO_TEXT = {
+    ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tga", ".dds", ".ktx",
+    ".ktx2", ".psd", ".ico", ".icns", ".svg", ".cur", ".ani",
+    ".ogg", ".wav", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".wma", ".mid",
+    ".midi", ".wem", ".bnk", ".acb", ".awb", ".fsb", ".bank",
+    ".mp4", ".webm", ".ogv", ".avi", ".wmv", ".mkv", ".mov", ".mpg", ".mpeg",
+    ".usm", ".bik", ".bk2",
+    ".ttf", ".otf", ".ttc", ".woff", ".woff2", ".fnt", ".fon",
+    ".exe", ".dll", ".so", ".dylib", ".pdb", ".mdb", ".node", ".wasm", ".lib",
+    ".rpgmvp", ".rpgmvo", ".rpgmvm", ".png_", ".ogg_", ".m4a_",
+    ".ress", ".resource", ".efk", ".efkefc", ".efkmat", ".efkmodel",
+    ".log", ".lnk", ".url", ".css", ".sig", ".manifest",
+}  # fmt: skip
+
+
+def _beside_game(path):
+    """Whether *path* lies in a folder the census never reads: saves, Git,
+    DazedTL's own, browser runtimes' and mod loaders' (SKIPPED_DIRS,
+    TOOL_DIRS) and Unity's burst debug information."""
+    return any(
+        part in SKIPPED_DIRS
+        or part in TOOL_DIRS
+        or part.endswith("_burstdebuginformation_donotship")
+        for part in (part.casefold() for part in path.parts[:-1])
+    )
+
+
+def unknown(name):
+    """Whether *name*, a game file the census neither reads nor hands to a
+    dump (candidate None), is of a type it doesn't know, so it may hold
+    text no count sees (NO_TEXT)."""
+    path = PurePosixPath(name)
+    return not _beside_game(path) and path.suffix.casefold() not in NO_TEXT
 
 
 def compiled_only(names):
@@ -171,12 +210,7 @@ def candidate(name, head=None):
     renamed Wolf archive from another engine's file of the same name."""
     path = PurePosixPath(name)
     folders = [part.casefold() for part in path.parts[:-1]]
-    if any(
-        part in SKIPPED_DIRS
-        or part in TOOL_DIRS
-        or part.endswith("_burstdebuginformation_donotship")
-        for part in folders
-    ):
+    if _beside_game(path):
         return None
     suffix = path.suffix.casefold()
     if suffix in TEXT:
@@ -563,7 +597,10 @@ def read_code(kind, text, ruby=False, multiline=False):
 def read_kag(text):
     """KiriKiri and TyranoScript scenarios: comments, labels and their save
     titles, speaker lines, tag attributes and body text; iscript blocks are
-    read as code."""
+    read as code. Inline tags cut a line's body into pieces, and a piece of
+    punctuation alone is listed only when no other piece of its line holds a
+    word: beside one, such as the 「 before a line break tag, it is part of a
+    line that is sent, which no unit holds as marks."""
     rows, script, start = [], None, 0
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
@@ -591,23 +628,20 @@ def read_kag(text):
         elif stripped.startswith("@"):
             rows += _tag(f"{number}:0", stripped[1:])
         else:
-            position = 0
+            position, pieces = 0, []
             for match in re.finditer(r"\[([^\]]*)\]", line):
-                if line[position : match.start()].strip():
-                    rows.append(
-                        (
-                            "script:ks",
-                            f"{number}:{position}",
-                            "body",
-                            line[position : match.start()],
-                        )
-                    )
-                rows += _tag(f"{number}:{match.start()}", match.group(1))
+                pieces.append((position, "body", line[position : match.start()]))
+                pieces.append((match.start(), "tag", match.group(1)))
                 position = match.end()
-            if line[position:].strip():
-                rows.append(
-                    ("script:ks", f"{number}:{position}", "body", line[position:])
-                )
+            pieces.append((position, "body", line[position:]))
+            worded = any(
+                field == "body" and runs(piece) for _at, field, piece in pieces
+            )
+            for at, field, piece in pieces:
+                if field == "tag":
+                    rows += _tag(f"{number}:{at}", piece)
+                elif piece.strip() and (runs(piece) or not worded):
+                    rows.append(("script:ks", f"{number}:{at}", "body", piece))
     return rows
 
 
@@ -1593,6 +1627,7 @@ def scan(
     which hold no game text.
     """
     found, unsent, unreadable, opened, needs_dump, wolf = [], [], [], [], [], []
+    unknown_files = []
     head = peek or (lambda name, size: load(name)[:size])
     from util.rpgmaker_markers import (
         MZ_CORE,
@@ -1795,6 +1830,9 @@ def scan(
             progress(f"Read {count:,} of {len(names):,} files")
         if how == "dump" or name in compiled:
             needs_dump.append(name)
+        elif how is None:
+            if unknown(name):
+                unknown_files.append(name)
         elif how == "index":
             try:
                 members = ypf_members(lambda size, name=name: head(name, size))
@@ -1908,6 +1946,9 @@ def scan(
         "unreadable": sorted(unreadable),
         "opened": sorted(opened),
         "needs_dump": sorted(needs_dump),
+        # Files of a type the census doesn't know, which a census before
+        # there was this list lacks.
+        "unknown": sorted(unknown_files),
         "decoded": decoded is not None,
     }
     # A Japanese census, as every census was before the source became a

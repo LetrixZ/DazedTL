@@ -213,6 +213,8 @@ class GuidedTaskRequest(TypedDict):
     alone: NotRequired[str]
     finish: NotRequired[bool]
     blocked: NotRequired[str]
+    # One line: why its worker can't go on, such as text its model refuses.
+    stopped: NotRequired[str]
     release: NotRequired[bool]
     answer: NotRequired[str]
 
@@ -533,6 +535,46 @@ class LineSaveRequest(TypedDict):
     remove: bool
 
 
+class LineChoice(TypedDict):
+    file: str
+    line: str
+
+
+class LinesHandRequest(TypedDict):
+    """Lines handed to the assistant, each a Lines file and line."""
+
+    project_id: str
+    lines: list[LineChoice]
+
+
+class LinesHandOver(TypedDict):
+    """A hand-over: the copied task's text, how many lines joined it and
+    why the others stayed out, "" when none did."""
+
+    text: str
+    handed: int
+    left: str
+
+
+class CopiedText(TypedDict):
+    text: str
+
+
+class LinesCancelled(TypedDict):
+    cancelled: bool
+
+
+class LinesTaskRequest(TypedDict):
+    """The project helper's `lines` (translation/line_tasks `ask`)."""
+
+    project_id: str
+    action: Literal["next", "save", "decline"]
+    worker: NotRequired[str | None]
+    translations: NotRequired[dict[str, str]]
+    lines: NotRequired[list[str]]
+    reason: NotRequired[str]
+
+
 class TranslationFileImportRequest(TypedDict):
     project_id: str
     path: str
@@ -645,12 +687,14 @@ class PhaseBriefRequest(TypedDict):
 
 
 class PhaseFinishRequest(TypedDict):
-    """A phase's end report: done, or blocked on what the user must give."""
+    """A phase's end report: done, blocked on what the user must give, or
+    stopped for why its worker can't go on."""
 
     project_id: str
     phase: str
     worker: NotRequired[str]
     blocked: NotRequired[str]
+    stopped: NotRequired[str]
 
 
 class PhaseRequest(TypedDict):
@@ -1299,6 +1343,12 @@ METHODS: dict[str, Method] = {
     "project_data_patch_set": Method(DataPatchSetRequest, DataPatchApplyResult),
     "project_data_patch_remove": Method(DataPatchRemoveRequest, DataPatchesList),
     "project_data_patches_apply": Method(DataPatchApplyRequest, DataPatchApplyResult),
+    # Lines handed to the user's coding assistant (translation/line_tasks):
+    # the user's hand-over, copy and cancel, and the helper's `lines`.
+    "project_lines_hand": Method(LinesHandRequest, LinesHandOver),
+    "project_lines_copy": Method(ProjectRequest, CopiedText),
+    "project_lines_cancel": Method(ProjectRequest, LinesCancelled),
+    "lines_task": Method(LinesTaskRequest, dict[str, object]),
     "manual_load": Method(TranslationFileRequest, ManualLoad),
     "manual_example": Method(
         TranslationFileRequest, TranslationFileExport, refresh=False

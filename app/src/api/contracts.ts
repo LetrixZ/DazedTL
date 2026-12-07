@@ -1965,6 +1965,15 @@ export type LinesWaiting = {
   files: string[];
 };
 
+/** The lines handed to the assistant from Lines while any waits
+(translation/line_tasks `current`): the task's lines, how many are in,
+and their files. */
+export type LinesHanded = {
+  lines: number;
+  saved: number;
+  files: string[];
+};
+
 export type LinesFiles = {
   lacks: "organize" | "file" | null;
   files: LinesFile[];
@@ -1972,6 +1981,7 @@ export type LinesFiles = {
   editable: boolean;
   types: string[];
   waiting: LinesWaiting | null;
+  handed: LinesHanded | null;
 };
 
 /** The name box or nameplate heading a Guided line's text, as the game
@@ -2010,6 +2020,7 @@ export type LinesRow = {
   edited: boolean;
   note: string;
   reason: string | null;
+  handable: boolean;
 };
 
 /** One text of a line in its editor (translation/hand_edits `view`): a
@@ -2129,6 +2140,13 @@ export type ToolFeedback = {
   savedAt: string;
 };
 
+/** An Assistant-led phase its worker stopped, under the progress
+report's phase, and why, in one line. */
+export type AssistantStop = {
+  phase: string;
+  reason: string;
+};
+
 export type TranslationState = ProjectOptions & {
   engine: string;
   legacyRun: LegacyRun | null;
@@ -2137,6 +2155,7 @@ export type TranslationState = ProjectOptions & {
   documents: Documents;
   progress: TranslationProgress | null;
   assistantSeenAt: string | null;
+  assistantStopped: AssistantStop | null;
   coverage: Coverage | null;
   git: GitStatus | null;
   gameUpdate: GameUpdateStatus;
@@ -2615,6 +2634,7 @@ export type PhaseReply = {
   holder?: string;
   since?: string;
   blocked?: string;
+  stopped?: string;
   released?: string | null;
   run_id?: string;
 };
@@ -3727,7 +3747,8 @@ export type AssistantTaskKind =
   | "image_discovery"
   | "image_editing"
   | "qa"
-  | "walkthrough";
+  | "walkthrough"
+  | "lines";
 
 /** The newest report from a validator the assistant runs on its results. */
 export type AssistantTaskValidation = {
@@ -3746,6 +3767,7 @@ export type AssistantTaskRecord = {
   finishedAt?: string | null;
   validation?: AssistantTaskValidation | null;
   unfinished: boolean;
+  stopped: string | null;
 };
 
 /** A copied task's worker the orchestrator starts, with its one-line
@@ -3775,6 +3797,7 @@ export type GuidedTaskReply = {
   holder?: string;
   since?: string;
   blocked?: string;
+  stopped?: string;
   released?: string | null;
 };
 
@@ -3889,6 +3912,7 @@ export type GuidedTaskRequest = {
   alone?: string;
   finish?: boolean;
   blocked?: string;
+  stopped?: string;
   release?: boolean;
   answer?: string;
 };
@@ -4187,6 +4211,43 @@ export type LineSaveRequest = {
   remove: boolean;
 };
 
+export type LineChoice = {
+  file: string;
+  line: string;
+};
+
+/** Lines handed to the assistant, each a Lines file and line. */
+export type LinesHandRequest = {
+  project_id: string;
+  lines: LineChoice[];
+};
+
+/** A hand-over: the copied task's text, how many lines joined it and
+why the others stayed out, "" when none did. */
+export type LinesHandOver = {
+  text: string;
+  handed: number;
+  left: string;
+};
+
+export type CopiedText = {
+  text: string;
+};
+
+export type LinesCancelled = {
+  cancelled: boolean;
+};
+
+/** The project helper's `lines` (translation/line_tasks `ask`). */
+export type LinesTaskRequest = {
+  project_id: string;
+  action: "next" | "save" | "decline";
+  worker?: string | null;
+  translations?: Record<string, string>;
+  lines?: string[];
+  reason?: string;
+};
+
 export type TranslationFileImportRequest = {
   project_id: string;
   path: string;
@@ -4290,12 +4351,14 @@ export type PhaseBriefRequest = {
   alone?: string;
 };
 
-/** A phase's end report: done, or blocked on what the user must give. */
+/** A phase's end report: done, blocked on what the user must give, or
+stopped for why its worker can't go on. */
 export type PhaseFinishRequest = {
   project_id: string;
   phase: string;
   worker?: string;
   blocked?: string;
+  stopped?: string;
 };
 
 export type PhaseRequest = {
@@ -4993,6 +5056,10 @@ export type RpcContract = {
     request: DataPatchApplyRequest;
     response: DataPatchApplyResult;
   };
+  project_lines_hand: { request: LinesHandRequest; response: LinesHandOver };
+  project_lines_copy: { request: ProjectRequest; response: CopiedText };
+  project_lines_cancel: { request: ProjectRequest; response: LinesCancelled };
+  lines_task: { request: LinesTaskRequest; response: Record<string, unknown> };
   manual_load: { request: TranslationFileRequest; response: ManualLoad };
   manual_example: {
     request: TranslationFileRequest;

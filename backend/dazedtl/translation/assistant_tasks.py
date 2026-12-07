@@ -45,6 +45,7 @@ from dazedtl.storage import write_json
 from . import claims, phases
 from .files import RECORD_LIMIT, read_json
 from .helper_command import LOOPBACK_NOTE, helper_command
+from .len_steps import STOPPING
 
 KINDS = (
     "names",
@@ -55,6 +56,8 @@ KINDS = (
     "image_editing",
     "qa",
     "walkthrough",
+    # Every method's: the lines the user hands over on Lines (line_tasks).
+    "lines",
 )
 # What the helper's replies call each kind, as its panel does.
 TITLES = {
@@ -66,6 +69,7 @@ TITLES = {
     "image_editing": "Image translation",
     "qa": "Text QA",
     "walkthrough": "Player walkthrough",
+    "lines": "Lines for your assistant",
 }
 # What a record keeps of who holds the task, across copies (phases).
 HOLDING = (
@@ -223,7 +227,9 @@ class AssistantTasks:
         worker = _named(state, kind, command)
         game = self.game(project_id)
         return (
-            f"This is one user-requested DazedTL Guided Workflow task, {TITLES[kind]}"
+            "This is one user-requested DazedTL"
+            + (" task" if kind == "lines" else " Guided Workflow task")
+            + f", {TITLES[kind]}"
             + (
                 f", for the game {json.dumps(str(game), ensure_ascii=False)}"
                 if game
@@ -257,13 +263,15 @@ class AssistantTasks:
         alone=None,
         finish=False,
         blocked=None,
+        stopped=None,
         release=False,
         answer=None,
     ):
         """The helper's `task --kind`: the task's full text for the worker
         named *worker*, which becomes its holder, or for the session that
         does it *alone*; with *finish*, its holder's end report, *blocked*
-        on what it needs from the user; with *release*, its holder freed;
+        on what it needs from the user or *stopped* for why it can't go on;
+        with *release*, its holder freed;
         else where it stands, after keeping the user's *answer* to what its
         worker needed. *outdated* gives what the task's feature says when
         its saved results no longer match the game, else ""."""
@@ -274,7 +282,7 @@ class AssistantTasks:
             (worker is not None and alone is not None)
             or (finish and (release or alone is not None))
             or (release and brief)
-            or (blocked is not None and not finish)
+            or ((blocked is not None or stopped is not None) and not finish)
             or (answer is not None and (brief or finish or release))
         ):
             raise ValueError(
@@ -305,7 +313,9 @@ class AssistantTasks:
                     f"Run `{command} {task}` for the line of the worker that does it now."
                 )
             elif finish:
-                line = phases.end(record, work, worker=worker, blocked=blocked)
+                line = phases.end(
+                    record, work, worker=worker, blocked=blocked, stopped=stopped
+                )
                 reply["next"] = (
                     f"Run `{command} {task}` to see where the task stands, and tell"
                     " the user what changed and what needs their review."
@@ -313,7 +323,9 @@ class AssistantTasks:
                 if worker is not None:
                     reply.update(
                         role="worker",
-                        next="Stopped: end with that line; the orchestrator asks the user."
+                        next="Stopped: end with that line; the orchestrator tells the user."
+                        if stopped is not None
+                        else "Stopped: end with that line; the orchestrator asks the user."
                         if line
                         else "Finished: end with your report of what changed and what"
                         " needs the user's review; the orchestrator passes it on to"
@@ -397,9 +409,20 @@ class AssistantTasks:
             " full. When the work cannot continue without the user, finish all"
             ' independent work first, then run it with --blocked "<exactly what you'
             ' need from the user, in one line>" and end with that line: the'
-            " orchestrator asks the user. When a reply tells you to stop, stop and"
-            " end with one line.",
+            " orchestrator asks the user. "
+            + STOPPING
+            + " When a reply tells you to stop, stop and end with one line.",
         }
+
+    def released(self, project_id, kind, worker):
+        """Whether the user's newer copy of the task *kind* released the
+        worker *worker*, which its next helper call is told to stop on."""
+        with self.lock:
+            record = self._load(project_id).get(kind, {})
+        return any(
+            row.get("worker") == worker and row.get("copied")
+            for row in record.get("released") or []
+        )
 
     def relocate(self, project_id, before):
         """A record from before then names files in a moved game by their
@@ -462,6 +485,7 @@ class AssistantTasks:
             if record.get("validation"):
                 row["validation"] = self._report(record["validation"])
             row["unfinished"] = _unfinished(row)
+            row["stopped"] = phases.halted(record, record.get("counted") or "")
             rows.append(row)
         return sorted(rows, key=lambda row: row["copiedAt"])
 

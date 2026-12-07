@@ -81,6 +81,7 @@ type AssistantTaskKind = Literal[
     "image_editing",
     "qa",
     "walkthrough",
+    "lines",
 ]
 
 
@@ -112,6 +113,9 @@ class AssistantTaskRecord(TypedDict):
     # back since the copy, the result it saves last has not, or no passing
     # validation followed its last result (assistant_tasks).
     unfinished: bool
+    # Why its worker stopped since the user last copied it, in one line, as
+    # its panel shows it (phases.halted); null while it goes on.
+    stopped: str | None
 
 
 class GuidedTaskStart(TypedDict):
@@ -147,6 +151,8 @@ class GuidedTaskReply(TypedDict):
     since: NotRequired[str]
     # What the task's worker needs from the user.
     blocked: NotRequired[str]
+    # Why the task's worker can't go on, until the user copies it again.
+    stopped: NotRequired[str]
     # The worker a release freed, None for the session working alone.
     released: NotRequired[str | None]
 

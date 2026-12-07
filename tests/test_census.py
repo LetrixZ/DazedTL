@@ -201,6 +201,30 @@ class CensusTests(unittest.TestCase):
                 ("tag:chara_new.storage", "あかね.png"),
             },
         )
+        # Inline tags cut a line into pieces. The punctuation beside a name
+        # macro or a line break tag belongs to a line that is sent, so it is
+        # no unsent line: listed as one, no unit could ever hold it, since
+        # the unit's whole line holds a word. A line whose body is
+        # punctuation alone stays listed, whatever tags it carries.
+        scenario = (
+            "【[name]】「……[name]、おはよう。」\n"
+            "「……[r]おはよう」\n"
+            "「……」[p]\n"
+            '[voice storage="あかね.ogg"]！？[l]……[p]\n'
+        )
+        result = scan({"data/scenario/first.ks": scenario.encode()})
+        self.assertEqual(
+            [(entry["location"], entry["runs"]) for entry in result["unsent"]],
+            [("3:0", ["「", "」"]), ("4:25", ["！？"])],
+        )
+        self.assertEqual(
+            census.unsent(result, ["「……」", "！？"], []),
+            ({"runs": 3, "extracted": 3}, []),
+        )
+        self.assertEqual(
+            [entry["runs"] for entry in result["entries"]],
+            [["、おはよう。」"], ["おはよう」"], ["あかね"]],
+        )
         renpy = census.read_renpy('# メモ\ne "やあ"\ndefine e = Character("エリ")\n')
         self.assertEqual(
             [(field, text) for _kind, _at, field, text in renpy],
@@ -808,6 +832,38 @@ class CensusTests(unittest.TestCase):
         )
         self.assertEqual(result["opened"], ["resources/app.asar"])
         self.assertEqual(result["needs_dump"], ["Game_Data/sharedassets0.assets"])
+        # A game's own container may hold its text, so a file of a type the
+        # census doesn't know is listed, never pictures, sound, programs or
+        # what lies beside the game.
+        listed = scan(
+            {
+                "Game_Data/StreamingAssets/scenario.aba": b"ABA\0",
+                "Game_Data/StreamingAssets/voice.arc": b"ARC\0",
+                "Game_Data/custom_blob": b"\0",
+                "Game_Data/level0": b"\0",
+                "Game_Data/Managed/Assembly-CSharp.dll": b"MZ",
+                "Game_Data/Plugins/native.dll": b"MZ",
+                "img/pictures/a.png_": b"\0",
+                "audio/bgm/a.ogg": b"OggS",
+                "BepInEx/cache/x.bin": b"\0",
+                "save/file1.rmmzsave": b"\0",
+            }
+        )
+        self.assertEqual(
+            listed["unknown"],
+            [
+                "Game_Data/StreamingAssets/scenario.aba",
+                "Game_Data/StreamingAssets/voice.arc",
+                "Game_Data/custom_blob",
+            ],
+        )
+        self.assertEqual(
+            listed["needs_dump"],
+            [
+                "Game_Data/Managed/Assembly-CSharp.dll",
+                "Game_Data/level0",
+            ],
+        )
         self.assertEqual(
             {entry["field"] for entry in result["entries"]}, {"speaker", "body"}
         )
