@@ -18,7 +18,9 @@ reads what its brief sends it to.
 """
 
 import json
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from util.version_update.git_workflow import UNVERSIONED
 
@@ -216,6 +218,7 @@ class Inputs:
     # The units the user edited by hand that the game doesn't hold yet,
     # which injection writes in (unit_edits `briefed`).
     edits: list | None = None
+    engine: str | None = None
 
 
 def prompt(inputs):
@@ -380,7 +383,7 @@ def brief(inputs, phase, *, worker=None, alone=None, answer=None):
 Game: {json.dumps(str(inputs.game), ensure_ascii=False)}
 Skill: {json.dumps(inputs.skill, ensure_ascii=False)}{setup}
 
-{reading_text(phase, inputs.update)}
+{inline_reading(inputs.skill, phase, inputs.update, engine=inputs.engine)}
 
 {WORKER_RULES}{compact_rule}{stopped}
 
@@ -427,6 +430,149 @@ def reading_text(phase, update=None):
         f" reference: {setup}{named}{engine}. Paths are relative to the skill's"
         " folder, and a section runs to the next heading of its level."
     )
+
+
+# Ordered specific-first so `il2cpp` matches before `unity` and `rpgmaker`
+# before short tokens (`mv`, `mz`, `vx`, `xp`, `ace`, `kag`), which match whole words.
+ENGINE_REFERENCES = (
+    (("il2cpp",), "references/engine-unity-il2cpp.md", False),
+    (("unity", "mono"), "references/engine-unity-mono.md", False),
+    (("rpgmaker", "rpg maker", "mvmz"), "references/engine-rpgmaker.md", False),
+    (("mv", "mz", "ace", "vx", "xp"), "references/engine-rpgmaker.md", True),
+    (("wolf",), "references/engine-wolf.md", False),
+    (("bakin",), "references/engine-bakin.md", False),
+    (("gamemaker",), "references/engine-gamemaker.md", False),
+    (("srpg",), "references/engine-srpg-studio.md", False),
+    (("unreal",), "references/engine-unreal.md", False),
+    (("sas5",), "references/engine-sas5.md", False),
+    (("tyrano",), "references/engine-tyranoscript.md", False),
+    (("kag",), "references/engine-tyranoscript.md", True),
+    (
+        ("kirikiri", "siglus", "yuris", "yu-ris", "godot", "trois", "renpy", "ren'py"),
+        "references/engine-vn-engines.md",
+        False,
+    ),
+)
+
+
+def engine_reference_path(engine: str | None) -> str | None:
+    """Maps a detected or identified engine name to its skill reference path."""
+    if not engine:
+        return None
+    lowered = engine.lower()
+    for tokens, rel_path, whole_word in ENGINE_REFERENCES:
+        for token in tokens:
+            if whole_word:
+                if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", lowered):
+                    return rel_path
+            elif token in lowered:
+                return rel_path
+    return None
+
+
+def _heading_spans(markdown: str) -> list[tuple[int, str, int, int]]:
+    """Returns `(level, heading, start_line, end_line)` 1-based spans outside fences."""
+    lines = markdown.splitlines()
+    headings: list[tuple[int, int, str]] = []
+    fence = ""
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            if not fence:
+                fence = marker
+            elif fence == marker:
+                fence = ""
+            continue
+        if fence:
+            continue
+        if match := re.match(r"^(#{1,6})\s+(.+?)\s*$", line):
+            headings.append((idx, len(match.group(1)), match.group(2)))
+    spans: list[tuple[int, str, int, int]] = []
+    for pos, (start, level, title) in enumerate(headings):
+        end = len(lines)
+        for next_start, next_level, _ in headings[pos + 1 :]:
+            if next_level <= level:
+                end = next_start - 1
+                break
+        spans.append((level, title, start, end))
+    return spans
+
+
+def extract_section(markdown: str, heading: str) -> str | None:
+    """Extracts *heading* through the line before the next heading of <= level."""
+    lines = markdown.splitlines()
+    for _level, title, start, end in _heading_spans(markdown):
+        if title == heading:
+            return "\n".join(lines[start - 1 : end]).strip()
+    return None
+
+
+def engine_reference_index(skill_dir: Path, engine: str | None, phase: str) -> str:
+    """Builds a compact heading + line-range index of the detected engine reference."""
+    if phase not in ENGINE_TOPICS:
+        return ""
+    rel = engine_reference_path(engine)
+    if not rel:
+        return ""
+    ref_path = skill_dir / rel
+    if not ref_path.is_file():
+        return ""
+    items = [
+        f"- {title} (L{start}-L{end})"
+        for level, title, start, end in _heading_spans(
+            ref_path.read_text(encoding="utf-8")
+        )
+        if level in {2, 3}
+    ]
+    if not items:
+        return ""
+    header = (
+        f"Engine reference index ({rel}) — read only the line ranges relevant to"
+        f" {ENGINE_TOPICS[phase]}:"
+    )
+    return header + "\n" + "\n".join(items)
+
+
+def inline_reading(
+    skill: str, phase: str, update: str | None = None, *, engine: str | None = None
+) -> str:
+    """Inlines the phase's required skill/reference sections and engine index."""
+    skill_path = Path(skill)
+    skill_dir = skill_path.parent if skill_path.is_file() else skill_path
+    if not skill_dir.is_dir():
+        return reading_text(phase, update)
+    sections: list[str] = []
+    for rel_file, headings in reading(phase, update):
+        target = skill_dir / rel_file
+        if not target.is_file():
+            return reading_text(phase, update)
+        text = target.read_text(encoding="utf-8")
+        for heading in headings:
+            body = extract_section(text, heading)
+            if body is None:
+                return reading_text(phase, update)
+            sections.append(f"--- {rel_file} :: {heading} ---\n{body}")
+    setup = (
+        "Read setup.md, which holds this phase's instructions. "
+        if phase == "investigation"
+        else ""
+    )
+    intro = (
+        f"{setup}The required sections from the skill and its references are"
+        " included below; do not open those files to reread them."
+    )
+    parts = [intro]
+    index = engine_reference_index(skill_dir, engine, phase)
+    if index:
+        parts.append(index)
+    elif phase in ENGINE_TOPICS:
+        parts.append(
+            "In the detected engine's reference (named in SKILL.md's"
+            f' "Engine detection" table), read only its sections on {ENGINE_TOPICS[phase]}.'
+        )
+    parts.extend(sections)
+    return "\n\n".join(parts)
 
 
 def _instructions(selected):

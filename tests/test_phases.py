@@ -440,6 +440,86 @@ class Phases(unittest.TestCase):
         self.assertIn("sequentially, one after another", seq_setup)
         self.assertNotIn("cannot run concurrently, report the\n   blocker", seq_setup)
 
+    def test_extract_section_and_engine_reference_index(self):
+        """Catches heading-fence bugs or short-token engine mismatches."""
+        sample = (
+            "# Doc\n\n"
+            "## Target\n"
+            "Body line.\n"
+            "```markdown\n"
+            "## Fake heading inside fence\n"
+            "```\n"
+            "### Sub\n"
+            "Sub body.\n"
+            "## Next\n"
+            "Other.\n"
+        )
+        extracted = len_steps.extract_section(sample, "Target")
+        self.assertIsNotNone(extracted)
+        assert extracted is not None
+        self.assertIn("### Sub", extracted)
+        self.assertIn("Sub body.", extracted)
+        self.assertNotIn("## Next", extracted)
+        self.assertIsNone(len_steps.extract_section(sample, "Missing"))
+        self.assertIsNone(
+            len_steps.extract_section(sample, "Fake heading inside fence")
+        )
+
+        self.assertEqual(
+            len_steps.engine_reference_path("rpgmaker_mv"),
+            "references/engine-rpgmaker.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("Unity IL2CPP"),
+            "references/engine-unity-il2cpp.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("Unity Mono"),
+            "references/engine-unity-mono.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("Wolf RPG"),
+            "references/engine-wolf.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("TyranoScript"),
+            "references/engine-tyranoscript.md",
+        )
+        self.assertIsNone(len_steps.engine_reference_path("custom_kagami_engine"))
+        self.assertIsNone(len_steps.engine_reference_path("unknown"))
+
+    def test_inline_reading_embeds_sections_and_engine_index(self):
+        """Catches briefs missing inlined sections or falling back unexpectedly."""
+        for phase in len_steps.BRIEFED:
+            for update in (None, "1.1"):
+                inlined = len_steps.inline_reading(
+                    str(BUNDLED_SKILL / "SKILL.md"),
+                    phase,
+                    update,
+                    engine="rpgmaker_mv",
+                )
+                self.assertIn("included below", inlined, f"{phase} ({update})")
+                for rel_file, headings in len_steps.reading(phase, update):
+                    for heading in headings:
+                        self.assertIn(
+                            f"--- {rel_file} :: {heading} ---",
+                            inlined,
+                            f"{phase}: {rel_file} :: {heading}",
+                        )
+        extraction = len_steps.inline_reading(
+            str(BUNDLED_SKILL / "SKILL.md"), "extraction", engine="rpgmaker_mv"
+        )
+        self.assertIn(
+            "Engine reference index (references/engine-rpgmaker.md)", extraction
+        )
+        self.assertRegex(extraction, r"\(L\d+-L\d+\)")
+        full_ref = (BUNDLED_SKILL / "references/engine-rpgmaker.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertLess(len(extraction), len(full_ref) // 2)
+        fallback = len_steps.inline_reading("SKILL.md", "extraction")
+        self.assertEqual(fallback, len_steps.reading_text("extraction"))
+
     def test_finish_check_preserves_holder_on_refusal_and_runs_after_release_guard(
         self,
     ):

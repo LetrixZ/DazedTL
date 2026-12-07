@@ -915,6 +915,18 @@ class Translation:
             language=languages["target"],
             refresh=refresh,
         )
+        engine_path = (
+            self.workspace / "translation/projects" / project_id / "engine.json"
+        )
+        try:
+            identified = read_json(engine_path).get("engine")
+        except OSError, ValueError:
+            identified = None
+        engine = (
+            identified
+            if isinstance(identified, str) and identified.strip()
+            else self.engine.detect(project.root)
+        )
         return len_steps.Inputs(
             command=helper_command(self.workspace, project_id),
             game=str(project.root),
@@ -924,6 +936,7 @@ class Translation:
             source=languages["source"],
             target=languages["target"],
             update=update,
+            engine=engine,
         )
 
     def runs(self, project_id):
