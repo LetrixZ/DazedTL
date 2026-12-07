@@ -11,13 +11,22 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "backend"))
+sys.path.insert(0, str(_ROOT / "backend/dazedtl/engine"))
+from dazedtl.projects import location as project_location
+from dazedtl.storage import write_json
+from dazedtl.translation import census
 from dazedtl.translation.assistant_tasks import KINDS as TASKS
 from dazedtl.translation.claims import POLICY as HAND_OUT
 from dazedtl.translation.launch_gate import STEPS as LAUNCH_STEPS
 from dazedtl.translation.len_steps import BRIEFED as PHASES
 from dazedtl.translation.organize import EXAMPLE as UNITS_EXAMPLE
+from dazedtl.translation.progress_report import NEXT_ACTION
+from dazedtl.translation.project import WORK
 from dazedtl.translation.service import OPERATIONS
+from util.len_progress import PHASES as PROGRESS_PHASES
+from util.len_progress import STATES as PROGRESS_STATES
 
 
 def call(workspace, method, params):
@@ -353,6 +362,200 @@ def run_lines(args):
             return {**reply, "job": job}
         return reply
     raise ValueError(f"Unknown lines command: {action}")
+
+
+def resolve_game_root(args):
+    """Return the resolved game root from --game or the workspace registry."""
+    if getattr(args, "game", None):
+        return Path(args.game).expanduser().resolve()
+    return Path(project_location.registered(args.workspace, args.project))
+
+
+def run_progress(args):
+    """Submit a progress report from --input or typed --phase/--status flags."""
+    if args.input and args.phase:
+        raise ValueError("Pass either --input or --phase, not both.")
+    if not args.input and not args.phase:
+        raise ValueError("Pass --input <path> or --phase <phase> --status <status>.")
+    if args.input:
+        return call(
+            args.workspace,
+            "translation_progress",
+            {"project_id": args.project, "input_path": args.input},
+        )
+    if not args.status:
+        raise ValueError("--status is required with --phase.")
+    state = call(args.workspace, "translation_state", {"project_id": args.project})
+    prev = state.get("progress") or {}
+    prev_phases = prev.get("phases") or {}
+    phases_map = {name: prev_phases.get(name, "pending") for name in PROGRESS_PHASES}
+    phases_map[args.phase] = args.status
+    blocker = (
+        ""
+        if args.clear_blocker
+        else args.blocker
+        if args.blocker is not None
+        else (prev.get("blocker") or "")
+    )
+    next_action = (
+        args.next_action
+        if args.next_action is not None
+        else (prev.get("next_action") or NEXT_ACTION)
+    )
+    report = {
+        "phase": args.phase if args.status in {"active", "blocked"} else None,
+        "phases": phases_map,
+        "blocker": blocker,
+        "next_action": next_action,
+    }
+    if getattr(args, "text", None):
+        report["text"] = args.text
+    if getattr(args, "images", None):
+        report["images"] = args.images
+    game_root = resolve_game_root(args)
+    rel_path = f"{WORK}/work/progress-cli.json"
+    write_json(game_root / rel_path, report)
+    return call(
+        args.workspace,
+        "translation_progress",
+        {"project_id": args.project, "input_path": rel_path},
+    )
+
+
+def _scope_rules_path(game_root):
+    rel_path = f"{WORK}/work/scope-rules.json"
+    return rel_path, game_root / rel_path
+
+
+def _load_scope_rules(path):
+    if not path.is_file():
+        return {"version": 1, "rules": []}
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+        raise ValueError("Existing scope-rules.json is invalid.")
+    return {"version": 1, "rules": list(data["rules"])}
+
+
+def run_scope_rule(args):
+    """List, add, or remove entries in .dazedtl/len-method/work/scope-rules.json."""
+    game_root = resolve_game_root(args)
+    rel_path, path = _scope_rules_path(game_root)
+    data = _load_scope_rules(path)
+    action = args.scope_rule_command
+    if action == "list":
+        return {"path": rel_path, **data}
+    if action == "add":
+        kind = args.kind.strip()
+        field = args.field.strip()
+        if not kind or not field:
+            raise ValueError("--kind and --field must be non-empty.")
+        rule = {"kind": kind, "field": field, "reason": args.reason}
+        if args.file is not None:
+            rule["file"] = args.file
+        if args.value:
+            rule["values"] = list(args.value)
+        added = rule not in data["rules"]
+        if added:
+            data["rules"].append(rule)
+            write_json(path, data)
+        return {
+            "added": added,
+            "count": len(data["rules"]),
+            "rule": rule,
+            "path": rel_path,
+        }
+    if action == "remove":
+        index = args.index
+        if not 0 <= index < len(data["rules"]):
+            raise ValueError(
+                f"Scope rule index {index} out of range (0..{max(0, len(data['rules']) - 1)})."
+            )
+        removed = data["rules"].pop(index)
+        write_json(path, data)
+        return {
+            "removed": removed,
+            "count": len(data["rules"]),
+            "path": rel_path,
+        }
+    raise ValueError(f"Unknown scope-rule command: {action}")
+
+
+def _find_request_view(args):
+    if args.request_sha256:
+        return call(
+            args.workspace,
+            "translation_request",
+            {
+                "project_id": args.project,
+                "run_id": args.run,
+                "request_sha256": args.request_sha256,
+            },
+        )
+    if not args.batch:
+        raise ValueError("Pass --batch or --request-sha256.")
+    run = call(
+        args.workspace,
+        "translation_run",
+        {"project_id": args.project, "run_id": args.run},
+    )
+    total = int(run.get("requests") or 0)
+    for index in range(total):
+        view = call(
+            args.workspace,
+            "translation_request",
+            {"project_id": args.project, "run_id": args.run, "index": index},
+        )
+        if view["request"]["id"] == args.batch:
+            return view
+    raise ValueError(f"Batch {args.batch!r} was not found in run {args.run}.")
+
+
+def run_correct(args):
+    """Build a correction receipt for specific unit IDs and submit it via accept."""
+    if len(args.id) != len(args.text):
+        raise ValueError("Pass the same number of --id and --text arguments.")
+    view = _find_request_view(args)
+    request = view["request"]
+    batch_id = request["id"]
+    if args.batch and batch_id != args.batch:
+        raise ValueError(
+            f"Request {request['fingerprint']} belongs to batch {batch_id!r}, not {args.batch!r}."
+        )
+    result = view.get("result")
+    if (
+        not isinstance(result, dict)
+        or not result.get("result_sha256")
+        or not isinstance(result.get("translations"), dict)
+    ):
+        raise ValueError(
+            "This request has no accepted result yet; save its first translation with accept."
+        )
+    sources = request.get("sources") or {}
+    unknown = [unit_id for unit_id in args.id if unit_id not in sources]
+    if unknown:
+        raise ValueError(
+            f"Unknown unit ID(s) for batch {batch_id!r}: {', '.join(unknown)}"
+        )
+    updated = {**result["translations"], **dict(zip(args.id, args.text, strict=True))}
+    receipt = {
+        "request_sha256": request["fingerprint"],
+        "replaces_sha256": result["result_sha256"],
+        "translations": updated,
+    }
+    game_root = resolve_game_root(args)
+    safe_batch = "".join(ch if ch.isalnum() or ch in "-._" else "_" for ch in batch_id)
+    rel_path = f"{WORK}/work/receipts/correct-{safe_batch}.json"
+    write_json(game_root / rel_path, receipt)
+    return call(
+        args.workspace,
+        "translation_accept",
+        {
+            "project_id": args.project,
+            "run_id": args.run,
+            "batch_id": batch_id,
+            "input_path": rel_path,
+        },
+    )
 
 
 def run_patches(args):
@@ -1140,8 +1343,41 @@ def _build_parser():
         if name == "attach-batch":
             child.add_argument("--index", type=int, required=True)
             child.add_argument("--provider-job", required=True)
-    progress = commands.add_parser("progress")
-    progress.add_argument("--input", required=True)
+    progress = commands.add_parser(
+        "progress",
+        help="Report progress from --input JSON or typed --phase/--status flags",
+    )
+    progress.add_argument("--input")
+    progress.add_argument("--phase", choices=tuple(PROGRESS_PHASES))
+    progress.add_argument("--status", choices=tuple(PROGRESS_STATES))
+    progress.add_argument("--next-action")
+    progress.add_argument("--blocker")
+    progress.add_argument("--clear-blocker", action="store_true")
+    progress.add_argument("--text", help="Optional project-relative text export path")
+    progress.add_argument("--images", help="Optional project-relative image units path")
+    scope_rule = commands.add_parser(
+        "scope-rule",
+        help="Manage .dazedtl/len-method/work/scope-rules.json safely",
+    )
+    scope_sub = scope_rule.add_subparsers(dest="scope_rule_command", required=True)
+    scope_sub.add_parser("list", help="List saved scope rules")
+    scope_add = scope_sub.add_parser("add", help="Add a scope rule")
+    scope_add.add_argument("--kind", required=True)
+    scope_add.add_argument("--field", required=True)
+    scope_add.add_argument("--reason", required=True, choices=sorted(census.REASONS))
+    scope_add.add_argument("--file")
+    scope_add.add_argument("--value", action="append")
+    scope_rm = scope_sub.add_parser("remove", help="Remove a scope rule by index")
+    scope_rm.add_argument("--index", type=int, required=True)
+    correct = commands.add_parser(
+        "correct",
+        help="Correct one or more accepted unit translations without manual receipt JSON",
+    )
+    correct.add_argument("--run", required=True)
+    correct.add_argument("--batch")
+    correct.add_argument("--request-sha256")
+    correct.add_argument("--id", action="append", required=True)
+    correct.add_argument("--text", action="append", required=True)
     feedback = commands.add_parser(
         "feedback",
         help="The tool feedback instruction, or with --input, the feedback saved",
@@ -1225,6 +1461,12 @@ def main():
             result = run_lines(args)
         elif args.command == "patches":
             result = run_patches(args)
+        elif args.command == "progress":
+            result = run_progress(args)
+        elif args.command == "scope-rule":
+            result = run_scope_rule(args)
+        elif args.command == "correct":
+            result = run_correct(args)
         else:
             params = {"project_id": args.project}
             method = "translation_" + args.command.replace("-", "_")

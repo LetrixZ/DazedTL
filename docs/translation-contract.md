@@ -8,7 +8,7 @@ No API credentials belong in adapter files or prompts.
 
 The assistant runs the generated command prefix with `scripts/project.py`, talking only to the running app's authenticated loopback endpoint, never through a proxy or redirect. Keep DazedTL open; reopening resumes saved state.
 
-- The pasted session orchestrates: `orchestrate` names the next phase and its worker's one-line prompt; the worker gets its steps from `brief --phase` (which inlines the phase's required skill/reference sections and indexes the detected engine's reference headings with line ranges), ending with `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)). Finishing as done checks the phase's saved invariants and keeps the worker as holder on refusal so it can fix and retry; `--blocked` and `--stopped` bypass exit checks.
+- The pasted session orchestrates: `orchestrate` names the next phase and its worker's one-line prompt; the worker gets its steps (inlined sections + engine reference index) from `brief --phase`, ending with `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)), which checks saved invariants on done (keeping the holder on refusal; `--blocked`/`--stopped` bypass).
 - A worker starts with `state`, which reports the portable options, Git state, whether the original game files are recorded, saved progress, drafts, frozen runs and any run that needs recovery.
 - Record the engine with `identify` and a project-relative investigation report.
 - Commands that start work return a saved job ID, and `run --wait MINUTES` waits until its state changes.
@@ -27,6 +27,9 @@ The helper also drives the app's tasks:
 | `screen-proof` / `visual-qa` | Hidden-display/desktop copy runs ([screen_proof](../backend/dazedtl/translation/screen_proof.py), [visual_qa](../backend/dazedtl/translation/visual_qa.py)). |
 | `lines` | `files`, `search`, `get`, `set`: edits Lines with checkpoints (`--game <path>` resolves `--workspace`/`--project`). |
 | `patches` | `list`, `set`, `remove`, `apply`: `.dazedtl/data-patches.json` non-text `data/*.json` overrides, re-applied after writers. |
+| `progress` | Reports progress from `--input` or `--phase`/`--status`. |
+| `scope-rule` | `list`, `add`, `remove`: manages `scope-rules.json`. |
+| `correct` | Submits unit corrections (`--run`, `--batch`, `--id`, `--text`). |
 
 ### Sandboxed connections
 
