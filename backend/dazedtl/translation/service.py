@@ -2642,21 +2642,50 @@ class Translation:
         if then_next and worker is None:
             raise ValueError("Name the worker whose next request to print.")
         with claims.locked(run_id):
-            job = self._accept(project_id, run_id, batch_id, input_path, worker)
-        command = helper_command(self.workspace, project_id)
-        if worker is None:
-            return self.jobs.store.view(job) | claims.report(
-                self.jobs.store, job, command
+            job, qa_hints = self._accept(
+                project_id, run_id, batch_id, input_path, worker
             )
-        return claims.after_saving(
-            self.jobs.store,
-            job,
-            lambda: self.jobs.store.load(run_id, project_id)[1],
-            command,
-            batch_id,
-            worker,
-            then_next,
+        command = helper_command(self.workspace, project_id)
+        extra = {"qa_hints": qa_hints} if qa_hints else {}
+        if worker is None:
+            return (
+                self.jobs.store.view(job)
+                | claims.report(self.jobs.store, job, command)
+                | extra
+            )
+        return (
+            claims.after_saving(
+                self.jobs.store,
+                job,
+                lambda: self.jobs.store.load(run_id, project_id)[1],
+                command,
+                batch_id,
+                worker,
+                then_next,
+            )
+            | extra
         )
+
+    @staticmethod
+    def _qa_hints(plan, request, translations):
+        from . import request_guidance
+
+        try:
+            glossary_text = request["context"].get(
+                "glossary"
+            ) or request_guidance.read_game_glossary(plan["source"])
+            config = plan.get("configuration") or {}
+            return request_guidance.lint_batch(
+                glossary_text,
+                request["id"],
+                request["fingerprint"],
+                request["sources"],
+                translations,
+                source_language=config.get("source_language", "Japanese"),
+                target_language=config.get("language", "English"),
+            )
+        except OSError, ValueError, KeyError, TypeError:
+            return []
 
     def _accept(self, project_id, run_id, batch_id, input_path, worker):
         job, plan = self.jobs.store.load(run_id, project_id)
@@ -2707,7 +2736,7 @@ class Translation:
                 claims.saving(self.jobs.store, job, batch_id, worker, first=False)
             )
             self.correct_reused(project_id, job, plan, receipt, provenance)
-            return job
+            return job, []
         if index is None:
             expected = [
                 fp for fp, entry in reused.items() if entry.get("id") == batch_id
@@ -2757,8 +2786,9 @@ class Translation:
         else:
             results.accept(request, receipt["translations"], provenance)
         job["states"][batch_id] = claims.saved(job, batch_id, worker)
+        qa_hints = self._qa_hints(plan, request, receipt["translations"])
         if beside:
-            return job
+            return job, qa_hints
         finished = all(row["state"] == "accepted" for row in job["states"].values())
         if finished:
             job.update(status="complete", message=finished_message(job))
@@ -2773,7 +2803,7 @@ class Translation:
             # approval allows (Runner.fixed).
             self.jobs.start(run_id, project_id)
             job, _plan = self.jobs.store.load(run_id, project_id)
-        return job
+        return job, qa_hints
 
     def receipt_saved(self, project_id, plan, finished):
         """Brings Progress up to a saved receipt, and checkpoints the game

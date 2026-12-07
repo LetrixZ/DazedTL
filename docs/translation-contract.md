@@ -119,7 +119,7 @@ A plan written by hand compiles the same way with `compile --input`, `plan-forma
 ## Results and corrections
 
 - `request --run ID --index N`, or `--request-sha256`, shows a request, its fingerprint and any accepted result.
-- An agent's receipt holds `request_sha256` and `translations`, an object with exactly the requested IDs and string values; save it in the game workspace and pass its path to `accept`.
+- An agent's receipt holds `request_sha256` and `translations` for the requested IDs, saved in the workspace and passed to `accept` (which returns advisory `qa_hints` on lint hits). Worker requests include `matched_glossary` for the batch.
 - `accept` rejects missing, duplicate, unexpected or empty lines, speaker-name echoes or one-line shifts, Guided's content-check failures ([validate_translation_content](../backend/dazedtl/engine/util/translation.py)), and changed control codes or scopes, or a dropped `%1` (`validate_unmasked_control_codes` in [runtime_text](../backend/dazedtl/engine/util/runtime_text.py)); only ruby or `TEXT_CODE` arguments may change, and in RPG Maker a stray backslash left out.
   Where a request shows a name code as the actor's name, either form is accepted.
 - An API run keeps a rejected line in its source text and accepts the rest of its request ([results](../backend/dazedtl/translation/results.py) `kept`); a request with no passing line fails, and nothing is sent again by itself.

@@ -959,6 +959,18 @@ def _printed(job, plan, identity, command, name):
         {row["id"]: row for row in plan["requests"]},
         Results(plan["source"]),
     )
+    from . import request_guidance
+
+    glossary_text = request["context"].get("glossary") or (
+        request_guidance.read_game_glossary(plan["source"])
+        if plan.get("source")
+        else ""
+    )
+    matched = request_guidance.matched_guidance(
+        glossary_text,
+        request["sources"],
+        request["context"].get("speakers"),
+    )
     receipt = f"{WORK}/work/receipts/{name}.json"
     return {
         "request": {
@@ -973,6 +985,7 @@ def _printed(job, plan, identity, command, name):
                 for key, value in request["context"].items()
                 if key not in shared
             },
+            **({"matched_glossary": matched} if matched else {}),
         },
         **(
             {
