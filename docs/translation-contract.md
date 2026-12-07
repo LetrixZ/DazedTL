@@ -8,10 +8,10 @@ No API credentials belong in adapter files or prompts.
 
 The assistant runs the generated command prefix with `scripts/project.py`, talking only to the running app's authenticated loopback endpoint, never through a proxy or redirect. Keep DazedTL open; reopening resumes saved state.
 
-- The pasted session orchestrates: `orchestrate` names the next phase and its worker's one-line prompt; the worker gets its steps (inlined sections + engine reference index) from `brief --phase`, ending with `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)), which checks saved invariants on done (keeping the holder on refusal; `--blocked`/`--stopped` bypass).
-- A worker starts with `state`, which reports the portable options, Git state, whether the original game files are recorded, saved progress, drafts, frozen runs and any run that needs recovery.
-- Record the engine with `identify` and a project-relative investigation report.
-- Commands that start work return a saved job ID, and `run --wait MINUTES` waits until its state changes.
+- The pasted session orchestrates: `orchestrate` gives the next phase/prompt; `brief --phase` inlines required sections and indexes the engine reference; `finish --phase` ([phases](../backend/dazedtl/translation/phases.py)) checks invariants on done (keeping the holder on refusal; `--blocked`/`--stopped` bypass).
+- `state` reports options, Git state, recorded originals, progress, drafts, frozen runs, and recovery state.
+- `identify` records the engine with a project-relative report.
+- Commands starting work return a job ID; `run --wait MINUTES` waits for state changes.
 - A lost reply may follow a completed action: read the saved state, runs and active request before retrying a change or paid submission.
 - The helper can't approve spending, publish plugin files or start what only the user starts, such as Start over, going back or an undo.
 
@@ -30,6 +30,8 @@ The helper also drives the app's tasks:
 | `progress` | Reports progress from `--input` or `--phase`/`--status`. |
 | `scope-rule` | `list`, `add`, `remove`: manages `scope-rules.json`. |
 | `correct` | Submits unit corrections (`--run`, `--batch`, `--id`, `--text`). |
+| `scaffold` | Writes starter `extract.py` / `inject.py` (`--engine`). |
+| `verify-adapter` | Runs schema, determinism, and round-trip checks on a temp copy. |
 
 ### Sandboxed connections
 

@@ -5,6 +5,7 @@ import argparse
 import io
 import json
 import os
+import shlex
 import sys
 import time
 import urllib.error
@@ -16,7 +17,7 @@ sys.path.insert(0, str(_ROOT / "backend"))
 sys.path.insert(0, str(_ROOT / "backend/dazedtl/engine"))
 from dazedtl.projects import location as project_location
 from dazedtl.storage import write_json
-from dazedtl.translation import census
+from dazedtl.translation import adapter_kit, census
 from dazedtl.translation.assistant_tasks import KINDS as TASKS
 from dazedtl.translation.claims import POLICY as HAND_OUT
 from dazedtl.translation.launch_gate import STEPS as LAUNCH_STEPS
@@ -556,6 +557,43 @@ def run_correct(args):
             "input_path": rel_path,
         },
     )
+
+
+def _split_command(command):
+    tokens = shlex.split(command, posix=os.name != "nt")
+    if os.name == "nt":
+        cleaned = []
+        for token in tokens:
+            if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+                cleaned.append(token[1:-1])
+            else:
+                cleaned.append(token)
+        return cleaned
+    return tokens
+
+
+def run_scaffold(args):
+    """Generate starter extract.py / inject.py under .dazedtl/len-method/work/adapter."""
+    return adapter_kit.scaffold_adapter(
+        resolve_game_root(args), args.engine, overwrite=args.overwrite
+    )
+
+
+def run_verify_adapter(args):
+    """Run deterministic and round-trip checks on an extractor/injector pair."""
+    extract_cmd = _split_command(args.extract)
+    inject_cmd = _split_command(args.inject) if args.inject else None
+    result = adapter_kit.verify_adapter(
+        resolve_game_root(args),
+        extract_cmd,
+        inject_cmd,
+        sample_size=args.sample,
+        exclude_media=not args.include_media,
+        timeout=args.timeout,
+    )
+    if not result["ok"]:
+        raise ValueError("Adapter verification failed: " + "; ".join(result["errors"]))
+    return result
 
 
 def run_patches(args):
@@ -1403,7 +1441,51 @@ def _build_parser():
         "apply", help="Apply saved data patches to the game as a checkpoint"
     )
     patches_apply.add_argument("--file", action="append")
+    scaffold_cmd = commands.add_parser(
+        "scaffold",
+        help="Create starter extract.py and inject.py templates for non-RPG Maker engines",
+    )
+    scaffold_cmd.add_argument("--engine", default="generic")
+    scaffold_cmd.add_argument("--overwrite", action="store_true")
+    verify_cmd = commands.add_parser(
+        "verify-adapter",
+        help="Test an extractor/injector on a disposable copy of the game",
+    )
+    verify_cmd.add_argument(
+        "--extract",
+        required=True,
+        help="Command with {game} and {units} placeholders",
+    )
+    verify_cmd.add_argument(
+        "--inject",
+        help="Optional command with {game} and {translations} placeholders",
+    )
+    verify_cmd.add_argument("--sample", type=int, default=5)
+    verify_cmd.add_argument("--include-media", action="store_true")
+    verify_cmd.add_argument("--timeout", type=int, default=120)
     return parser
+
+
+def _dispatch_local(args, parser):
+    if args.command == "lines" and args.lines_command:
+        if any(
+            getattr(args, key) is not None
+            for key in ("worker", "save", "decline", "reason")
+        ):
+            parser.error(
+                "--worker, --save, --decline and --reason don't go with lines subcommands"
+            )
+        return run_lines(args)
+    handlers = {
+        "patches": run_patches,
+        "progress": run_progress,
+        "scope-rule": run_scope_rule,
+        "correct": run_correct,
+        "scaffold": run_scaffold,
+        "verify-adapter": run_verify_adapter,
+    }
+    handler = handlers.get(args.command)
+    return handler(args) if handler is not None else None
 
 
 def main():
@@ -1450,23 +1532,8 @@ def main():
                     }
                 ],
             }
-        elif args.command == "lines" and args.lines_command:
-            if any(
-                getattr(args, key) is not None
-                for key in ("worker", "save", "decline", "reason")
-            ):
-                parser.error(
-                    "--worker, --save, --decline and --reason don't go with lines subcommands"
-                )
-            result = run_lines(args)
-        elif args.command == "patches":
-            result = run_patches(args)
-        elif args.command == "progress":
-            result = run_progress(args)
-        elif args.command == "scope-rule":
-            result = run_scope_rule(args)
-        elif args.command == "correct":
-            result = run_correct(args)
+        elif (local := _dispatch_local(args, parser)) is not None:
+            result = local
         else:
             params = {"project_id": args.project}
             method = "translation_" + args.command.replace("-", "_")
