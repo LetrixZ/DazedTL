@@ -139,12 +139,12 @@ def _sequential_coordinator(body: str) -> str:
     """Adapt the Coordinator instructions for single-slot sequential workers."""
     replacements = (
         (
-            "You run the task; up to four workers review it at the same time.",
-            "You run the task; workers review it one at a time, sequentially.",
+            "You run the task; four workers of two kinds review it at the same time: screening workers screen its lines, and review workers check a sample of each screening worker's lines and review the later stages.",
+            "You run the task; workers of two kinds review it one at a time, sequentially: screening workers screen its lines, and review workers check a sample of each screening worker's lines and review the later stages.",
         ),
         (
-            "1. Start four workers that run at the same time, such as background sub-agents, each a fresh session with a name of its own, such as `rev-1` to `rev-4`; for a task of a few bundles, start two, since a check is always another worker's.",
-            "1. Start one worker at a time, sequentially (never in parallel), alternating between two fresh worker names (`rev-1` and `rev-2`) across runs so check bundles (`-c1`) still go to another reviewer without running concurrent subagents.",
+            "1. Start four workers that run at the same time, such as background sub-agents, each a fresh session with a name of its own, such as `screen-1` or `review-1`: of each kind, the number of `workers` that `status` gives for it under `kinds`.",
+            "1. Start one worker at a time, sequentially (never in parallel), choosing the kind (`screening` or `review`) whose bundles `status` shows as `claimable` under `kinds` (using fresh names such as `screen-1` or `review-1` when `waiting` calls for a new name).",
         ),
         (
             "`status` gives the engine's estimate of the time left, and reports `one_at_a_time` when bundles waited while QA reviewed one at a time: start the workers that are missing.",
