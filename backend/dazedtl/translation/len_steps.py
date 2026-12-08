@@ -453,6 +453,9 @@ ENGINE_REFERENCES = (
     (("kag",), "references/engine-tyranoscript.md", True),
     (("renpy", "ren'py"), "references/engine-renpy.md", False),
     (("godot",), "references/engine-godot.md", False),
+    (("alicesoft", "alice"), "references/engine-alicesoft.md", False),
+    (("artemis",), "references/engine-artemis.md", False),
+    (("nscripter", "onscripter"), "references/engine-nscripter.md", False),
     (
         ("kirikiri", "siglus", "yuris", "yu-ris", "trois"),
         "references/engine-vn-engines.md",

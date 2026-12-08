@@ -78,6 +78,6 @@ The references mention them for context only.
 - API clients only for the API workflow you choose: `anthropic`, `mistralai`, `openai`, `google-genai`. Each reference pipeline lists its own in `requirements.txt` where it has one.
 - `pylocres` for the Unreal locres override helper: install `C++/Unreal/requirements.txt` in the project environment. Its old copied `python/` package installation is excluded from Git.
 - Optional Python archive tools installed into the project environment when those engines appear: `evbunpack` (`evb_tool.py`), `pylivemaker` (`livemaker_tool.py`), `unrpyc` (`renpy_tool.py`).
-- External engine recovery binaries when compiled/encrypted scripts block loose extraction: `gdre_tools` (Godot RE Tools for encrypted/bytecode `.pck` projects).
+- External engine recovery binaries when compiled/encrypted scripts block loose extraction: `gdre_tools` (Godot RE Tools for encrypted/bytecode `.pck` projects), `AliceTools` (encrypted `AINI` / `MSG1` AliceSoft `.ain` archives), and `nsadec` / `sarconv` (SPB/LZSS-compressed `.nsa` assets).
 - Node.js for `panel_bounds.cjs`, `js_literals_acorn.cjs` (needs the `acorn` package) and the RPG Maker MZ decrypt scripts.
 - .NET 8 SDK for the C# projects. Rust for rebuilding the Wolf tools.

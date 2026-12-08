@@ -267,6 +267,9 @@ Look for these indicator files in the game folder:
 | `resources/app.asar` or `app/` + `data/scenario/*.ks` | **TyranoScript/Builder** | **`engine-tyranoscript.md`** | Build-dependent loose override or verified ASAR installer |
 | `*.pck` (Godot) | **Godot** | **`engine-godot.md`** | PCK extract/repack, Dialogic/Dialogue Manager scripts |
 | `renpy/` + `game/*.rpy` / `*.rpyc` / `*.rpa` | **Ren'Py** | **`engine-renpy.md`** | Unpack `.rpa`, decompile `.rpyc` (`unrpyc`), patch `.rpy` + string tables |
+| `*.ald` / `*.ain` + `System40.exe` | **AliceSoft** | **`engine-alicesoft.md`** | Extract `.ald` (`alicesoft_tool.py`), patch `STR0`/`MSG0` in `.ain` |
+| `*.pfs` + `script/*.ast` | **Artemis Engine** | **`engine-artemis.md`** | Unpack `pf6`/`pf8` `.pfs`, patch `.ast` Lua tables (`artemis_tool.py`) |
+| `nscript.dat` / `0.txt` + `*.nsa` / `*.sar` | **NScripter / ONScripter** | **`engine-nscripter.md`** | XOR-`0x84` decode `nscript.dat`, unpack `.sar`/`.nsa`, patch scripts |
 | DXA archive + vertical-text images | **Trois** | `engine-vn-engines.md` | Loose-file override + font trick |
 | `*.rpgproject` / `*.rmmzproject` / `.rpgmvp` / `.png_` | **RPG Maker MV/MZ (encrypted)** | `engine-rpgmaker.md` | Decrypt then loose `data/` |
 | `Data/*.rvdata2` or `Game.rgss3a` | **RPG Maker VX Ace** | `engine-rpgmaker.md` | Ruby Marshal in place (`acetl/rvmarshal.py`), then EXTRACT the archive and move it aside - RGSS3 reads the archive before a loose file |

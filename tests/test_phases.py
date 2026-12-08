@@ -497,6 +497,18 @@ class Phases(unittest.TestCase):
             len_steps.engine_reference_path("RPG Maker 2003"),
             "references/engine-rpgmaker.md",
         )
+        self.assertEqual(
+            len_steps.engine_reference_path("AliceSoft System 4"),
+            "references/engine-alicesoft.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("Artemis"),
+            "references/engine-artemis.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("NScripter"),
+            "references/engine-nscripter.md",
+        )
         self.assertIsNone(len_steps.engine_reference_path("custom_kagami_engine"))
         self.assertIsNone(len_steps.engine_reference_path("unknown"))
 

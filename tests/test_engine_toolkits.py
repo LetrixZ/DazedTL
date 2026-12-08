@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,18 @@ class EngineToolkitsTest(unittest.TestCase):
         cls.lcf = _load_module(
             "lcf_tool",
             SKILLS_TOOLS / "RPG Maker 2000-2003" / "lcf_tool.py",
+        )
+        cls.alicesoft = _load_module(
+            "alicesoft_tool",
+            SKILLS_TOOLS / "C++" / "AliceSoft" / "alicesoft_tool.py",
+        )
+        cls.artemis = _load_module(
+            "artemis_tool",
+            SKILLS_TOOLS / "C++" / "Artemis" / "artemis_tool.py",
+        )
+        cls.nscripter = _load_module(
+            "nscripter_tool",
+            SKILLS_TOOLS / "C++" / "NScripter" / "nscripter_tool.py",
         )
 
     def test_renpy_rpa_roundtrip_and_rpy_layers(self) -> None:
@@ -177,6 +190,111 @@ class EngineToolkitsTest(unittest.TestCase):
             patched_lmu, "Map0001.lmu", encoding="cp932", jp_only=False
         )
         self.assertEqual([u["text"] for u in reparsed], ["Hello, hero!", "Line two"])
+
+    def test_alicesoft_ald_and_ain_roundtrip(self) -> None:
+        ald_files = {"001.txt": b"abc", "voice.bin": b"\x00\x11\x22\x33"}
+        ald_blob = self.alicesoft.pack_ald_bytes(ald_files)
+        self.assertEqual(self.alicesoft.read_ald_bytes(ald_blob), ald_files)
+
+        raw_ain = (
+            b"VERS"
+            + struct.pack("<I", 5)
+            + b"STR0"
+            + struct.pack("<I", 2)
+            + "システム".encode("cp932")
+            + b"\x00"
+            + b"ascii\x00"
+            + b"MSG0"
+            + struct.pack("<I", 1)
+            + "おはようございます".encode("cp932")
+            + b"\x00"
+        )
+        ai2_blob = self.alicesoft.wrap_ai2_bytes(raw_ain)
+        units = self.alicesoft.extract_ain_strings(ai2_blob)
+        self.assertEqual(
+            [(u["id"], u["text"]) for u in units],
+            [("STR0:0", "システム"), ("MSG0:0", "おはようございます")],
+        )
+
+        patched_ai2, cnt = self.alicesoft.patch_ain_bytes(
+            ai2_blob,
+            {"STR0:0": "System", "MSG0:0": "Good morning"},
+        )
+        self.assertEqual(cnt, 2)
+        reparsed = self.alicesoft.extract_ain_strings(patched_ai2, jp_only=False)
+        self.assertEqual(
+            [u["text"] for u in reparsed], ["System", "ascii", "Good morning"]
+        )
+
+    def test_artemis_pfs_pf8_and_ast_roundtrip(self) -> None:
+        pfs_files = {"script/001.ast": b"hello", "bg/sky.png": b"\x89PNG"}
+        pf8_blob = self.artemis.pack_pfs_bytes(pfs_files, version="pf8")
+        self.assertEqual(self.artemis.read_pfs_bytes(pf8_blob), pfs_files)
+
+        ast_text = (
+            "ast = {\n"
+            "  block_0001 = {\n"
+            '    name = { name = "アリサ" },\n'
+            "    ja = {\n"
+            '      "今日はいい天気だね。",\n'
+            "    },\n"
+            "    select = {\n"
+            '      "散歩する",\n'
+            "    },\n"
+            "  }\n"
+            "}\n"
+        )
+        units = self.artemis.extract_ast_text(ast_text, "001.ast")
+        self.assertEqual([u["kind"] for u in units], ["name", "line", "line"])
+        patched, cnt = self.artemis.apply_ast_translations(
+            ast_text,
+            "001.ast",
+            {
+                units[0]["id"]: "Alisa",
+                units[1]["id"]: "Nice weather today.",
+                units[2]["id"]: "Go for a walk",
+            },
+        )
+        self.assertEqual(cnt, 3)
+        self.assertIn('name = { name = "Alisa" }', patched)
+        self.assertIn('"Nice weather today.",', patched)
+        self.assertIn('"Go for a walk",', patched)
+
+    def test_nscripter_sar_nsa_dat_and_script_roundtrip(self) -> None:
+        files = {"img/bg.bmp": b"BM123", "se/click.wav": b"RIFF"}
+        self.assertEqual(
+            self.nscripter.read_sar_bytes(self.nscripter.pack_sar_bytes(files)),
+            files,
+        )
+        self.assertEqual(
+            self.nscripter.read_nsa_bytes(self.nscripter.pack_nsa_bytes(files)),
+            files,
+        )
+
+        dat = self.nscripter.xor_nscript_dat(b"*start\n")
+        self.assertNotEqual(dat, b"*start\n")
+        self.assertEqual(self.nscripter.xor_nscript_dat(dat), b"*start\n")
+
+        script = (
+            "*start\n"
+            'lsp 0,":a;img.bmp",0,0\n'
+            "こんにちは、世界。\\\n"
+            'select "進む",*next,"戻る",*back\n'
+        )
+        units = self.nscripter.extract_nscript_text(script, "0.txt")
+        self.assertEqual([u["kind"] for u in units], ["line", "select", "select"])
+        patched, cnt = self.nscripter.apply_nscript_translations(
+            script,
+            "0.txt",
+            {
+                units[0]["id"]: "Hello, world.\\",
+                units[1]["id"]: "Proceed",
+                units[2]["id"]: "Back",
+            },
+        )
+        self.assertEqual(cnt, 3)
+        self.assertIn("Hello, world.\\", patched)
+        self.assertIn('select "Proceed",*next,"Back",*back', patched)
 
 
 if __name__ == "__main__":

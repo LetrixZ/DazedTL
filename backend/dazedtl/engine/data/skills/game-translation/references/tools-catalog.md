@@ -57,6 +57,9 @@ so read the Bakin section at the bottom of this file before adapting anything Ba
 | `Yuris` | `yuris_text.py` (key, unpack, text and literal units, patch, pack for YPF 200-500 / YSTB through 555) over `yuris_decompiler`, plus a patch suite (locale, font, nameplate, inpaint) | YU-RIS |
 | `SAS5` | `sas5_text.py` (check, units, patch for sec5 107000-110000), `sas5_exe.py` (PE `GMO` gettext UI catalog, Win32 resources and UTF-16/cp932 strings), `sas5_iar.py` (IAR images to PNG and back) | SAS5 |
 | `Trois` | `dxa_unpack.py`, `find_text_images.py` (OCR), `script_tl.py`, `patch_*.py` | Trois DXA |
+| `AliceSoft` | `alicesoft_tool.py` (`.ald` unpack/pack, `.ain` `VERS`/`AI2` `STR0`/`MSG0` extract/patch) | AliceSoft System 3/4 |
+| `Artemis` | `artemis_tool.py` (`pf6`/`pf8` `.pfs` unpack/pack + `.ast` Lua scenario extract/patch) | Artemis Engine |
+| `NScripter` | `nscripter_tool.py` (`nscript.dat` XOR-`0x84`, `.sar`/`.nsa` unpack/pack, `0.txt`/`select` patch) | NScripter / ONScripter |
 | `Godot` | PCK extract/repack, scene/script patch, vertical-text, save unlock, Dialogic & Dialogue Manager (`godot_dialogue_tool.py`) + `gdre_tools` wrapper | Godot |
 | `RPG Maker 2000-2003` | `lcf_tool.py` (`.ldb`/`.lmt`/`.lmu` BER-varint parser & patcher) under `tools/RPG Maker 2000-2003/` | RPG Maker 2000/2003 |
 | `RenPy` | `renpy_tool.py` (`.rpa` v2/v3 unpack/pack, `.rpy` dialogue/menu/screen/strings extract/patch, `unrpyc` wrapper) under `tools/RenPy/` | Ren'Py |
