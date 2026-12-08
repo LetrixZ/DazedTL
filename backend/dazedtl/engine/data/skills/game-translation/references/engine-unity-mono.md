@@ -8,7 +8,7 @@ Ship a **standalone asset/DLL patch** (modified `*_Data/` files only, no mod loa
 
 1. **Loose / `StreamingAssets` files** — edit directly when the game reads them at runtime.
 2. **Official localization locked to `ja`** — patch serialized scene/asset `localizationSettings` (`unity_patch.py`) or `Assembly-CSharp.dll` IL (`Mono.Cecil` / `dnlib`) directly instead of installing BepInEx.
-3. **Direct asset replacement + IL patching** — patch `TextAsset`, `MonoBehaviour`, `TMP_Text`/`UI.Text`, PlayMaker FSMs, and `Texture2D` in `.assets`/`.resS`/`level*`/`*.bundle` using `tools/Unity Asset Patcher/unity_patch.py` (or `AssetsTools.NET` when UnityPy cannot round-trip a stripped asset), and patch hardcoded strings in `Assembly-CSharp.dll` via `Mono.Cecil` / `dnlib`. Check `StreamingAssets/aa/catalog.json` or `catalog.bin` for Addressables CRC/size checks when modifying `.bundle` files.
+3. **Direct asset replacement + IL patching** — patch `TextAsset`, `MonoBehaviour`, `TMP_Text`/`UI.Text`, PlayMaker FSMs, and `Texture2D` in `.assets`/`.resS`/`level*`/`*.bundle` using `tools/Unity Asset Patcher/unity_patch.py` (or `AssetsTools.NET` when UnityPy cannot round-trip a stripped asset), and patch hardcoded strings in `Assembly-CSharp.dll` via `tools/Unity Asset Patcher/managed_patch.py` (which uses `dnlib` so replacements have no length limit; use raw `Mono.Cecil`/`dnlib` directly only for custom IL logic edits). Check `StreamingAssets/aa/catalog.json` or `catalog.bin` for Addressables CRC/size checks when modifying `.bundle` files.
 4. **Direct `TMP_Text`/`RectTransform` layout edits in assets** — set `m_enableAutoSizing`, `m_fontSizeMin`, `m_fontSizeMax`, `m_enableWordWrapping`, `m_overflowMode` directly in the scene/prefab assets instead of shipping `VBV`.
 5. **BepInEx 5 fallback only when genuinely blocked** — use BepInEx 5 + Harmony only if standalone patching is blocked by encrypted bundles with no repacker, runtime-synthesized strings with no static source, or runtime logic requiring Harmony hooks. **Record the concrete blocker in `status.md`.** Never install BepInEx solely for `WindowTitle.cs`, layout auto-sizing, or convenience.
 
@@ -135,7 +135,10 @@ game parses - that is how you catch one the extractor missed after an update.
    - Always target by composite `(assets_file, path_id)`, never `path_id` alone.
    - Preserve `TextAsset` UTF-8 BOM state verbatim; strip `\r` (CR) from all TMP English strings (`unity_patch.py` rejects `\r` by default).
    - For stripped `MonoBehaviour`s where UnityPy cannot round-trip, fall back to `AssetsTools.NET` rather than switching to BepInEx.
-3. **Patch hardcoded strings in `Assembly-CSharp.dll`** with `Mono.Cecil` or `dnlib` (writing to a temp file and verifying IL/PE loadability).
+3. **Patch hardcoded strings in `Assembly-CSharp.dll`** with `tools/Unity Asset Patcher/managed_patch.py`:
+   - `list <game_dir> --jp-only --out literals.json` dumps every `ldstr` literal with its IL stack sinks and `<MDToken>:<ILOffset>` site addresses (`siteGroups` when one literal feeds both UI and key/log sites).
+   - `patch <game_dir> --plan <plan.json> [--out <dir> | --in-place]` uses `dnlib` (`managed/ManagedPatcher.csproj`) to mutate `ldstr` operands and rebuild the `#US` heap and metadata tokens cleanly with **no character/byte-length limit** (never patch `#US` bytes in-place, which caps replacements at the Japanese byte length). Pass `"at"` in a rule to patch only specific display sites.
+   - `verify <orig_dll> <patched_dll> --expected <plan.json>` confirms identical type/method structure and untouched non-target IL instructions.
 4. **Verify every patched file** (`unity_patch.py verify <orig> <patched> --expected <plan.json>`): every untouched `path_id` must have identical raw SHA-256 bytes, and every targeted `path_id` must read back its new value.
 
 ## Step 4b - BepInEx 5 dictionary hook (fallback only when standalone patching is blocked)

@@ -13,7 +13,7 @@ so read the Bakin section at the bottom of this file before adapting anything Ba
 | Folder | What | Engine |
 |---|---|---|
 | `GameMaker` | `gmtt.py`: FORM/STRG inspect, full string census, GML decompile, contextual per-use JSON export, control/font validation, longer-string archive patch and verification. Pinned UTMT CLI in `vendor/utmt`; read `README.md` and skill `engine-gamemaker.md`. Tested on Nightfall Princess; YYC code patching is rejected. | GameMaker VM |
-| `Unity Asset Patcher` | `unity_patch.py`: standalone `.assets`/`.resS`/`level*`/`*.bundle` patcher (`inspect`, `patch-text`, `patch-textures`, `verify`) with composite `(assets_file, path_id)` routing, exact-range `.resS` pixel splicing, atomic writes, and SHA-256 untouched-object verification. Preferred over BepInEx whenever assets are replaceable. | Unity Mono + IL2CPP |
+| `Unity Asset Patcher` | `unity_patch.py`: standalone `.assets`/`.resS`/`level*`/`*.bundle` patcher (`inspect`, `patch-text`, `patch-textures`, `verify`) with composite `(assets_file, path_id)` routing, exact-range `.resS` pixel splicing, atomic writes, and SHA-256 untouched-object verification. `managed_patch.py` + `managed/`: `dnlib`-backed `Assembly-CSharp.dll` `ldstr` patcher (`list`, `patch`, `verify`) with stack-sink site addresses and no `#US` length limit. Preferred over BepInEx whenever assets/DLLs are replaceable. | Unity Mono + IL2CPP |
 | `Unity BepInEx Translation Plugin Template\SheepClickerTL` | **BepInEx fallback runtime dictionary plugin** (Plugin/TextPatches/BubblePatches/TranslationStore.cs, hand-rolled JSON, `{0}`-format patterns, compose matching). Use only when standalone asset patching is genuinely blocked. | Unity IL2CPP (adapt for Mono) |
 | `Unity BepInEx Text Layout Plugin\VBV` | Auto-sizing plugin (TMP/UI.Text shrink-to-fit) fallback when direct `TMP_Text`/`RectTransform` asset layout edits are blocked. | Unity |
 | `Unity IL2CPP Text Tools` | `parse_text.py` (TMP/UI YAML), `parse_dialogues.py` (CSV), `parse_messages.py` (serialized arrays), `dump_il2cpp_strings.py` (metadata scan), `find_bubble` (hook-target reflector), `Il2CppStringDump` (LibCpp2IL). | Unity IL2CPP |
@@ -43,7 +43,7 @@ so read the Bakin section at the bottom of this file before adapting anything Ba
 | **IL2CPP-Trainer-Template** | (not bundled) | Native C++/MinHook trainer skeleton (for native mods, not translation). |
 | **dnSpy** | `dnspy\dnSpy.exe` | Inspect/edit **Mono** managed DLLs. Live .NET debug. |
 | **AssetsTools.NET** | (NuGet / .NET library) | Fallback C# asset reader/writer for stripped Unity `.assets`/`.bundle` files that UnityPy cannot round-trip. |
-| **Mono.Cecil / dnlib** | (NuGet / .NET library) | Direct IL patching of `Assembly-CSharp.dll` for Mono hardcoded strings and force-locale without BepInEx. |
+| **Mono.Cecil / dnlib** | (`Unity Asset Patcher/managed/` bundles `dnlib` via NuGet) | Direct IL patching of `Assembly-CSharp.dll` for Mono hardcoded strings (`managed_patch.py`, arbitrary length) and force-locale without BepInEx. |
 | **de4dot** | `de4dotex\de4dot-x64.exe` | Deobfuscate .NET before analysis. |
 | **Detect It Easy** | `die\diec.exe` | Identify engine/packer/protection on an unknown exe. |
 

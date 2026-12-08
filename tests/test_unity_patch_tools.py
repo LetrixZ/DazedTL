@@ -5,11 +5,12 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL_PATH = (
+ASSET_PATCHER_DIR = (
     ROOT
     / "backend"
     / "dazedtl"
@@ -19,8 +20,9 @@ TOOL_PATH = (
     / "game-translation"
     / "tools"
     / "Unity Asset Patcher"
-    / "unity_patch.py"
 )
+TOOL_PATH = ASSET_PATCHER_DIR / "unity_patch.py"
+MANAGED_TOOL_PATH = ASSET_PATCHER_DIR / "managed_patch.py"
 CHECK_TOOLS_PATH = (
     ROOT
     / "backend"
@@ -34,8 +36,8 @@ CHECK_TOOLS_PATH = (
 )
 
 
-def _load_unity_patch():
-    spec = importlib.util.spec_from_file_location("unity_patch", TOOL_PATH)
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -45,7 +47,8 @@ def _load_unity_patch():
 class UnityPatchToolsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.mod = _load_unity_patch()
+        cls.mod = _load_module("unity_patch", TOOL_PATH)
+        cls.managed = _load_module("managed_patch", MANAGED_TOOL_PATH)
 
     def test_composite_key_prevents_cross_file_collision(self) -> None:
         edits = [
@@ -145,6 +148,76 @@ class UnityPatchToolsTest(unittest.TestCase):
         self.assertNotIn(
             "MISSING  tools/Unity Asset Patcher/unity_patch.py", result.stdout
         )
+        self.assertNotIn(
+            "MISSING  tools/Unity Asset Patcher/managed_patch.py", result.stdout
+        )
+        self.assertNotIn(
+            "MISSING  tools/Unity Asset Patcher/managed/ManagedPatcher.csproj",
+            result.stdout,
+        )
+
+    def test_managed_plan_normalization_and_validation(self) -> None:
+        plan = {
+            "edits": [
+                {
+                    "source": "園咲凛",
+                    "target": "Rin Sonozaki",
+                    "at": ["06000012:4", "06000012:1a"],
+                },
+                {
+                    "old": "射精回数:{0}回",
+                    "new": "Ejaculations: {0}",
+                    "dll": "Assembly-CSharp-firstpass.dll",
+                },
+            ]
+        }
+        grouped = self.managed.normalize_managed_plan(plan)
+        self.assertEqual(
+            set(grouped.keys()),
+            {"Assembly-CSharp.dll", "Assembly-CSharp-firstpass.dll"},
+        )
+        self.assertEqual(
+            grouped["Assembly-CSharp.dll"],
+            [
+                {
+                    "source": "園咲凛",
+                    "target": "Rin Sonozaki",
+                    "at": "06000012:4,06000012:1a",
+                }
+            ],
+        )
+        self.assertEqual(
+            grouped["Assembly-CSharp-firstpass.dll"],
+            [{"source": "射精回数:{0}回", "target": "Ejaculations: {0}"}],
+        )
+        with self.assertRaises(ValueError):
+            self.managed.normalize_managed_plan([{"source": "a", "target": "b\r\nc"}])
+        allowed = self.managed.normalize_managed_plan(
+            [{"source": "a", "target": "b\r\nc", "allow_cr": True}]
+        )
+        self.assertEqual(allowed["Assembly-CSharp.dll"][0]["target"], "b\r\nc")
+
+    def test_managed_filter_jp_and_resolve_dll(self) -> None:
+        records = [
+            {"text": "Climaxes: {0}"},
+            {"text": "……。", "context": "A::B"},
+            {"text": "園咲凛", "context": "C::D"},
+        ]
+        filtered = self.managed.filter_jp_records(records)
+        self.assertEqual([r["text"] for r in filtered], ["……。", "園咲凛"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            dll = game / "MyGame_Data" / "Managed" / "Assembly-CSharp.dll"
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(b"MZ")
+            found, root, rel = self.managed.resolve_managed_dll(game)
+            self.assertEqual(found, dll.resolve())
+            self.assertEqual(root, game.resolve())
+            self.assertEqual(rel, Path("MyGame_Data/Managed/Assembly-CSharp.dll"))
+
+            with self.assertRaises(FileNotFoundError):
+                self.managed.resolve_managed_dll(game, "Missing.dll")
 
 
 if __name__ == "__main__":
