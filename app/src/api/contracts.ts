@@ -2913,6 +2913,7 @@ export type ImageClassification =
   | "no_text"
   | "already_english"
   | "sound_effects"
+  | "background_lettering"
   | "not_examined"
   | "excluded";
 
@@ -3026,6 +3027,7 @@ export type ImageCounts = {
   examined: number;
   recommended: number;
   uncertain: number;
+  backgroundLettering: number;
   notExamined: number;
   ready: number;
   needsReview: number;
@@ -3151,6 +3153,7 @@ export type ImageViewCounts = {
   all: number;
   list: number;
   uncertain: number;
+  backgroundLettering: number;
   ready: number;
   applied: number;
   noted: number;

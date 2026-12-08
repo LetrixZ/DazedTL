@@ -55,6 +55,7 @@ CLASSIFICATIONS = {
     "no_text",
     "already_english",
     "sound_effects",
+    "background_lettering",
     "not_examined",
     "excluded",
 }
@@ -632,6 +633,11 @@ class ImageService:
         )
         return {
             **{key: row.get(key, "") for key in keys},
+            **(
+                {"reason": "You chose not to translate it."}
+                if row.get("declined")
+                else {}
+            ),
             "editable": bool(row.get("hasEditable")),
             "outdated": bool(row.get("outdated")),
             "finding": deepcopy(row.get("finding")),
@@ -734,8 +740,10 @@ class ImageService:
             if "imageRoot" in changes:
                 self._image_root(project_id, value, changes["imageRoot"])
             self._save(project_id, value)
-            if "selection" in changes:
-                self._index(project_id).selected(value["selection"])
+            if "selection" in changes and self._index(project_id).selected(
+                value["selection"]
+            ):
+                self._touch(project_id)
             return self.state(project_id)
 
     def _save_notes(self, project_id, value, texts):
@@ -1510,7 +1518,11 @@ class ImageService:
                     )
                 value["selection"] = selected
                 self._save(project_id, value)
-                self._index(project_id).selected(selected)
+                if self._index(project_id).selected(selected):
+                    self._touch(project_id)
+                return {"state": self.state(project_id)}
+            if action == "decline":
+                self._decline(project_id, options)
                 return {"state": self.state(project_id)}
             # While a copied task waits, the manager looks for its report.
             if action == "pickup":
@@ -1794,6 +1806,22 @@ class ImageService:
         if scope not in SCOPES:
             raise ValueError("Choose All images, Current folders, or Selected images.")
         if scope == "selected":
+            # Copying a waiting Investigate again by its scope alone, as the
+            # footer does, hands out the images it was asked for.
+            discovery = value["discovery"]
+            entry = value["requests"].get(discovery.get("requestId") or "")
+            if (
+                "asset_ids" not in options
+                and entry
+                and discovery["scope"] == "selected"
+                and discovery.get("status") not in {"complete", "stopped"}
+            ):
+                waiting = read_json(
+                    project_path(self.record(project_id)[1], entry["path"])
+                )
+                return scope, self._ids(
+                    project_id, [row["id"] for row in waiting.get("assets", [])]
+                )
             return scope, self._chosen(project_id, options)
         # Images not yet examined; applied ones and an exclusion a report
         # found are settled.
@@ -1804,12 +1832,13 @@ class ImageService:
             if not identities:
                 raise ValueError("Every image has been investigated.")
             return scope, self._ids(project_id, identities)
-        # Investigating all images again leaves out the images in the game.
+        # Investigating all images again leaves out the images in the game and
+        # those the user chose not to translate.
         if scope == "all":
             identities = [
                 row["id"]
                 for row in self._index(project_id).rows()
-                if row["state"] != "applied"
+                if row["state"] != "applied" and not row.get("declined")
             ]
             if not identities:
                 raise ValueError("Every image is already in the game.")
@@ -1820,7 +1849,8 @@ class ImageService:
         identities = [
             row["id"]
             for row in self._index(project_id).rows()
-            if any(
+            if not row.get("declined")
+            and any(
                 row["folder"] == folder.rstrip("/")
                 or row["folder"].startswith(folder.rstrip("/") + "/")
                 for folder in folders
@@ -2231,6 +2261,10 @@ class ImageService:
                 + "Sound effects lettered into scene art, such as moans, slurps, impacts and hearts in event CGs, are flavor and stay untranslated: "
                 f"classify an image whose only {pair['source']} is such lettering as sound_effects, also when its marks may be sound effects or decoration, "
                 "and recommend an image that also has other text for that text. "
+                f"Likewise {pair['source']} lettering in the background that players pass by without needing to read, "
+                "such as shop signs, posters and graffiti in scenery, or tiny print on everyday objects like packaging, books and screens, stays untranslated: "
+                "classify an image whose only such text is that lettering as background_lettering, "
+                "and recommend one whose text players read to follow the game, such as a sign that names a place or gives a clue. "
                 "Use metadata, byte-identical duplicate groups, numbered contact sheets and enlarged crops/originals where needed. "
                 "The request's families name each group of same-size images that share a backdrop once, and an asset's family is its group's id; review a family by what changes (methodology: Review a family by what changes): "
                 "view one member in full, then every other member as a crop of the pixels that differ from the closest member examined at its current source hash, many crops to a sheet. "
@@ -2243,14 +2277,14 @@ class ImageService:
                 "Local installed OCR is optional: try it on a few images with known text first and drop it when it misses them; "
                 "do not install/download tools, invoke hosted OCR or paid services without separate authorization. "
                 "A detector miss does not certify no text. Record uncertain/not_examined for unreadable, locked, failed or insufficiently examined assets. "
-                "Allowed classifications: recommended, uncertain, no_text, already_english, sound_effects, not_examined, excluded. "
+                "Allowed classifications: recommended, uncertain, no_text, already_english, sound_effects, background_lettering, not_examined, excluded. "
                 + (
                     ""
                     if pair["target"] == ENGLISH
                     else f"already_english marks an image whose text is already in {pair['target']}. "
                 )
                 + "Positive examination methods are exactly visual, ocr, local_ocr, visual+ocr or visual+local_ocr. "
-                "no_text, already_english and sound_effects require actual visual/OCR examination and evidence; detector-only findings cannot certify them. "
+                "no_text, already_english, sound_effects and background_lettering require actual visual/OCR examination and evidence; detector-only findings cannot certify them. "
                 "Related variants are suggestions, not reviewed equivalents. Only byte-identical source images may reuse a finding outright, identified explicitly; "
                 "a family member's identical pixels count only through its own diff crop. "
                 "Never mark an unexamined image examined. Retain partial findings and write reports atomically; do not claim complete until every requested asset is accounted for."
@@ -2467,11 +2501,12 @@ class ImageService:
                     "no_text",
                     "already_english",
                     "sound_effects",
+                    "background_lettering",
                 } and (not result["examined"] or not real_examination):
                     classification = "not_examined"
                     errors.append(
                         identity
-                        + ": a detector miss cannot certify text-free, already-translated or sound-effect-only content."
+                        + ": a detector miss cannot certify text-free, already-translated, sound-effect-only or background-lettering-only content."
                     )
                 examined = bool(result["examined"] and real_examination)
                 variants = result.get("variants", [])
@@ -2502,18 +2537,28 @@ class ImageService:
                 row["finding"] = finding
                 row["classification"] = classification
                 row.pop("staleReason", None)
+                # Only the user's own choice sends a declined image to be
+                # investigated again, which takes the choice back; a report of
+                # any other investigation keeps it Excluded and out of the list.
+                kept = row.get("declined") and request.get("scope") != "selected"
+                if kept:
+                    row["declined"]["classification"] = classification
+                    row["classification"] = "excluded"
+                else:
+                    row.pop("declined", None)
                 # A finding sets its image's tick once, so an image the user
                 # took out stays out when the same request saves again. A
                 # recommendation joins the list; an investigation of all
-                # images also takes out the ones it no longer recommends.
+                # images, or of images the user chose to look at again, also
+                # takes out the ones it no longer recommends.
                 earlier = old.get("finding") or {}
-                if not (
+                if not kept and not (
                     earlier.get("requestId") == request["id"]
                     and earlier.get("classification") == classification
                 ):
                     if row["classification"] == "recommended":
                         recommended.add(identity)
-                    elif request.get("scope") == "all":
+                    elif request.get("scope") in {"all", "selected"}:
                         dropped.add(identity)
             else:
                 if result.get("status") not in {
@@ -2941,6 +2986,21 @@ class ImageService:
                         "saved": now(),
                     }
                 index.put(db, self._status(row), row.get("generation", ""))
+        self._touch(project_id)
+
+    def _decline(self, project_id, options):
+        """The user's Don't translate: the chosen images leave the list and
+        are marked Excluded (`Index.decline`)."""
+        identities = self._chosen(project_id, options)
+        value = self._load(project_id)
+        chosen = set(identities)
+        value["selection"] = [
+            identity for identity in value["selection"] if identity not in chosen
+        ]
+        self._save(project_id, value)
+        index = self._index(project_id)
+        index.selected(value["selection"])
+        index.decline(identities)
         self._touch(project_id)
 
     def _remove(self, project_id, options):
