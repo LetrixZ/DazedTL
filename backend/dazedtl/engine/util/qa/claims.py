@@ -19,7 +19,15 @@ from util.qa.bundles import (
     _split_declined,
 )
 from util.qa.editorial import _finalize_unlocked
-from util.qa.pace import _stalled, status
+from util.qa.pace import (
+    _stalled,
+    handed_out,
+    holds,
+    may_claim,
+    refusal,
+    reviewer,
+    status,
+)
 from util.qa.records import _bundle_row, _register_worker
 from util.qa.schema import FINISHED_STATUSES, REVIEW_STAGES, _utc_now
 from util.qa.storage import (
@@ -110,60 +118,12 @@ def claim(
 
 
 def _no_bundle(root: Path, worker: str) -> str:
-    state = status(root)
-    stage = state["stage"]
+    _root, _task, checkpoint = read_task(root)
+    stage = checkpoint["stage"]
     if stage not in REVIEW_STAGES:
         return f"No bundle for {worker}: QA is {stage}.\n"
-    metrics = state[stage]
-    return (
-        f"No bundle for {worker} now: the {stage} stage has "
-        f"{metrics['bundles_pending']} waiting for another reviewer and "
-        f"{metrics['bundles_assigned']} in review.\n"
-    ) + _waiting_for(root, worker, stage)
-
-
-def _waiting_for(root: Path, worker: str, stage: str) -> str:
-    """Who may take each bundle that waits but not for *worker*, as
-    _next_unlocked chooses: when every worker so far wrote corrections in a
-    bundle, only a new one can, which nothing said, so QA stopped there."""
-    _root, _task, checkpoint = read_task(root)
-    helper = str(((checkpoint.get("workers") or {}).get(worker) or {}).get("helper") or "")
-    stages = ["screen", "deep"] if stage == "screen" else [stage]
-    waiting = [
-        row
-        for name in stages
-        for row in checkpoint[name]["bundles"]
-        if row["status"] == "pending"
-    ]
-    lines = []
-    for rule, says in (
-        (
-            lambda row: worker in (row.get("authors") or []),
-            (
-                "{worker} wrote corrections in {shown}; a reviewer who wrote none "
-                "of them confirms them, so start a worker under a new name for them.\n"
-            ),
-        ),
-        (
-            lambda row: worker in (row.get("independent_of") or []),
-            (
-                "{worker} screened the lines {shown} check; an independent "
-                "reviewer checks them, so start a worker under a new name for them.\n"
-            ),
-        ),
-        (
-            lambda row: helper in (row.get("declined_helpers") or []),
-            (
-                "{worker} runs on the {helper} helper, which declined {shown}; a "
-                "worker on another helper takes them.\n"
-            ),
-        ),
-    ):
-        named = [row["id"] for row in waiting if rule(row)]
-        if named:
-            shown = ", ".join(named[:5]) + (" and more" if len(named) > 5 else "")
-            lines.append(says.format(worker=worker, shown=shown, helper=helper))
-    return "".join(lines)
+    held = holds(checkpoint, handed_out(stage))
+    return f"No bundle for {worker} now: {held or 'nothing waits for review'}.\n"
 
 
 def accept_text(
@@ -221,8 +181,9 @@ def _next_unlocked(
 ) -> tuple[dict[str, Any] | None, bool]:
     """One assignment attempt; True when it moved QA to its next stage instead."""
     root, _task, checkpoint = _load_task(root)
-    helper = _register_worker(checkpoint, worker, helper)
+    _register_worker(checkpoint, worker, helper)
     _atomic_write_json(root / "checkpoint.json", checkpoint)
+    claimer = reviewer(checkpoint, worker)
     stage = checkpoint["stage"]
     if stage not in REVIEW_STAGES:
         if bundle_id:
@@ -234,7 +195,7 @@ def _next_unlocked(
         _advance_unlocked(root)
         return None, True
     # Deep bundles open while screening continues; screening comes first.
-    stages = ["screen", "deep"] if stage == "screen" else [stage]
+    stages = handed_out(stage)
     bundles = [row for name in stages for row in checkpoint[name]["bundles"]]
     if bundle_id:
         claimed_stage, pending = _bundle_row(checkpoint, bundle_id)
@@ -244,30 +205,15 @@ def _next_unlocked(
             return copy.deepcopy(pending), False
         if pending["status"] != "pending":
             raise ValueError(f"{bundle_id} is {pending['status']}, not waiting")
-        if not workers.may_take(pending, helper):
-            raise ValueError(
-                f"{worker} runs on the {helper} helper, which declined {bundle_id}; "
-                "only a worker on another helper can claim it"
-            )
-        if worker in (pending.get("authors") or []):
-            raise ValueError(
-                f"{worker} wrote corrections in {bundle_id}; an independent "
-                "reviewer must confirm them"
-            )
-        if worker in (pending.get("independent_of") or []):
-            raise ValueError(
-                f"{worker} screened the lines {bundle_id} checks; an independent "
-                "reviewer must check them"
-            )
+        if refused := refusal(claimed_stage, pending, claimer):
+            raise ValueError(refused)
     else:
         for row in bundles:
             if row["status"] == "assigned" and row.get("assigned_to") == worker:
                 return copy.deepcopy(row), False
         eligible = [
             (name, row) for name in stages for row in checkpoint[name]["bundles"]
-            if workers.may_take(row, helper)
-            and worker not in (row.get("authors") or [])
-            and worker not in (row.get("independent_of") or [])
+            if may_claim(name, row, claimer)
         ]
         pending = next(
             (row for _name, row in eligible if row["status"] == "pending"), None
