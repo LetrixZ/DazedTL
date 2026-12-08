@@ -265,11 +265,13 @@ Look for these indicator files in the game folder:
 | `*.sec5` + `*.iar` / `*.war` (exe description `solfasys`) | **SAS5** | **`engine-sas5.md`** | Rebuilt `.sec5`, patched `.exe` UI and repacked `.iar` |
 | `*.ypf` / `*.ystb` | **YU-RIS** | `engine-vn-engines.md` | YPF/YSTB extract/repack |
 | `resources/app.asar` or `app/` + `data/scenario/*.ks` | **TyranoScript/Builder** | **`engine-tyranoscript.md`** | Build-dependent loose override or verified ASAR installer |
-| `*.pck` (Godot) | **Godot** | `engine-vn-engines.md` | PCK extract/repack |
+| `*.pck` (Godot) | **Godot** | **`engine-godot.md`** | PCK extract/repack, Dialogic/Dialogue Manager scripts |
+| `renpy/` + `game/*.rpy` / `*.rpyc` / `*.rpa` | **Ren'Py** | **`engine-renpy.md`** | Unpack `.rpa`, decompile `.rpyc` (`unrpyc`), patch `.rpy` + string tables |
 | DXA archive + vertical-text images | **Trois** | `engine-vn-engines.md` | Loose-file override + font trick |
 | `*.rpgproject` / `*.rmmzproject` / `.rpgmvp` / `.png_` | **RPG Maker MV/MZ (encrypted)** | `engine-rpgmaker.md` | Decrypt then loose `data/` |
 | `Data/*.rvdata2` or `Game.rgss3a` | **RPG Maker VX Ace** | `engine-rpgmaker.md` | Ruby Marshal in place (`acetl/rvmarshal.py`), then EXTRACT the archive and move it aside - RGSS3 reads the archive before a loose file |
 | `Data/*.rvdata` / `*.rxdata` | **RPG Maker VX / XP** | `engine-rpgmaker.md` | same Marshal round trip; only the class names differ |
+| `RPG_RT.ldb` / `RPG_RT.lmt` / `Map*.lmu` | **RPG Maker 2000/2003** | `engine-rpgmaker.md` | BER-varint LCF patch (`lcf_tool.py`) over `.ldb`/`.lmt`/`.lmu` |
 
 If you can't tell, run Detect It Easy (`tools/.NET/die/diec.exe`, a download listed in `tools/THIRD-PARTY.md`) on the main exe, or check for a `_Data` folder (Unity) vs `www`/`data` (RPG Maker) vs a single big archive (VN engine).
 

@@ -77,6 +77,7 @@ The references mention them for context only.
 - Optional .NET libraries (`AssetsTools.NET`, `Mono.Cecil` / `dnlib`) when standalone Unity patching needs stripped-asset round-tripping or `Assembly-CSharp.dll` IL edits beyond `unity_patch.py`.
 - API clients only for the API workflow you choose: `anthropic`, `mistralai`, `openai`, `google-genai`. Each reference pipeline lists its own in `requirements.txt` where it has one.
 - `pylocres` for the Unreal locres override helper: install `C++/Unreal/requirements.txt` in the project environment. Its old copied `python/` package installation is excluded from Git.
-- Optional Python archive tools installed into the project environment when those engines appear: `evbunpack` (`evb_tool.py`), `pylivemaker` (`livemaker_tool.py`).
+- Optional Python archive tools installed into the project environment when those engines appear: `evbunpack` (`evb_tool.py`), `pylivemaker` (`livemaker_tool.py`), `unrpyc` (`renpy_tool.py`).
+- External engine recovery binaries when compiled/encrypted scripts block loose extraction: `gdre_tools` (Godot RE Tools for encrypted/bytecode `.pck` projects).
 - Node.js for `panel_bounds.cjs`, `js_literals_acorn.cjs` (needs the `acorn` package) and the RPG Maker MZ decrypt scripts.
 - .NET 8 SDK for the C# projects. Rust for rebuilding the Wolf tools.

@@ -1725,6 +1725,12 @@ Then `616 / 10 = 61 cells` unfaced and `504 / 10 = 50` faced. **Do not take the 
 - **The window is much smaller.** Ace's default resolution is 544x416 against MZ's 816x624, and a `Graphics.resize_screen` in the scripts is common (640x480 here). The same English needs materially tighter wrapping.
 - **Saves** are `.rvdata2` Ruby Marshal, **two concatenated documents** (header then contents), each with its own symbol and object tables. See `save-compatibility.md`.
 
+## RPG Maker 2000 / 2003 (`RPG_RT.ldb`, `RPG_RT.lmt`, `MapNNNN.lmu`)
+
+- **Indicators:** `RPG_RT.exe` + `RPG_RT.ldb` (`LcfDataBase`), `RPG_RT.lmt` (`LcfMapTree`), and `Map0001.lmu`.. (`LcfMapUnit`). Encrypted or single-file EXEs may use Enigma Virtual Box or MoleBox; detect EVB first with `tools/Game Archives/Enigma Virtual Box/evb_tool.py`.
+- **Tools:** `tools/RPG Maker 2000-2003/lcf_tool.py` (`inspect`, `extract`, `patch`) decodes and re-encodes LCF 7-bit BER varint records (`Show Message` 10110 / `20110`, `Show Choice` 10140, `Change Actor Name` 10710, plus database/map-tree chunks) without altering untouched chunks.
+- **Encoding & line width:** Japanese `RPG_RT.exe` reads **Shift-JIS (`cp932`)** and stock message boxes fit **~50 half-width ASCII characters per line** (~38 when a face graphic is shown) across 4 lines before overflowing. If playing under EasyRPG Player or an official/community UTF-8 patch, keep `--encoding cp932` vs `--encoding utf-8` consistent with `RPG_RT.ini` / `RPG_RT.exe` codepage expectations.
+
 ## In-game editing and testing
 
 forge-mvmz (`Forge_MV.js`/`Forge_MZ.js`, not bundled; DazedTL carries the same overlay under `util/forge/`) is a drop-in F10 overlay to jump to any map, set variables/switches and run common events - invaluable for reaching untranslated scenes fast. Copy to `js/plugins/`, add to `plugins.js` last.

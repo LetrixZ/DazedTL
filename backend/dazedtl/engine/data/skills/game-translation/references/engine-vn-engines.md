@@ -53,23 +53,16 @@ summary below is only enough to recognise the engine.
 
 ## Ren'Py (`game/*.rpy`, `*.rpyc`, `*.rpa`)
 
-- **Indicators:** a `renpy/` folder beside `game/`, which holds `.rpy` scripts, their compiled `.rpyc`, or `.rpa` archives of either.
-  `renpy/` itself is the engine's: leave it alone.
-- **Census:** DazedTL reads loose `.rpy` scripts. A game shipping only `.rpyc` or `.rpa` needs your decoded dump (`census --decoded`), and the census asks for it.
-- **Extract two layers.** Say and menu statements are one; screen language is the other: preferences labels, help tabs, file-slot text and other screen strings sit in screen definitions as keyword arguments, such as `text`, `textbutton`, `label` and `tooltip`, which a walk of the statements misses.
-  In Kuri-seme Shoujo, organize read as complete while those screens were never extracted; a scan of the compiled AST for every string constant found 31 strings players read.
-- **Inject, then check the string tables.** Ren'Py looks a shown string up in the active language's string table (`translate <language> strings:`, `old`/`new`).
-  In Kuri-seme Shoujo, the default language's table turned the injected English back into Japanese until its entries were rewritten to map each injected string to itself, so read every screen in the game after injecting.
-- **Fit:** measure the dialogue window's width from the game's `gui.rpy` or screens before wrapping, as `text-fitting.md` says.
+See **[`engine-renpy.md`](engine-renpy.md)** (`tools/RenPy/renpy_tool.py` + `unrpyc` workflow, two-layer dialogue/screen extraction, and `translate <lang> strings:` string-table sync).
 
 ## Godot (`*.pck`)
 
-- **Tools:** `tools/C++/Godot/` (PCK extract/repack, scene/script patching, vertical-text extraction, hardcoded sprite-text image replacement, save unlock). Flow: extract `.pck` → translate `.tscn`/`.gd`/resource text → repack, or ship a patched `.pck`.
+See **[`engine-godot.md`](engine-godot.md)** (`tools/C++/Godot/` PCK/scene/GDC tools, Dialogic & Dialogue Manager `godot_dialogue_tool.py`, `.ctex`/`.stex` rules, and `gdre_tools`).
 
 ## LiveMaker / Electron ASAR / others
 
-- **LiveMaker:** `tools/Game Archives/LiveMaker/` (has `translation_work/`) - VN engine archive research.
-- **Electron (generic web games):** `tools/Game Archives/Electron ASAR/unpack_asar.py` → JS/HTML/CSS/JSON assets, translate in place, repack asar. NW.js/Electron RPG-Maker-web hybrids exist (translate the `data/*.json` inside the asar as normal RPG Maker).
+- **LiveMaker:** `tools/Game Archives/LiveMaker/livemaker_tool.py` (`.dat`/`.ext`/`.exe` inspection + `pylivemaker` `lmar`/`lmlsb` extract & patch helpers).
+- **Electron (generic web games):** `tools/Game Archives/Electron ASAR/unpack_asar.py` + `asar_tool.py` (pack `.asar` + JSON pointer extract/patch); see `tools/Game Archives/Enigma Virtual Box/evb_tool.py` when archives are wrapped inside an EVB `.exe`. NW.js/Electron RPG-Maker-web hybrids exist (translate the `data/*.json` inside the asar as normal RPG Maker).
 - **Custom/hardcoded-string engines (e.g. Kaneiki):** last resort - reverse the exe (Ghidra or IDA, and Detect It Easy at `tools/.NET/die` - downloads, see `tools/THIRD-PARTY.md`), patch hardcoded string offsets (same-length-or-shorter, padded) or a loader hook, and rebuild any `.idx`/`.pac` asset archives. See **reverse-engineering** skill.
 
 ## General VN rules

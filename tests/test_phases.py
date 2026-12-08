@@ -485,6 +485,18 @@ class Phases(unittest.TestCase):
             len_steps.engine_reference_path("TyranoScript"),
             "references/engine-tyranoscript.md",
         )
+        self.assertEqual(
+            len_steps.engine_reference_path("Ren'Py"),
+            "references/engine-renpy.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("Godot"),
+            "references/engine-godot.md",
+        )
+        self.assertEqual(
+            len_steps.engine_reference_path("RPG Maker 2003"),
+            "references/engine-rpgmaker.md",
+        )
         self.assertIsNone(len_steps.engine_reference_path("custom_kagami_engine"))
         self.assertIsNone(len_steps.engine_reference_path("unknown"))
 

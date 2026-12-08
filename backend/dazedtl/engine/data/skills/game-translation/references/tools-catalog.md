@@ -57,7 +57,9 @@ so read the Bakin section at the bottom of this file before adapting anything Ba
 | `Yuris` | `yuris_text.py` (key, unpack, text and literal units, patch, pack for YPF 200-500 / YSTB through 555) over `yuris_decompiler`, plus a patch suite (locale, font, nameplate, inpaint) | YU-RIS |
 | `SAS5` | `sas5_text.py` (check, units, patch for sec5 107000-110000), `sas5_exe.py` (PE `GMO` gettext UI catalog, Win32 resources and UTF-16/cp932 strings), `sas5_iar.py` (IAR images to PNG and back) | SAS5 |
 | `Trois` | `dxa_unpack.py`, `find_text_images.py` (OCR), `script_tl.py`, `patch_*.py` | Trois DXA |
-| `Godot` | PCK extract/repack, scene/script patch, vertical-text, save unlock | Godot |
+| `Godot` | PCK extract/repack, scene/script patch, vertical-text, save unlock, Dialogic & Dialogue Manager (`godot_dialogue_tool.py`) + `gdre_tools` wrapper | Godot |
+| `RPG Maker 2000-2003` | `lcf_tool.py` (`.ldb`/`.lmt`/`.lmu` BER-varint parser & patcher) under `tools/RPG Maker 2000-2003/` | RPG Maker 2000/2003 |
+| `RenPy` | `renpy_tool.py` (`.rpa` v2/v3 unpack/pack, `.rpy` dialogue/menu/screen/strings extract/patch, `unrpyc` wrapper) under `tools/RenPy/` | Ren'Py |
 | `RPGM random obf\Namaiki` | RPGM randomized-obfuscation research | RPG Maker (obfuscated) |
 
 ## Archive formats - `tools/Game Archives/`

@@ -437,7 +437,11 @@ def reading_text(phase, update=None):
 ENGINE_REFERENCES = (
     (("il2cpp",), "references/engine-unity-il2cpp.md", False),
     (("unity", "mono"), "references/engine-unity-mono.md", False),
-    (("rpgmaker", "rpg maker", "mvmz"), "references/engine-rpgmaker.md", False),
+    (
+        ("rpgmaker", "rpg maker", "mvmz", "rm2k", "lcf"),
+        "references/engine-rpgmaker.md",
+        False,
+    ),
     (("mv", "mz", "ace", "vx", "xp"), "references/engine-rpgmaker.md", True),
     (("wolf",), "references/engine-wolf.md", False),
     (("bakin",), "references/engine-bakin.md", False),
@@ -447,8 +451,10 @@ ENGINE_REFERENCES = (
     (("sas5",), "references/engine-sas5.md", False),
     (("tyrano",), "references/engine-tyranoscript.md", False),
     (("kag",), "references/engine-tyranoscript.md", True),
+    (("renpy", "ren'py"), "references/engine-renpy.md", False),
+    (("godot",), "references/engine-godot.md", False),
     (
-        ("kirikiri", "siglus", "yuris", "yu-ris", "godot", "trois", "renpy", "ren'py"),
+        ("kirikiri", "siglus", "yuris", "yu-ris", "trois"),
         "references/engine-vn-engines.md",
         False,
     ),
