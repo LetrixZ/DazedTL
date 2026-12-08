@@ -11,6 +11,8 @@ Subcommands:
     inspect <game_dir>
     patch-text <game_dir> --plan <plan.json> [--out <dir>] [--in-place]
     patch-textures <game_dir> --plan <plan.json> [--out <dir>] [--in-place]
+    catalog-crc <game_dir> --bundle <path> [--from <hex>] [--out <dir> | --in-place]
+    font-check <game_dir> [--chars <chars>] [--plan <plan.json>]
     verify <original_file> <patched_file> [--expected <plan.json>]
 """
 
@@ -20,11 +22,14 @@ import argparse
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
+import zlib
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -32,6 +37,9 @@ from typing import Any
 UTF8_BOM_CHAR = "\ufeff"
 UTF8_BOM_BYTES = b"\xef\xbb\xbf"
 _PATH_TOKEN_RE = re.compile(r"([^[.\]]+)|\[(\d+)\]")
+_BLOCKS_INFO_FLAG = 0x80
+_BLOCK_ALIGN_FLAG = 0x200
+_ASCII_PRINTABLE = "".join(chr(c) for c in range(0x20, 0x7F))
 
 
 def _ensure_utf8_stdout() -> None:
@@ -202,6 +210,132 @@ def splice_ress(original_bytes: bytes, offset: int, size: int, encoded_bytes: by
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _decompress_unityfs_block(raw: memoryview, size: int, flag: int) -> bytes:
+    kind = flag & 0x3F
+    if kind == 0:
+        return bytes(raw)
+    if kind in (2, 3):  # LZ4 / LZ4HC
+        try:
+            import lz4.block as lz4b  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError("lz4 is required to decompress LZ4/LZ4HC UnityFS bundles.") from exc
+        return lz4b.decompress(bytes(raw), uncompressed_size=size)
+    if kind == 1:  # LZMA
+        props = raw[0]
+        dict_size = struct.unpack_from("<I", raw, 1)[0]
+        lc, rem = props % 9, props // 9
+        pb, lp = rem // 5, rem % 5
+        dec = lzma.LZMADecompressor(
+            format=lzma.FORMAT_RAW,
+            filters=[{"id": lzma.FILTER_LZMA1, "dict_size": dict_size, "lc": lc, "lp": lp, "pb": pb}],
+        )
+        return dec.decompress(bytes(raw[5:]))
+    raise ValueError(f"Unsupported UnityFS compression flag: {kind}")
+
+
+def unityfs_crc32_bytes(buf: bytes) -> int:
+    """Compute Unity's Addressables bundle CRC-32 over decompressed UnityFS data blocks."""
+    mv = memoryview(buf)
+
+    def _cstr(pos: int) -> tuple[str, int]:
+        end = buf.index(b"\0", pos)
+        return buf[pos:end].decode("latin-1"), end + 1
+
+    sig, pos = _cstr(0)
+    if sig != "UnityFS":
+        raise ValueError(f"Not a UnityFS bundle (signature={sig!r}).")
+    fmt = struct.unpack_from(">I", buf, pos)[0]
+    pos += 4
+    _, pos = _cstr(pos)  # player version
+    _, pos = _cstr(pos)  # engine version
+    size, cib, uib, flags = struct.unpack_from(">qIII", buf, pos)
+    pos += 20
+
+    aligned = (pos + 15) & ~15 if fmt >= 7 else pos
+    if flags & _BLOCKS_INFO_FLAG:
+        info_at, data_at = size - cib, aligned
+    else:
+        info_at, data_at = aligned, aligned + cib
+
+    plain = _decompress_unityfs_block(mv[info_at : info_at + cib], uib, flags)
+    p = 16  # uncompressedDataHash
+    nblocks = struct.unpack_from(">I", plain, p)[0]
+    p += 4
+    blocks = []
+    for _ in range(nblocks):
+        u, c, f = struct.unpack_from(">IIH", plain, p)
+        p += 10
+        blocks.append((u, c, f))
+
+    if flags & _BLOCK_ALIGN_FLAG:
+        data_at = (data_at + 15) & ~15
+    off = data_at
+    crc = 0
+    for u, c, f in blocks:
+        crc = zlib.crc32(_decompress_unityfs_block(mv[off : off + c], u, f), crc)
+        off += c
+    return crc & 0xFFFFFFFF
+
+
+def patch_catalog_crc_bytes(catalog_bytes: bytes, old_crc: int, new_crc: int) -> tuple[bytes, int]:
+    """Rewrite a unique LE uint32 *old_crc* in ``catalog.bin`` to *new_crc*."""
+    needle = struct.pack("<I", old_crc)
+    hits: list[int] = []
+    pos = catalog_bytes.find(needle)
+    while pos >= 0:
+        hits.append(pos)
+        pos = catalog_bytes.find(needle, pos + 1)
+    if len(hits) != 1:
+        raise ValueError(
+            f"Expected exactly 1 occurrence of CRC {old_crc:08x} in catalog.bin, found {len(hits)} at {hits}."
+        )
+    offset = hits[0]
+    patched = bytearray(catalog_bytes)
+    struct.pack_into("<I", patched, offset, new_crc)
+    return bytes(patched), offset
+
+
+def patch_catalog_json_text(catalog_text: str, old_crc: int, new_crc: int) -> tuple[str, int]:
+    """Rewrite a unique ``"m_Crc": <old_crc>`` (raw or JSON-escaped) in ``catalog.json``."""
+    pattern = re.compile(rf'(\\?"m_Crc\\?"\s*:\s*){old_crc}\b')
+    matches = list(pattern.finditer(catalog_text))
+    if len(matches) != 1:
+        raise ValueError(
+            f"Expected exactly 1 m_Crc={old_crc} in catalog.json, found {len(matches)}."
+        )
+    updated = pattern.sub(rf"\g<1>{new_crc}", catalog_text, count=1)
+    return updated, matches[0].start()
+
+
+def analyze_tmp_font_tree(tree: dict[str, Any], required_chars: str | None = None) -> dict[str, Any]:
+    """Summarize a TextMeshPro ``TMP_FontAsset`` MonoBehaviour's glyph coverage."""
+    chars = tree.get("m_CharacterTable")
+    if not isinstance(chars, list):
+        raise ValueError("Tree does not look like a TMP_FontAsset (missing m_CharacterTable).")
+    codepoints = {int(c.get("m_Unicode", 0)) for c in chars if isinstance(c, dict)}
+    missing_ascii = [ch for ch in _ASCII_PRINTABLE if ord(ch) not in codepoints]
+    missing_required: list[str] = []
+    if required_chars:
+        seen_req: set[str] = set()
+        for ch in required_chars:
+            if ch in ("\n", "\r") or ch in seen_req:
+                continue
+            seen_req.add(ch)
+            if ord(ch) not in codepoints:
+                missing_required.append(ch)
+    fallbacks = tree.get("m_FallbackFontAssetTable")
+    return {
+        "name": tree.get("m_Name") or "",
+        "population_mode": tree.get("m_AtlasPopulationMode"),
+        "glyph_count": len(tree.get("m_GlyphTable") or []),
+        "character_count": len(codepoints),
+        "fallback_count": len(fallbacks) if isinstance(fallbacks, list) else 0,
+        "missing_glyph_char": tree.get("m_missingGlyphCharacter"),
+        "missing_ascii": "".join(missing_ascii),
+        "missing_required": "".join(missing_required),
+    }
 
 
 def verify_objects(
@@ -403,11 +537,56 @@ def _resolve_target_pair(game_dir: Path, out_dir: Path | None, in_place: bool, r
     return src, out_dir / rel_file
 
 
+def _sync_addressables_catalogs(
+    game_dir: Path,
+    out_dir: Path | None,
+    in_place: bool,
+    bundle_rel: str,
+    old_crc: int,
+    new_crc: int,
+) -> list[str]:
+    """Update Addressables catalog CRCs when a patched ``.bundle`` changes CRC."""
+    if old_crc == new_crc or not bundle_rel.lower().endswith(".bundle"):
+        return []
+    data_dir = _find_data_dir(game_dir)
+    aa_dir = data_dir / "StreamingAssets" / "aa"
+    updated: list[str] = []
+    for name in ("catalog.bin", "catalog.json"):
+        src_cat = aa_dir / name
+        if not src_cat.is_file():
+            continue
+        cat_rel = src_cat.relative_to(game_dir).as_posix()
+        dst_cat = src_cat if in_place else ((out_dir / cat_rel) if out_dir is not None else src_cat)
+        base_src = dst_cat if dst_cat.is_file() else src_cat
+        if name == "catalog.bin":
+            new_bytes, offset = patch_catalog_crc_bytes(base_src.read_bytes(), old_crc, new_crc)
+            _write_bytes_atomic(dst_cat, new_bytes)
+            updated.append(f"{cat_rel}@{offset}")
+        else:
+            new_text, offset = patch_catalog_json_text(base_src.read_text(encoding="utf-8"), old_crc, new_crc)
+            _write_bytes_atomic(dst_cat, new_text.encode("utf-8"))
+            updated.append(f"{cat_rel}@{offset}")
+    return updated
+
+
+def _write_bytes_atomic(dest_file: Path, payload: bytes) -> None:
+    dest_file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest_file.name}.", suffix=".tmp", dir=str(dest_file.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.write_bytes(payload)
+        os.replace(tmp_path, dest_file)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
 def cmd_patch_text(args: argparse.Namespace) -> int:
     game_dir = Path(args.game_dir).resolve()
     plan_path = Path(args.plan).resolve()
     out_dir = Path(args.out).resolve() if args.out else None
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
     edits = plan.get("edits", plan) if isinstance(plan, dict) else plan
     grouped = group_edits_by_file(edits)
 
@@ -417,6 +596,7 @@ def cmd_patch_text(args: argparse.Namespace) -> int:
 
     for rel_file, by_id in grouped.items():
         src, dst = _resolve_target_pair(game_dir, out_dir, args.in_place, rel_file)
+        old_bundle_crc = unityfs_crc32_bytes(src.read_bytes()) if rel_file.lower().endswith(".bundle") else None
         targeted_ids = set(by_id)
         readback_checks: dict[int, dict[str, Any]] = {}
 
@@ -466,6 +646,15 @@ def cmd_patch_text(args: argparse.Namespace) -> int:
 
         _atomic_write_verified(src, dst, _write, targeted_ids, readback_checks, typetree_gen=tt_gen)
         print(f"Patched & verified {rel_file} ({len(targeted_ids)} objects) -> {dst}")
+        if old_bundle_crc is not None:
+            new_bundle_crc = unityfs_crc32_bytes(dst.read_bytes())
+            synced = _sync_addressables_catalogs(
+                game_dir, out_dir, args.in_place, rel_file, old_bundle_crc, new_bundle_crc
+            )
+            if synced:
+                print(
+                    f"Updated Addressables CRC {old_bundle_crc:08x} -> {new_bundle_crc:08x} in {', '.join(synced)}"
+                )
     return 0
 
 
@@ -482,6 +671,7 @@ def cmd_patch_textures(args: argparse.Namespace) -> int:
 
     for rel_file, by_id in grouped.items():
         src, dst = _resolve_target_pair(game_dir, out_dir, args.in_place, rel_file)
+        old_bundle_crc = unityfs_crc32_bytes(src.read_bytes()) if rel_file.lower().endswith(".bundle") else None
         env = UnityPy.load(str(src))
         inline_edits: dict[int, Any] = {}
         ress_patches: dict[Path, list[tuple[int, int, bytes, int]]] = defaultdict(list)
@@ -553,6 +743,94 @@ def cmd_patch_textures(args: argparse.Namespace) -> int:
         elif not args.in_place and out_dir is not None and not dst.exists():
             # Keep .assets untouched; copy original only if caller needs a self-contained out dir.
             shutil.copy2(src, dst)
+        if old_bundle_crc is not None and dst.is_file():
+            new_bundle_crc = unityfs_crc32_bytes(dst.read_bytes())
+            synced = _sync_addressables_catalogs(
+                game_dir, out_dir, args.in_place, rel_file, old_bundle_crc, new_bundle_crc
+            )
+            if synced:
+                print(
+                    f"Updated Addressables CRC {old_bundle_crc:08x} -> {new_bundle_crc:08x} in {', '.join(synced)}"
+                )
+    return 0
+
+
+def cmd_catalog_crc(args: argparse.Namespace) -> int:
+    game_dir = Path(args.game_dir).resolve()
+    bundle_arg = Path(args.bundle)
+    bundle_path = bundle_arg if bundle_arg.is_absolute() else (game_dir / bundle_arg)
+    if not bundle_path.is_file():
+        raise FileNotFoundError(f"Bundle not found: {bundle_path}")
+    bundle_rel = bundle_path.relative_to(game_dir).as_posix()
+    actual_crc = unityfs_crc32_bytes(bundle_path.read_bytes())
+    search_crc = int(args.from_crc, 16) if args.from_crc else actual_crc
+
+    if not args.in_place and not args.out:
+        print(json.dumps({"bundle": bundle_rel, "crc32": f"{actual_crc:08x}", "search": f"{search_crc:08x}"}, indent=2))
+        return 0
+
+    out_dir = Path(args.out).resolve() if args.out else None
+    synced = _sync_addressables_catalogs(game_dir, out_dir, args.in_place, bundle_rel, search_crc, actual_crc)
+    if not synced:
+        print(f"No catalog changes needed for {bundle_rel} ({actual_crc:08x}).")
+    else:
+        print(f"Updated Addressables CRC {search_crc:08x} -> {actual_crc:08x} in {', '.join(synced)}")
+    return 0
+
+
+def cmd_font_check(args: argparse.Namespace) -> int:
+    game_dir = Path(args.game_dir).resolve()
+    data_dir = _find_data_dir(game_dir)
+    UnityPy = _require_unitypy()
+    from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator  # type: ignore[import-not-found]
+
+    tt_gen = None
+
+    required_chars = args.chars or ""
+    if args.plan:
+        plan_data = json.loads(Path(args.plan).resolve().read_text(encoding="utf-8-sig"))
+        edits = plan_data.get("edits", plan_data) if isinstance(plan_data, dict) else plan_data
+        buf: list[str] = []
+        for edit in edits:
+            if isinstance(edit, dict):
+                for key in ("value", "target", "new"):
+                    val = edit.get(key)
+                    if isinstance(val, str):
+                        buf.append(val)
+                fields = edit.get("fields")
+                if isinstance(fields, dict):
+                    buf.extend(v for v in fields.values() if isinstance(v, str))
+        required_chars += "".join(buf)
+
+    fonts: list[dict[str, Any]] = []
+    for path in _iter_asset_files(data_dir):
+        if path.suffix.lower() == ".ress":
+            continue
+        rel = path.relative_to(game_dir).as_posix()
+        try:
+            env = UnityPy.load(str(path))
+            if tt_gen is None and env.objects:
+                tt_gen = TypeTreeGenerator(env.objects[0].assets_file.unity_version)
+                tt_gen.load_local_game(str(game_dir))
+            if tt_gen is not None:
+                env.typetree_generator = tt_gen
+        except Exception:
+            continue
+        for obj in env.objects:
+            if obj.type.name != "MonoBehaviour":
+                continue
+            try:
+                tree = obj.read_typetree()
+            except Exception:
+                continue
+            if not isinstance(tree, dict) or not isinstance(tree.get("m_CharacterTable"), list):
+                continue
+            info = analyze_tmp_font_tree(tree, required_chars=required_chars or None)
+            info["assets_file"] = rel
+            info["path_id"] = int(obj.path_id)
+            fonts.append(info)
+
+    print(json.dumps({"fonts": fonts}, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -609,6 +887,18 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--out", help="Output directory for patched files")
         p.add_argument("--in-place", action="store_true", help="Overwrite files in game_dir after verification")
 
+    p_crc = sub.add_parser("catalog-crc", help="Compute UnityFS bundle CRC-32 and update Addressables catalogs")
+    p_crc.add_argument("game_dir")
+    p_crc.add_argument("--bundle", required=True, help="Bundle path (relative to game_dir or absolute)")
+    p_crc.add_argument("--from", dest="from_crc", help="Hex CRC currently stored in catalog (if bundle already repacked)")
+    p_crc.add_argument("--out", help="Output directory for updated catalog")
+    p_crc.add_argument("--in-place", action="store_true", help="Update catalog in game_dir in place")
+
+    p_font = sub.add_parser("font-check", help="Inspect TMP_FontAsset glyph tables for missing ASCII/target chars")
+    p_font.add_argument("game_dir")
+    p_font.add_argument("--chars", help="Extra characters to check against every TMP_FontAsset")
+    p_font.add_argument("--plan", help="Optional patch plan JSON whose target strings are checked against fonts")
+
     p_verify = sub.add_parser("verify", help="Verify patched asset file against original")
     p_verify.add_argument("original_file")
     p_verify.add_argument("patched_file")
@@ -625,6 +915,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_patch_text(args)
     if args.command == "patch-textures":
         return cmd_patch_textures(args)
+    if args.command == "catalog-crc":
+        return cmd_catalog_crc(args)
+    if args.command == "font-check":
+        return cmd_font_check(args)
     if args.command == "verify":
         return cmd_verify(args)
     return 1

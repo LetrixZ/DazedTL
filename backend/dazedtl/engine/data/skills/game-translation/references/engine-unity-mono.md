@@ -130,14 +130,16 @@ game parses - that is how you catch one the extractor missed after an update.
 
 ## Step 4a - standalone asset & `Assembly-CSharp.dll` patching (preferred)
 
-1. **Inspect containers** with `tools/Unity Asset Patcher/unity_patch.py inspect <game_dir>` to list `*_Data` `.assets`, `level*`, `.resS`, `.bundle` files and flag any `StreamingAssets/aa/catalog.json` or `catalog.bin` (Addressables CRC/size checks that must be updated or disabled if `.bundle` files change).
+1. **Inspect containers & fonts** with `tools/Unity Asset Patcher/unity_patch.py inspect <game_dir>` (lists `.assets`, `level*`, `.resS`, `.bundle` and flags `StreamingAssets/aa/catalog.json` / `catalog.bin`) and `unity_patch.py font-check <game_dir> [--plan <plan.json>]` (checks every `TMP_FontAsset` `m_CharacterTable` for missing ASCII or target characters).
 2. **Patch `TextAsset`, `MonoBehaviour`, `TMP_Text`, and `UI.Text`** with `unity_patch.py patch-text <game_dir> --plan <plan.json> [--out <dir> | --in-place]`:
    - Always target by composite `(assets_file, path_id)`, never `path_id` alone.
    - Preserve `TextAsset` UTF-8 BOM state verbatim; strip `\r` (CR) from all TMP English strings (`unity_patch.py` rejects `\r` by default).
+   - When a patched `.bundle` changes CRC, `unity_patch.py` updates `catalog.bin` / `catalog.json` CRCs automatically (or run `unity_patch.py catalog-crc <game_dir> --bundle <rel>` after external `.bundle` edits).
    - For stripped `MonoBehaviour`s where UnityPy cannot round-trip, fall back to `AssetsTools.NET` rather than switching to BepInEx.
-3. **Patch hardcoded strings in `Assembly-CSharp.dll`** with `tools/Unity Asset Patcher/managed_patch.py`:
-   - `list <game_dir> --jp-only --out literals.json` dumps every `ldstr` literal with its IL stack sinks and `<MDToken>:<ILOffset>` site addresses (`siteGroups` when one literal feeds both UI and key/log sites).
+3. **Patch hardcoded strings and sprite-font chains in `Assembly-CSharp.dll`** with `tools/Unity Asset Patcher/managed_patch.py`:
+   - `list <game_dir> --jp-only --out literals.json` dumps every `ldstr` literal with local `sinks`, cross-method/field `deepSinks`, and `<MDToken>:<ILOffset>` site addresses (`siteGroups` when one literal feeds both UI and key/log sites).
    - `patch <game_dir> --plan <plan.json> [--out <dir> | --in-place]` uses `dnlib` (`managed/ManagedPatcher.csproj`) to mutate `ldstr` operands and rebuild the `#US` heap and metadata tokens cleanly with **no character/byte-length limit** (never patch `#US` bytes in-place, which caps replacements at the Japanese byte length). Pass `"at"` in a rule to patch only specific display sites.
+   - `patch-glyphs <game_dir> --spec <glyphs.json> [--out <dir> | --in-place]` extends hardcoded `if (arg == "x") return sprites[n];` sprite-font chains with an `IndexOf` lookup block when adding characters to a custom sprite atlas.
    - `verify <orig_dll> <patched_dll> --expected <plan.json>` confirms identical type/method structure and untouched non-target IL instructions.
 4. **Verify every patched file** (`unity_patch.py verify <orig> <patched> --expected <plan.json>`): every untouched `path_id` must have identical raw SHA-256 bytes, and every targeted `path_id` must read back its new value.
 

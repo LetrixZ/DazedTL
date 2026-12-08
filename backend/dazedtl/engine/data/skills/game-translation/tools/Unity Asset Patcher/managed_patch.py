@@ -11,6 +11,7 @@ untouched IL instructions before replacing the destination.
 Subcommands:
     list <game_or_dll> [--dll Assembly-CSharp.dll] [--jp-only] [--out literals.json]
     patch <game_or_dll> --plan <plan.json> [--dll Assembly-CSharp.dll] [--out <dir>] [--in-place]
+    patch-glyphs <game_or_dll> --spec <glyphs.json> [--dll Assembly-CSharp.dll] [--out <dir>] [--in-place] [--report <report.json>]
     verify <original_dll> <patched_dll> [--expected <plan.json>]
 """
 
@@ -261,6 +262,24 @@ def cmd_patch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_patch_glyphs(args: argparse.Namespace) -> int:
+    if not args.in_place and not args.out:
+        raise ValueError("Specify either --out <dir> or --in-place.")
+    if args.in_place and args.out:
+        raise ValueError("Specify only one of --out or --in-place.")
+
+    src_dll, _game_root, rel_path = resolve_managed_dll(Path(args.target), args.dll)
+    dst_dll = src_dll if args.in_place else (Path(args.out).resolve() / rel_path)
+    dst_dll.parent.mkdir(parents=True, exist_ok=True)
+    spec_path = Path(args.spec).resolve()
+    cmd = ["patchglyphs", str(src_dll), str(spec_path), str(dst_dll)]
+    if args.report:
+        cmd.append(str(Path(args.report).resolve()))
+    summary = _run_patcher(cmd)
+    print(f"{rel_path.as_posix()}: {summary}")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     orig_dll = Path(args.original_dll).resolve()
     patched_dll = Path(args.patched_dll).resolve()
@@ -305,6 +324,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--out", help="Output directory for patched DLL(s)")
     p_patch.add_argument("--in-place", action="store_true", help="Overwrite DLL in place after verification")
 
+    p_glyphs = sub.add_parser("patch-glyphs", help="Extend hardcoded sprite-font glyph lookup chains via dnlib")
+    p_glyphs.add_argument("target", help="Game directory or managed .dll path")
+    p_glyphs.add_argument("--spec", required=True, help="JSON spec with glyphs and target methods")
+    p_glyphs.add_argument("--dll", default="Assembly-CSharp.dll", help="Managed DLL name or relative path")
+    p_glyphs.add_argument("--out", help="Output directory for patched DLL")
+    p_glyphs.add_argument("--in-place", action="store_true", help="Overwrite DLL in place after verification")
+    p_glyphs.add_argument("--report", help="Optional JSON report path")
+
     p_verify = sub.add_parser("verify", help="Verify patched DLL structure and IL against original")
     p_verify.add_argument("original_dll")
     p_verify.add_argument("patched_dll")
@@ -319,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_list(args)
     if args.command == "patch":
         return cmd_patch(args)
+    if args.command == "patch-glyphs":
+        return cmd_patch_glyphs(args)
     if args.command == "verify":
         return cmd_verify(args)
     return 1

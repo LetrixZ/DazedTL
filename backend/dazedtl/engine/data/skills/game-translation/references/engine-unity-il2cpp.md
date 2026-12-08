@@ -16,7 +16,7 @@ For textures in `.assets`/`.resS`, follow `engine-unity-mono.md` ("Images held i
 - `tools/Reference Pipelines/Unity IL2CPP (Hitonatsu)/` - **the complete pipeline** (extract → Mistral → QA → build → plugin → package). Read its `PIPELINE.md` first; it is the only end-to-end IL2CPP reference here.
 - `tools/Unity BepInEx Translation Plugin Template/SheepClickerTL/` - the canonical runtime dictionary plugin (copy this).
 - `tools/Unity Text Extraction Pipeline/LoserLife/LoserLifeATest/` - a **second** BepInEx 6 IL2CPP plugin, and the better one to copy patch *registration* from: `AccessTools`-resolved optional targets, `RuntimeTextHarvester.cs`, `TextSweepBehaviour.cs`. The SheepClicker template has none of those.
-- `tools/Unity IL2CPP Text Tools/` - extraction scripts + `find_bubble`/`Il2CppStringDump` C# CLIs.
+- `tools/Unity IL2CPP Text Tools/` - extraction scripts + `il2cpp_recover.py` (`Cpp2IL` + `stringliteral.json`/`script.json` correlation) + `find_bubble`/`Il2CppStringDump` C# CLIs.
 - Finished mod projects (goblin-toybox: BepInEx 6 + bundled .NET runtime + Doorstop, the shipping layout to copy; ntrmeishi: BepInEx 5 Mono, only its negative lessons) are not bundled.
 
 For dumping/reversing a **protected** binary, or building a native trainer instead of a managed plugin, use the **il2cpp-game-modding** skill. This file is the translation path.
@@ -44,7 +44,7 @@ Both of these report "no Japanese anywhere" rather than failing, which is the wo
 magic, version = struct.unpack_from('<II', open(meta,'rb').read(), 0)   # 0xFAB11BAF, 39
 ```
 
-**Do not hand-parse the metadata header to recover string literals.** The layout changes between versions (v39 is *triples* - offset, size, count - not offset/size pairs), a wrong guess decodes 8,184 literals into plausible-looking garbage, and "7,537 of them contain Japanese" looks like a result rather than a bug. The fork's `stringliteral.json` is the answer.
+**Do not hand-parse the metadata header to recover string literals.** The layout changes between versions (v39 is *triples* - offset, size, count - not offset/size pairs), a wrong guess decodes 8,184 literals into plausible-looking garbage, and "7,537 of them contain Japanese" looks like a result rather than a bug. Use the fork's `stringliteral.json` (paired with `script.json` via `tools/Unity IL2CPP Text Tools/il2cpp_recover.py`).
 
 Before treating a literal or method as player-facing, verify its callers and runtime use against the game’s code and scene data. Record that evidence alongside the extraction.
 
@@ -184,7 +184,7 @@ Ship RGBA32 rows **bottom-up** - Unity's texture origin is lower-left and `LoadR
 
 ## Step 7 - fonts: check before assuming you need a font swap
 
-Read the TMP font asset the scene actually references (check *all* TMP components - a project can ship `LiberationSans SDF` with zero references):
+Read the TMP font asset the scene actually references (or run `tools/Unity Asset Patcher/unity_patch.py font-check <game_dir>`) — a project can ship `LiberationSans SDF` with zero references:
 
 - `m_AtlasPopulationMode: 0` means **Static** - the character set is baked and `m_FallbackFontAssetTable: []` means anything outside it draws **blank**.
 - Even so, a Japanese font like Noto Sans JP normally bakes all 95 printable ASCII plus curly quotes and ellipsis, so an English patch usually needs **no font work at all**. Verify rather than assume, in either direction.

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSET_PATCHER_DIR = (
+SKILLS_TOOLS = (
     ROOT
     / "backend"
     / "dazedtl"
@@ -19,10 +22,11 @@ ASSET_PATCHER_DIR = (
     / "skills"
     / "game-translation"
     / "tools"
-    / "Unity Asset Patcher"
 )
+ASSET_PATCHER_DIR = SKILLS_TOOLS / "Unity Asset Patcher"
 TOOL_PATH = ASSET_PATCHER_DIR / "unity_patch.py"
 MANAGED_TOOL_PATH = ASSET_PATCHER_DIR / "managed_patch.py"
+IL2CPP_RECOVER_PATH = SKILLS_TOOLS / "Unity IL2CPP Text Tools" / "il2cpp_recover.py"
 CHECK_TOOLS_PATH = (
     ROOT
     / "backend"
@@ -49,6 +53,7 @@ class UnityPatchToolsTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.mod = _load_module("unity_patch", TOOL_PATH)
         cls.managed = _load_module("managed_patch", MANAGED_TOOL_PATH)
+        cls.il2cpp = _load_module("il2cpp_recover", IL2CPP_RECOVER_PATH)
 
     def test_composite_key_prevents_cross_file_collision(self) -> None:
         edits = [
@@ -218,6 +223,69 @@ class UnityPatchToolsTest(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 self.managed.resolve_managed_dll(game, "Missing.dll")
+
+    def test_unityfs_crc32_and_catalog_rewrites(self) -> None:
+        payload = b"CAB-content-bytes-for-crc"
+        want_crc = zlib.crc32(payload) & 0xFFFFFFFF
+        blocks_info = (
+            b"\x00" * 16
+            + struct.pack(">I", 1)
+            + struct.pack(">IIH", len(payload), len(payload), 0)
+        )
+        header_prefix = (
+            b"UnityFS\x00" + struct.pack(">I", 8) + b"5.x.x\x00" + b"6000.0\x00"
+        )
+        header_size = len(header_prefix) + 20
+        aligned = (header_size + 15) & ~15
+        total_size = aligned + len(blocks_info) + len(payload)
+        bundle = (
+            header_prefix
+            + struct.pack(">qIII", total_size, len(blocks_info), len(blocks_info), 0)
+            + b"\x00" * (aligned - header_size)
+            + blocks_info
+            + payload
+        )
+        self.assertEqual(self.mod.unityfs_crc32_bytes(bundle), want_crc)
+
+        new_crc = 0x12345678
+        cat_bin = b"hdr" + struct.pack("<I", want_crc) + b"tail"
+        patched_bin, off = self.mod.patch_catalog_crc_bytes(cat_bin, want_crc, new_crc)
+        self.assertEqual(off, 3)
+        self.assertEqual(patched_bin, b"hdr" + struct.pack("<I", new_crc) + b"tail")
+        with self.assertRaises(ValueError):
+            self.mod.patch_catalog_crc_bytes(cat_bin + cat_bin, want_crc, new_crc)
+
+        cat_json = json.dumps({"m_ExtraDataString": f'{{"m_Crc":{want_crc}}}'})
+        patched_json, _ = self.mod.patch_catalog_json_text(cat_json, want_crc, new_crc)
+        self.assertIn(str(new_crc), patched_json)
+
+    def test_tmp_font_analysis_and_il2cpp_correlation(self) -> None:
+        tree = {
+            "m_Name": "NovelFont",
+            "m_AtlasPopulationMode": 0,
+            "m_GlyphTable": [{"m_Index": 0}],
+            "m_CharacterTable": [{"m_Unicode": ord(c)} for c in "ABC0123 ："],
+            "m_FallbackFontAssetTable": [],
+            "m_missingGlyphCharacter": 0,
+        }
+        info = self.mod.analyze_tmp_font_tree(tree, required_chars="AB!あ")
+        self.assertEqual(info["name"], "NovelFont")
+        self.assertIn("!", info["missing_ascii"])
+        self.assertEqual(info["missing_required"], "!あ")
+
+        literals = [
+            {"address": "0x1000", "value": "Climaxes"},
+            {"address": "0x2000", "value": "イった回数"},
+        ]
+        script = {
+            "ScriptMethod": [{"Address": 0x2000, "Name": "UIAdvHud$$SetPeakCount"}]
+        }
+        correlated = self.il2cpp.correlate_il2cpp_literals(
+            literals, script, jp_only=True
+        )
+        self.assertEqual(len(correlated), 1)
+        self.assertEqual(correlated[0]["text"], "イった回数")
+        self.assertEqual(correlated[0]["refs"][0]["name"], "UIAdvHud$$SetPeakCount")
 
 
 if __name__ == "__main__":
