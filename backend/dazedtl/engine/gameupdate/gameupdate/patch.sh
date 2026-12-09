@@ -596,6 +596,50 @@ invoke_wolf_pre_setup() {
 
 invoke_wolf_pre_setup
 
+# Some NW.js games ship as a runtime binary with the whole app ZIP appended
+# after the PE/ELF image. While that embedded package exists NW.js ignores
+# loose files, so patch files copied loose would change nothing. The ZIP's
+# start is where the End of Central Directory record (at the file's end)
+# leaves off: its position minus the central directory's size and offset.
+# When a root executable carries such a ZIP holding a package.json app,
+# extract it loose and truncate the binary there, so the patch copy that
+# follows lands on top. Afterwards no ZIP remains for later runs to find.
+invoke_nw_embedded_app_pre_setup() {
+    local exe size tail_len eocd_rel eocd_abs cd_size cd_offset zip_start tmp_zip sig
+    for exe in "$ROOT_DIR"/*; do
+        [ -f "$exe" ] && [ -x "$exe" ] || continue
+        size=$(stat -c%s "$exe" 2>/dev/null) || continue
+        [ "$size" -gt 22 ] || continue
+        tail_len=$size
+        [ "$tail_len" -gt 65557 ] && tail_len=65557
+        eocd_rel=$(tail -c "$tail_len" "$exe" 2>/dev/null | grep -aob $'PK\005\006' | tail -n 1 | cut -d: -f1)
+        [ -n "$eocd_rel" ] || continue
+        eocd_abs=$(( size - tail_len + eocd_rel ))
+        cd_size=$(dd if="$exe" bs=1 skip=$((eocd_abs + 12)) count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
+        cd_offset=$(dd if="$exe" bs=1 skip=$((eocd_abs + 16)) count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
+        [ -n "$cd_size" ] && [ -n "$cd_offset" ] || continue
+        [ "$cd_size" != 4294967295 ] && [ "$cd_offset" != 4294967295 ] || continue
+        zip_start=$(( eocd_abs - cd_size - cd_offset ))
+        [ "$zip_start" -gt 0 ] || continue
+        sig=$(dd if="$exe" bs=1 skip="$zip_start" count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+        [ "$sig" = "504b0304" ] || continue
+        tmp_zip=$(mktemp)
+        TEMP_PATHS+=( "$tmp_zip" )
+        tail -c +$((zip_start + 1)) "$exe" > "$tmp_zip" || continue
+        unzip -l "$tmp_zip" 2>/dev/null | grep -q 'package\.json' || continue
+        echo "[Pre-Setup] Unpacking the app embedded in $(basename "$exe") to loose files (one-time)..."
+        # -n: never overwrite a loose file already there, which may be a
+        # patch applied by hand or an earlier run.
+        unzip -nq "$tmp_zip" -d "$ROOT_DIR" || continue
+        truncate -s "$zip_start" "$exe"
+        echo "[Pre-Setup] NW.js app is loose and ready for patching."
+        return 0
+    done
+    return 0
+}
+
+invoke_nw_embedded_app_pre_setup
+
 # --------------------------------------------------------
 # PRE-SETUP: Ensure SRPG data and patch structure exists
 # Run Steps 1 and 2 BEFORE pulling repo patch to avoid overwriting updates

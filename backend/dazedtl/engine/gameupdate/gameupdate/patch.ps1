@@ -1026,6 +1026,110 @@ function Invoke-SrpgPreSetup {
     }
 }
 
+function Get-AppendedZipStart {
+    <#
+    The offset where a ZIP appended to an exe starts, or $null when the file
+    carries none. The End of Central Directory record at the end names the
+    central directory's size and offset from the ZIP's own start, so the
+    start is what remains once both are taken off its position.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ExePath)
+    $stream = [IO.File]::OpenRead($ExePath)
+    try {
+        $length = $stream.Length
+        if ($length -lt 22) { return $null }
+        $tailLen = [int][Math]::Min($length, [long](22 + 65535))
+        $stream.Position = $length - $tailLen
+        $tail = New-Object byte[] $tailLen
+        $read = 0
+        while ($read -lt $tailLen) {
+            $n = $stream.Read($tail, $read, $tailLen - $read)
+            if ($n -le 0) { break }
+            $read += $n
+        }
+        if ($read -lt $tailLen) { $tailLen = $read }
+        $eocd = -1
+        for ($i = $tailLen - 22; $i -ge 0; $i--) {
+            if ($tail[$i] -eq 0x50 -and $tail[$i + 1] -eq 0x4B -and $tail[$i + 2] -eq 0x05 -and $tail[$i + 3] -eq 0x06) {
+                $commentLen = $tail[$i + 20] + ($tail[$i + 21] -shl 8)
+                if (($length - $tailLen + $i) + 22 + $commentLen -eq $length) { $eocd = $i; break }
+            }
+        }
+        if ($eocd -lt 0) { return $null }
+        $cdSize = [BitConverter]::ToUInt32($tail, $eocd + 12)
+        $cdOffset = [BitConverter]::ToUInt32($tail, $eocd + 16)
+        if ($cdSize -eq 0 -or $cdSize -eq 0xFFFFFFFF -or $cdOffset -eq 0xFFFFFFFF) { return $null }
+        $zipStart = [long]($length - $tailLen + $eocd) - $cdSize - $cdOffset
+        if ($zipStart -le 0) { return $null }
+        $stream.Position = $zipStart
+        $sig = New-Object byte[] 4
+        if ($stream.Read($sig, 0, 4) -lt 4) { return $null }
+        if ($sig[0] -ne 0x50 -or $sig[1] -ne 0x4B -or $sig[2] -ne 0x03 -or $sig[3] -ne 0x04) { return $null }
+        return $zipStart
+    }
+    finally {
+        $stream.Dispose()
+    }
+}
+
+function Invoke-NwEmbeddedAppPreSetup {
+    <#
+    Some NW.js games ship as a runtime exe with the whole app ZIP appended
+    after the PE image. While that embedded package exists NW.js ignores
+    loose files, so patch files copied loose would change nothing. When a
+    root exe carries such a ZIP holding a package.json app, extract it
+    loose (the same originals, now on disk) and truncate the exe at the
+    ZIP, then the patch copy that follows lands on top. Afterwards the
+    exe carries no ZIP, so later runs find nothing to do.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Root)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    foreach ($exe in @(Get-ChildItem -LiteralPath $Root -Filter '*.exe' -File -ErrorAction SilentlyContinue)) {
+        $zipStart = Get-AppendedZipStart -ExePath $exe.FullName
+        if ($null -eq $zipStart) { continue }
+        $tmpZip = (New-GameUpdateTempPath -Kind 'nwapp') + '.zip'
+        $isApp = $false
+        try {
+            $src = [IO.File]::OpenRead($exe.FullName)
+            try {
+                $src.Position = $zipStart
+                $dst = [IO.File]::Create($tmpZip)
+                try { $src.CopyTo($dst) } finally { $dst.Dispose() }
+            }
+            finally { $src.Dispose() }
+            $archive = [IO.Compression.ZipFile]::OpenRead($tmpZip)
+            try {
+                $names = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+                if ($names -contains 'package.json') {
+                    $isApp = $true
+                    Write-Host ('[Pre-Setup] Unpacking the app embedded in {0} to loose files (one-time)...' -f $exe.Name)
+                    $base = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+                    foreach ($entry in $archive.Entries) {
+                        $relative = $entry.FullName.Replace('\', '/')
+                        if (-not $relative -or $relative.EndsWith('/')) { continue }
+                        if ($relative -match '(^|/)\.\.(/|$)') { continue }
+                        $target = [IO.Path]::GetFullPath((Join-Path $base $relative))
+                        if (-not $target.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                        # Never overwrite a loose file already there: it may
+                        # be a patch applied by hand or an earlier run, and
+                        # this unpack must not put the original back over it.
+                        if (Test-Path -LiteralPath $target -PathType Leaf) { continue }
+                        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+                        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
+                    }
+                }
+            }
+            finally { $archive.Dispose() }
+        }
+        finally { Remove-SettledItem -LiteralPath $tmpZip }
+        if (-not $isApp) { continue }
+        $stream = [IO.FileStream]::new($exe.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Write)
+        try { $stream.SetLength($zipStart) } finally { $stream.Dispose() }
+        Write-Host '[Pre-Setup] NW.js app is loose and ready for patching.'
+        return
+    }
+}
+
 function Get-EnvInt {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
@@ -1711,6 +1815,7 @@ try {
 
     Invoke-WolfPreSetup -Root $GameRoot
     Invoke-SrpgPreSetup -Root $GameRoot
+    Invoke-NwEmbeddedAppPreSetup -Root $GameRoot
 
     $stateFile = Join-Path $PatchBundleRoot 'previous_patch_sha.txt'
 
