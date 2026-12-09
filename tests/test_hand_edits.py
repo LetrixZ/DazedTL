@@ -59,9 +59,6 @@ class _Editing(_Guided):
         self.backend.guided_guard = lambda _native, _folder: {}
         self.translation = SimpleNamespace(ready=lambda _project: None)
 
-    def idle(self, isolated_workers=False):
-        self.idled += 1
-
     def checkout_waiting(self, _project_id):
         return ""
 
