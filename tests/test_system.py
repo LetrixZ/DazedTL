@@ -221,12 +221,10 @@ def _assistant_shells(line):
 
 
 class KeepAwakeTests(unittest.TestCase):
-    """The request that holds off idle sleep, which no desktop is asked for."""
+    """The request that holds off idle sleep, with each desktop faked."""
 
     def setUp(self):
-        idle = patch.object(system, "_awake", None)
-        idle.start()
-        self.addCleanup(idle.stop)
+        self.enterContext(patch.object(system, "_awake", None))
 
     def test_windows_counts_the_request_on_the_calling_thread(self):
         calls = []
