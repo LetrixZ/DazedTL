@@ -1103,6 +1103,13 @@ class Jobs:
             for job in self._at_work(project_id, exclude=exclude)
         )
 
+    def working(self):
+        """Whether a worker of this app's is doing work, which keeps the
+        computer awake while it lasts (dazedtl.keep_awake). It reconciles
+        nothing, so a thread besides the request loop may ask it; a previous
+        app's worker still finishing is not counted."""
+        return any(process.poll() is None for process in list(self.processes.values()))
+
     def _at_work(self, project_id, exclude=None):
         """Each of the project's jobs at work, as its record: those with a
         worker of this app, then those a previous app's worker still

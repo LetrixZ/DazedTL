@@ -18,6 +18,7 @@
 - **Runs:** a run's status and buttons show beside the page title and on Lines; Checkpoints lists paid runs; Save diagnostics writes a bug-report file.
 - **Window title:** a game with Forge installed adds its cheats key after your translator name, such as `| Cheats: F10`.
 - **Images:** a picture the game holds as WebP is read and written as the game has it, instead of failing as a broken PNG.
+- **App:** DazedTL keeps the computer awake while it translates, estimates or runs another operation, and lets it sleep once that ends.
 
 - **Translate:** a Lines icon on each file row opens that file in Lines.
 - **Project:** start DazedTL with a game folder path and optional project name to open or create it right away.

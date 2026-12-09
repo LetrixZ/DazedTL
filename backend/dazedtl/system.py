@@ -65,6 +65,16 @@ Processes
 - A worker started from a filtered environment still gets the system
   variables (system_environment): without USERPROFILE and APPDATA the Anthropic
   SDK cannot find a home folder on Windows.
+
+Power
+- Work that outlasts the computer's idle timeout holds it awake through
+  keep_awake until it ends (keep_awake.py). Windows counts the request on the
+  thread that set it, and stops counting when that thread ends; Linux and
+  macOS count it on a child process, started in a process group of its own
+  and ended with this process, so a crash leaves nothing holding the
+  computer. The display may turn off. Windows and macOS hold off idle sleep
+  alone, while Linux holds logind's sleep lock too, since desktops suspend on
+  idle through the same call as an explicit suspend.
 """
 
 import importlib.util
@@ -86,6 +96,7 @@ __all__ = [
     "Process",
     "Reader",
     "held_open",
+    "keep_awake",
     "new_folder",
     "open_read",
     "popen",
@@ -583,6 +594,95 @@ def stop_tree(process, force=False):
         os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
     except ProcessLookupError, PermissionError:
         pass
+
+
+# Power
+
+# What Windows' SetThreadExecutionState takes: the computer stays awake on
+# its own while this thread's rule says ES_SYSTEM_REQUIRED, ES_CONTINUOUS
+# keeps the rule until the thread changes it, and the thread's end ends it.
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+# The child holding the computer awake where that takes one.
+_awake = None
+
+
+def keep_awake(holding, platform=None):
+    """Asks the system not to sleep on its own while *holding*, and lets it
+    sleep again when not. The display may turn off, and where the desktop
+    offers no way to hold it, the work goes on as before.
+
+    *platform* names the platform ("nt", "linux" or "darwin") when not this
+    one. On Windows the request belongs to the calling thread, so one thread
+    holds the computer and releases it; elsewhere it belongs to a child
+    process, started once and stopped on release.
+    """
+    global _awake
+    platform = _platform(platform)
+    if platform == "nt":
+        _execution_state(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if holding else 0))
+        return
+    if holding:
+        if _awake is None or _awake.poll() is not None:
+            _awake = _start_awake(platform)
+        return
+    process, _awake = _awake, None
+    if process is not None and process.poll() is None:
+        stop_tree(process)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            stop_tree(process, force=True)
+
+
+def _platform(platform):
+    if platform is not None:
+        return platform
+    if os.name == "nt":
+        return "nt"
+    return "darwin" if sys.platform == "darwin" else "linux"
+
+
+def _execution_state(flags):
+    """SetThreadExecutionState, whose failure on an older Windows is no
+    reason to stop the work."""
+    import ctypes
+
+    try:
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except AttributeError, OSError:
+        pass
+
+
+def _start_awake(platform):
+    """The child that holds the computer awake, or None where the desktop has
+    none: systemd's idle inhibitor on Linux, caffeinate elsewhere. Both end
+    with this process, so a crash leaves nothing holding the computer."""
+    if platform == "darwin":
+        arguments = ["caffeinate", "-i"]
+    else:
+        arguments = [
+            "systemd-inhibit",
+            "--what=sleep:idle",
+            "--who=DazedTL",
+            "--why=DazedTL is working",
+            # tail ends with this process, releasing the inhibitor with it.
+            "tail",
+            "--pid",
+            str(os.getpid()),
+            "-f",
+            "/dev/null",
+        ]
+    try:
+        return popen(
+            arguments,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            group=True,
+        )
+    except OSError:
+        return None
 
 
 # What workers start from in place of the whole environment, which may hold
