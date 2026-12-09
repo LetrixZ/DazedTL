@@ -138,6 +138,31 @@ class ProjectTests(unittest.TestCase):
         self.projects.rename(project["id"], "x" * NAME_LIMIT)
         self.assertEqual(self.projects.get(project["id"])["name"], "x" * NAME_LIMIT)
 
+    def test_opening_a_project_can_name_it_without_leaking_invalid_names(self):
+        detected = self.game("translation")
+        before = deepcopy(self.projects.data)
+        for invalid in ("", "  \t ", "x" * (NAME_LIMIT + 1)):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    self.projects.open(detected, name=invalid)
+                self.assertEqual(self.projects.data, before)
+                self.assertFalse(self.projects.path.exists())
+        created = self.projects.open(detected, name="  First   Name\n")
+        self.assertEqual(created["name"], "First Name")
+        # Reopening without a name keeps the project's custom name; passing one updates it.
+        self.assertEqual(self.projects.open(detected)["name"], "First Name")
+        saved = self.projects.path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.projects.open(detected, name="")
+        self.assertEqual(self.projects.path.read_bytes(), saved)
+        self.assertEqual(
+            self.projects.open(detected, name="Second Name")["name"], "Second Name"
+        )
+        moved = self.projects.move(
+            created["id"], self.game("elsewhere"), name="Moved Name"
+        )
+        self.assertEqual(moved["name"], "Moved Name")
+
     def test_invalid_navigation_cannot_switch_or_modify_projects(self):
         self.projects.open(self.game("first"), "len")
         before = deepcopy(self.projects.data)
@@ -255,6 +280,14 @@ class LocationTests(unittest.TestCase):
         location.mark(renamed, "f" * 32)
         self.assertTrue(self.locations.holds(self.projects.get(first["id"])))
         self.assertEqual(self.locations.open(renamed)["id"], first["id"])
+
+    def test_opening_a_moved_game_with_a_name_renames_it(self):
+        first = self.locations.open(self.game("first"), name="Initial Title")
+        self.assertEqual(first["name"], "Initial Title")
+        renamed = self.move("first", "renamed")
+        named = self.locations.open(renamed, name="Hero Quest")
+        self.assertEqual(named["id"], first["id"])
+        self.assertEqual(named["name"], "Hero Quest")
 
     def test_a_game_moved_inside_its_old_folder_replaces_an_empty_project_there(self):
         # The user's layout: the game moved into a Game folder inside its old

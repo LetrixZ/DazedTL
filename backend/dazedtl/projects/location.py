@@ -308,7 +308,7 @@ class Locations:
         """Names the open project in its game, unless it names another."""
         keep(project["source"], project["id"], self.known)
 
-    def open(self, root, chosen=None):
+    def open(self, root, chosen=None, name=None):
         """Opens the game at root as the project it belongs to; chosen is the
         recent project picked, whose folder root is. A pick waits for the
         work running now before it moves another project there."""
@@ -326,7 +326,7 @@ class Locations:
             and not (here is not None and self.has_work(here))
         )
         if owner is not None and owner["source"] == detected["source"]:
-            project = self.projects.open(detected, identity=owner["id"])
+            project = self.projects.open(detected, identity=owner["id"], name=name)
         elif (
             moved
             and owner is not None
@@ -334,13 +334,13 @@ class Locations:
             and self._scoped(self.busy, owner["id"])
         ):
             # The game stays its owner's to move once nothing runs.
-            return self.projects.open(detected, identity=chosen["id"])
+            return self.projects.open(detected, identity=chosen["id"], name=name)
         elif moved:
-            project = self._move(owner, detected, here)
+            project = self._move(owner, detected, here, name=name)
         else:
             # The folder's own project, a copy or a game no project names.
             project = self.projects.open(
-                detected, identity=here["id"] if here else None
+                detected, identity=here["id"] if here else None, name=name
             )
         mark(root, project["id"])
         return project
@@ -368,15 +368,15 @@ class Locations:
         mark(root, project_id)
         return moved
 
-    def _move(self, project, detected, here):
+    def _move(self, project, detected, here, name=None):
         if project["source"] == detected["source"]:
-            return self.projects.open(detected, identity=project["id"])
+            return self.projects.open(detected, identity=project["id"], name=name)
         if self._scoped(self.busy, project["id"]):
             raise ValueError(self._scoped(self.waits, project["id"]) or BUSY)
         before = project["source"]
         replaced = (
             here["id"] if here is not None and here["id"] != project["id"] else None
         )
-        moved = self.projects.move(project["id"], detected, replaced)
+        moved = self.projects.move(project["id"], detected, replaced, name=name)
         self.relocate(moved, before)
         return moved

@@ -21,6 +21,7 @@ const { Updates } = require("./updates.cjs");
 const { NotificationSound } = require("./sound.cjs");
 const { sendToPhone } = require("./phone.cjs");
 const { Guide } = require("./guide.cjs");
+const { appArgsFromArgv, parseLaunchArgs } = require("./launch.cjs");
 
 app.setName("DazedTL");
 const appId = "dev.dazedtl.app";
@@ -88,15 +89,54 @@ let window,
   quit = false,
   currentSource = "",
   ready = false,
+  launchListening = false,
   closeTimer,
   closeSerial = 0,
   closeToken = 0;
+/** @type {Promise<any> | null} */
+let initialLaunchPromise = null;
+/** @type {Promise<any>[]} */
+const pendingLaunches = [];
 function trusted(event) {
   if (
     event.sender !== window?.webContents ||
     event.senderFrame !== window.webContents.mainFrame
   )
     throw new Error("Untrusted application request.");
+}
+function recordProjectState(method, result) {
+  const selected =
+    method === "workspace_snapshot"
+      ? result?.application?.project
+      : result?.project;
+  if (selected?.id && selected?.source)
+    projectSources.set(selected.id, selected.source);
+  if (selected?.source) currentSource = selected.source;
+  for (const item of [
+    ...(result?.application?.recent || []),
+    ...(result?.recent || []),
+  ]) {
+    if (item?.id && item?.source) projectSources.set(item.id, item.source);
+  }
+}
+function formatApplicationError(method, error) {
+  const failure =
+    /** @type {{ code?: string, message?: string, details?: unknown }} */ (
+      error
+    );
+  // Coded errors were explained to the user or recorded by the backend;
+  // only unexpected desktop errors need a trail, like backend ones.
+  if (!failure.code)
+    diagnostics.failure("desktop.error", error, {
+      operation: methods.has(method) ? method : "native",
+    });
+  return failure.code
+    ? {
+        code: failure.code,
+        message: failure.message,
+        details: failure.details,
+      }
+    : { code: "internal", message: "The operation could not finish." };
 }
 /**
  * One application operation, for the window and for a remote browser alike.
@@ -124,20 +164,9 @@ async function applicationCall(version, method, params) {
       throw Object.assign(new Error("The app is saving before closing."), {
         code: "validation",
       });
+    if (initialLaunchPromise) await initialLaunchPromise;
     const result = await backend.request(method, params);
-    const selected =
-      method === "workspace_snapshot"
-        ? result?.application?.project
-        : result?.project;
-    if (selected?.id && selected?.source)
-      projectSources.set(selected.id, selected.source);
-    if (selected?.source) currentSource = selected.source;
-    for (const item of [
-      ...(result?.application?.recent || []),
-      ...(result?.recent || []),
-    ]) {
-      if (item?.id && item?.source) projectSources.set(item.id, item.source);
-    }
+    recordProjectState(method, result);
     if (method === "workspace_snapshot")
       running = !!(
         result?.application?.anyRunning ?? result?.application?.running
@@ -174,26 +203,10 @@ async function applicationCall(version, method, params) {
     }
     return { version: protocol.version, ok: true, value: result };
   } catch (error) {
-    const failure =
-      /** @type {{ code?: string, message?: string, details?: unknown }} */ (
-        error
-      );
-    // Coded errors were explained to the user or recorded by the backend;
-    // only unexpected desktop errors need a trail, like backend ones.
-    if (!failure.code)
-      diagnostics.failure("desktop.error", error, {
-        operation: methods.has(method) ? method : "native",
-      });
     return {
       version: protocol.version,
       ok: false,
-      error: failure.code
-        ? {
-            code: failure.code,
-            message: failure.message,
-            details: failure.details,
-          }
-        : { code: "internal", message: "The operation could not finish." },
+      error: formatApplicationError(method, error),
     };
   }
 }
@@ -237,9 +250,29 @@ async function closeProblem(message, token) {
   }
 }
 if (!app.requestSingleInstanceLock()) app.exit(0);
-app.on("second-instance", () => {
-  window?.show();
-  window?.focus();
+app.on("second-instance", (_event, commandLine, workingDirectory) => {
+  if (window && !window.isDestroyed()) {
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  }
+  const cwd = workingDirectory || process.cwd();
+  const next = parseLaunchArgs(
+    appArgsFromArgv(commandLine, app.getAppPath(), cwd, app.isPackaged),
+    cwd,
+  );
+  if (next.error || next.folder) {
+    const request = next.error
+      ? { kind: "open", error: next.error }
+      : {
+          kind: "open",
+          source: next.folder,
+          ...(next.name !== undefined ? { name: next.name } : {}),
+        };
+    if (launchListening && window && !window.isDestroyed())
+      window.webContents.send("dazedtl:launch", request);
+    else pendingLaunches.push(Promise.resolve(request));
+  }
 });
 app.on("before-quit", (event) => {
   // finishClose ends with app.exit, which skips this event. Any other quit,
@@ -408,6 +441,51 @@ app
       (message) => window?.webContents.send("dazedtl:stopped", message),
       diagnostics,
     );
+    const initialLaunch = parseLaunchArgs(
+      appArgsFromArgv(
+        process.argv,
+        app.getAppPath(),
+        process.cwd(),
+        app.isPackaged,
+      ),
+      process.cwd(),
+    );
+    if (initialLaunch.error) {
+      const opening = Promise.resolve({
+        kind: "opened",
+        error: initialLaunch.error,
+      });
+      initialLaunchPromise = opening;
+      pendingLaunches.push(opening);
+    } else if (initialLaunch.folder) {
+      const opening = backend
+        .request("open_project", {
+          source: initialLaunch.folder,
+          ...(initialLaunch.name !== undefined
+            ? { name: initialLaunch.name }
+            : {}),
+        })
+        .then((result) => {
+          recordProjectState("open_project", result);
+          return {
+            kind: "opened",
+            projectId: result?.project?.id ?? null,
+            askMethod: !!(
+              result?.project &&
+              !result.project.method &&
+              result.project.available
+            ),
+          };
+        })
+        .catch((error) => ({
+          kind: "opened",
+          error:
+            formatApplicationError("open_project", error).message ||
+            "The project could not be opened.",
+        }));
+      initialLaunchPromise = opening;
+      pendingLaunches.push(opening);
+    }
     const recovery = rendererRecovery(window, {
       diagnostics,
       dialog,
@@ -415,6 +493,7 @@ app
       closing: () => closing || quit,
       beforeReload: () => {
         ready = false;
+        launchListening = false;
       },
     });
     window.webContents.on(
@@ -470,6 +549,12 @@ app
     ipcMain.handle("dazedtl:ready", (event) => {
       trusted(event);
       ready = true;
+    });
+    ipcMain.handle("dazedtl:launch-consume", async (event) => {
+      trusted(event);
+      launchListening = true;
+      const items = pendingLaunches.splice(0);
+      return await Promise.all(items);
     });
     ipcMain.handle("dazedtl:copy-text", async (event, text) => {
       trusted(event);

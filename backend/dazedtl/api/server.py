@@ -34,7 +34,7 @@ from dazedtl.plugins.service import receipt_label
 from dazedtl.projects import location
 from dazedtl.projects.languages import ProjectLanguages
 from dazedtl.projects.location import Locations, RecentFolders
-from dazedtl.projects.store import Projects, working_method
+from dazedtl.projects.store import Projects, project_name, working_method
 from dazedtl.settings import language_pair, preferences
 from dazedtl.settings.store import Settings
 from dazedtl.storage import WorkspaceLock
@@ -1006,10 +1006,11 @@ class Application:
         self.projects.get(project_id)
         return self.assistant_tasks.dismiss(project_id, kind)
 
-    def open_project(self, source):
+    def open_project(self, source, name=None):
+        clean_name = project_name(name) if name is not None else None
         root = self.game_folder(source)
         with reading_game(root):
-            self.languages.keep(self.locations.open(root))
+            self.languages.keep(self.locations.open(root, name=clean_name))
             self.sync_game_update()
             return self.state()
 

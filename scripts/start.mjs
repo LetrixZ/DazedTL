@@ -21,6 +21,10 @@ import { shortcuts, desktopEntry } from "./shortcuts.mjs";
 import { applyPending } from "./update.mjs";
 import { runCopy } from "./run-copy.mjs";
 
+const { parseLaunchArgs } = createRequire(import.meta.url)(
+  "../app/electron/launch.cjs",
+);
+
 const args = process.argv.slice(2);
 const detach = args.includes("--detach");
 const after = args.indexOf("--after");
@@ -30,6 +34,11 @@ const forward = args.filter(
     value !== "--detach" &&
     (after < 0 || (index !== after && index !== after + 1)),
 );
+const usage = [
+  "Usage: node scripts/start.mjs [--offline] [<folder> [<name>]] [--folder <folder>] [--name <name>]",
+  "",
+  "Opens DazedTL, optionally opening or creating a project for <folder> with <name>.",
+].join("\n");
 
 const alive = (pid) => {
   try {
@@ -70,11 +79,14 @@ function lock() {
   return null;
 }
 
+const quoteWindows = (value) =>
+  /[\s"&|<>^()]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+
 /**
  * Hands over to the START launcher that an update just installed, so a
  * release's own setup and runtime pins apply from its first start.
  */
-function restart() {
+function restart(forwarded) {
   const result =
     process.platform === "win32"
       ? spawnSync(
@@ -83,11 +95,11 @@ function restart() {
             "/d",
             "/s",
             "/c",
-            `""${path.join(root, "START.bat")}" ${forward.join(" ")}"`,
+            `""${path.join(root, "START.bat")}" ${forwarded.map(quoteWindows).join(" ")}"`,
           ],
           { cwd: root, stdio: "inherit", windowsVerbatimArguments: true },
         )
-      : spawnSync("bash", [path.join(root, "START.sh"), ...forward], {
+      : spawnSync("bash", [path.join(root, "START.sh"), ...forwarded], {
           cwd: root,
           stdio: "inherit",
         });
@@ -175,6 +187,27 @@ const title = () => {
 
 async function launch() {
   title();
+  if (forward.includes("--help") || forward.includes("-h")) {
+    console.log(usage);
+    return 0;
+  }
+  const parsed = parseLaunchArgs(forward, process.cwd());
+  if (parsed.error) throw new Error(parsed.error);
+  if (
+    parsed.folder &&
+    !fs.statSync(parsed.folder, { throwIfNoEntry: false })?.isDirectory()
+  )
+    throw new Error(`Choose an existing game folder: ${parsed.folder}`);
+  const electronArgs = [
+    ...parsed.passthrough,
+    ...(parsed.folder ? [`--folder=${parsed.folder}`] : []),
+    ...(parsed.name !== undefined ? [`--name=${parsed.name}`] : []),
+  ];
+  const reexecArgs = [
+    ...(detach ? ["--detach"] : []),
+    ...(waitFor ? ["--after", String(waitFor)] : []),
+    ...electronArgs,
+  ];
   if (process.platform === "win32")
     // Extracting a downloaded ZIP marks every file as from the internet, so
     // Windows would ask "The publisher could not be verified" before each
@@ -200,7 +233,7 @@ async function launch() {
   if (swap?.ok) {
     console.log(`DazedTL is now version ${swap.version}.`);
     release();
-    return restart();
+    return restart(electronArgs);
   }
   if (swap)
     console.error(
@@ -214,7 +247,7 @@ async function launch() {
     return (
       spawnSync(
         process.execPath,
-        [path.join(run.checkout, "scripts", "start.mjs"), ...args],
+        [path.join(run.checkout, "scripts", "start.mjs"), ...reexecArgs],
         { cwd: run.checkout, stdio: "inherit" },
       ).status ?? 1
     );
@@ -260,7 +293,7 @@ async function launch() {
     .filter(Boolean)
     .join(path.delimiter);
   if (!detach) {
-    const child = spawn(electron, [folder, ...forward], {
+    const child = spawn(electron, [folder, ...electronArgs], {
       cwd: root,
       env,
       stdio: "inherit",
@@ -278,7 +311,7 @@ async function launch() {
     `dazedtl-${crypto.createHash("sha256").update(root).digest("hex").slice(0, 12)}.log`,
   );
   const output = fs.openSync(log, "w");
-  const child = spawn(electron, [folder, ...forward], {
+  const child = spawn(electron, [folder, ...electronArgs], {
     cwd: root,
     env: { ...env, DAZEDTL_LAUNCH_SIGNAL: "1" },
     detached: true,

@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
+import type { LaunchRequest } from "../api/transport";
 import { flushDrafts } from "../state/leaveGuards";
 import { useAction } from "../state/useAction";
 import type { GuidedStep, Screen, TranslationMethod } from "../api/contracts";
@@ -121,17 +122,49 @@ export default function App() {
     ready.current = true;
     window.dazedtl.ready().catch(reportReady);
   }, [loaded]);
+  const openProjectFolder = async (source: string, name?: string) => {
+    await flushDrafts();
+    const opened = await api.open(source, name);
+    application.pinProject(opened.project?.id ?? null);
+    await application.settle();
+    application.navigate("project");
+    setAskMethod(true);
+  };
   const open = () =>
     action.run(async () => {
       const source = await choose.folder("Open a game");
-      if (!source) return;
-      await flushDrafts();
-      const opened = await api.open(source);
-      application.pinProject(opened.project?.id ?? null);
-      await application.settle();
-      application.navigate("project");
-      setAskMethod(true);
+      if (source) await openProjectFolder(source);
     });
+  const handleLaunch = useEffectEvent((request: LaunchRequest) => {
+    if (request.kind === "opened") {
+      if (request.error) {
+        action.report(new Error(request.error));
+        return;
+      }
+      if (
+        request.projectId &&
+        application.snapshot?.application.project?.id !== request.projectId
+      )
+        application.pinProject(request.projectId);
+      if (request.askMethod) setAskMethod(true);
+      return;
+    }
+    void action.run(async () => {
+      if (request.error) throw new Error(request.error);
+      if (!request.source) throw new Error("Choose a game folder.");
+      await openProjectFolder(request.source, request.name);
+    });
+  });
+  useEffect(() => {
+    const unsubscribe = window.dazedtl.launch.on(handleLaunch);
+    void window.dazedtl.launch
+      .consume()
+      .then((requests) => {
+        for (const request of requests) handleLaunch(request);
+      })
+      .catch(reportReady);
+    return unsubscribe;
+  }, []);
   const select = (id: string) =>
     action.run(async () => {
       await flushDrafts();

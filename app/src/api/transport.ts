@@ -83,6 +83,14 @@ export type ReleaseNotes = {
 };
 /** The open game a shared report names, which DazedTL fills in. */
 export type ReportContext = { game?: string; engine?: string; mode?: string };
+export type LaunchRequest =
+  | {
+      kind: "opened";
+      projectId?: string | null;
+      askMethod?: boolean;
+      error?: string;
+    }
+  | { kind: "open"; source?: string; name?: string; error?: string };
 declare global {
   interface Window {
     dazedtl: {
@@ -92,6 +100,10 @@ declare global {
       home: string;
       call(version: string, method: string, params: object): Promise<Envelope>;
       ready(): Promise<void>;
+      launch: {
+        consume(): Promise<LaunchRequest[]>;
+        on(handler: (request: LaunchRequest) => void): () => void;
+      };
       copyDiagnostics(): Promise<void>;
       /** Copies a bug report naming the open game, its engine and mode. */
       copyProblemReport(context: ReportContext): Promise<void>;

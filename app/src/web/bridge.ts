@@ -212,6 +212,10 @@ const bridge: Window["dazedtl"] = {
   home: "",
   call: (version, method, params) => post("rpc", { version, method, params }),
   ready: async () => {},
+  launch: {
+    consume: async () => [],
+    on: () => () => {},
+  },
   copyText,
   copyDiagnostics: async () => {
     await copyText(await native<string>("copy-diagnostics", []));

@@ -1,4 +1,5 @@
 const { spawn } = require("node:child_process");
+const { stripLaunchArgs } = require("./launch.cjs");
 const { createInterface } = require("node:readline");
 const path = require("node:path");
 const fs = require("node:fs");
@@ -256,13 +257,12 @@ class Updates {
    * opens its own console on Windows to show progress.
    */
   relaunch() {
-    // Keep the switches DazedTL was started with, such as --offline. The
-    // Windows command line takes only those that need no quoting.
-    const args = process.argv
-      .slice(2)
-      .filter(
-        (arg) => process.platform !== "win32" || /^[\w=:.,/-]+$/.test(arg),
-      );
+    // Keep the switches DazedTL was started with, such as --offline, while
+    // dropping one-shot project folder/name arguments. The Windows command
+    // line takes only those that need no quoting.
+    const args = stripLaunchArgs(process.argv.slice(2)).filter(
+      (arg) => process.platform !== "win32" || /^[\w=:.,/-]+$/.test(arg),
+    );
     const options = {
       cwd: this.root,
       detached: true,

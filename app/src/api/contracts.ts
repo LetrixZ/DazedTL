@@ -4447,6 +4447,7 @@ export type Rechecked = {
 
 export type OpenProjectRequest = {
   source: string;
+  name?: string | null;
 };
 
 export type SnapshotRequest = {

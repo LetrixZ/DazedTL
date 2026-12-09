@@ -247,7 +247,8 @@ export const api = {
   recheck: (project_id: string) => request("workspace_recheck", { project_id }),
   dismissAssistantTask: (project_id: string, kind: AssistantTaskKind) =>
     request("assistant_task_dismiss", { project_id, kind }),
-  open: (source: string) => request("open_project", { source }),
+  open: (source: string, name?: string) =>
+    request("open_project", name !== undefined ? { source, name } : { source }),
   select: (project_id: string) => request("select_project", { project_id }),
   locate: (project_id: string, source: string) =>
     request("locate_project", { project_id, source }),

@@ -24,9 +24,9 @@ Wherever it runs, open the game folder in it and give it access to the DazedTL f
 
 ## How it works
 
-- **Projects.** Each game folder you open is a project: click **Open a game** on the Project page.
-  **Rename** on its page names the project, so a game opened from a folder such as `translation` is still told apart; the folder keeps its own name.
-  A game whose folder you move or rename keeps its project; open it from its new folder.
+- **Projects.** Each game folder is a project: click **Open a game**, or start DazedTL with `<folder>` (`--name <name>` to name it).
+  **Rename** names the project without changing the folder, so games from folders such as `translation` stay distinct.
+  A moved or renamed game folder keeps its project; open it from its new folder.
 - **Three methods.** A new game asks how to translate it: [Guided steps](#guided-steps) for RPG Maker MV, MZ and VX Ace, [Assistant-led](#assistant-led) or [Manual](#manual) for any game; see [Choosing a method](#choosing-a-method).
   **Change method** on the Project page switches later and keeps your work.
 - **Assistant tasks.** Some steps copy a task for your assistant.

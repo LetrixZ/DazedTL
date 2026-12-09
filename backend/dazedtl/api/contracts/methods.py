@@ -782,6 +782,7 @@ class Rechecked(TypedDict):
 
 class OpenProjectRequest(TypedDict):
     source: str
+    name: NotRequired[str | None]
 
 
 class SnapshotRequest(TypedDict):

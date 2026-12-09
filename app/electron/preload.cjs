@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld("dazedtl", {
   call: (version, method, params = {}) =>
     invoke("dazedtl:call", version, method, params),
   ready: () => invoke("dazedtl:ready"),
+  launch: {
+    consume: () => invoke("dazedtl:launch-consume"),
+    on: (handler) => {
+      const listener = (_event, request) => handler(request);
+      ipcRenderer.on("dazedtl:launch", listener);
+      return () => ipcRenderer.removeListener("dazedtl:launch", listener);
+    },
+  },
   copyText: (text) => invoke("dazedtl:copy-text", text),
   copyDiagnostics: () => invoke("dazedtl:copy-diagnostics"),
   copyProblemReport: (context) =>

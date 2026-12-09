@@ -221,19 +221,20 @@ class Projects:
         """The project registered at source (registered_at)."""
         return registered_at((data or self.data)["projects"], source)
 
-    def open(self, detected, method="translation", identity=None):
+    def open(self, detected, method="translation", identity=None, name=None):
         """Opens the game detected, as the project identity when given, else
         as the project registered at its folder or a new one; projects/location
         decides which project a folder is."""
         if method not in METHODS:
             raise ValueError("Choose a supported translation project.")
+        clean_name = project_name(name) if name is not None else None
         source = str(Path(detected["source"]).resolve())
         data = deepcopy(self.data)
         project = self._get(data, identity) if identity else self.at(source, data)
         if not project:
             project = {
                 "id": uuid.uuid4().hex,
-                "name": Path(source).name,
+                "name": clean_name or Path(source).name,
                 "source": source,
                 "engine": detected["engine"],
                 "method": method,
@@ -241,20 +242,26 @@ class Projects:
                 "phase": "database",
             }
             data["projects"].append(project)
+        elif clean_name is not None:
+            project["name"] = clean_name
         # Reopening a game does not infer a different method from the screen.
         project["engine"] = engine(project, detected)
         return self._select(data, project)
 
-    def move(self, project_id, detected, replaced=None):
+    def move(self, project_id, detected, replaced=None, name=None):
         """Records that the project's game is now at the folder detected, and
         opens it there. A project replaced, one made for that folder before
         the move with no work of its own, is hidden, never deleted: its
-        records keep their owner. The project keeps its name; a game moved
-        into a folder inside its old one would otherwise take that folder's."""
+        records keep their owner. The project keeps its name unless a new one
+        is given; a game moved into a folder inside its old one would
+        otherwise take that folder's."""
+        clean_name = project_name(name) if name is not None else None
         data = deepcopy(self.data)
         project = self._get(data, project_id)
         project["source"] = str(Path(detected["source"]).resolve())
         project["engine"] = engine(project, detected)
+        if clean_name is not None:
+            project["name"] = clean_name
         if replaced:
             self._get(data, replaced)["hidden"] = True
         return self._select(data, project)
