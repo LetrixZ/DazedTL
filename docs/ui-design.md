@@ -60,7 +60,7 @@ Every literal font size, weight, color, spacing step and radius lives in [tokens
 - Color: teal-tinted neutrals with a cyan-green accent, and done marks in leaf green, so finished never looks selected.
   Accent marks interactive text, focus and what is current; accent strong sits under white text on the one primary button; accent subtle marks selected surfaces.
   Green, amber and red mark status, always with text or an icon; image canvases keep their own `--color-canvas-*` and `--color-mark-*`, since they draw over game images.
-- Brand: the dazed cat appears only as the teal window icon and its accent outline in the top bar and the Project page's welcome row.
+- Brand: the dazed cat appears only as the teal window/tab icon and its accent outline in the top bar and the Project page's welcome row.
   The outline is [CatMark](../app/src/ui/CatMark.tsx): its sparkles twinkle and X eyes turn for one loop when it appears and while it is pointed at, never otherwise, and it stays still under reduced motion.
 - Icons appear in navigation, on actions that leave the app, on menus and disclosures, and on Add; other actions are text only.
 - Footers start with Back and end with Continue; the task's own action sits just left of Continue and is the primary until the task is done, then Continue is, so each screen has one primary.

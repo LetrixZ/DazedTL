@@ -6,7 +6,7 @@ import type {
   TranslationJob,
   WorkspaceSnapshot,
 } from "../app/src/api/contracts.ts";
-import { WorkAlerts } from "../app/src/app/workAlerts.ts";
+import { WorkAlerts, waitsOnUser } from "../app/src/app/workAlerts.ts";
 import { claimAlert } from "../app/src/app/notifications.ts";
 
 const project = (method: "guided" | "len") => ({
@@ -331,4 +331,131 @@ test("WorkAlerts observes background activity and claimAlert deduplicates keys",
       value: previous,
     });
   }
+});
+
+test("waitsOnUser marks only an open project with work waiting on the user", () => {
+  const len = (
+    progress: { phases: Record<string, string>; blocker: string } | null,
+    jobs: Partial<TranslationJob>[] = [],
+    available = true,
+  ) =>
+    ({
+      application: { project: { ...project("len"), available } },
+      assistantTasks: [],
+      guided: null,
+      translation: progress && {
+        projectId: "game",
+        jobs,
+        lifecycle: {},
+        progress: {
+          updated_at: "2026-10-12T10:00:00.000Z",
+          ...progress,
+          next_action: "",
+        },
+      },
+    }) as unknown as WorkspaceSnapshot;
+  const blocks = {
+    phases: { translation: "active" },
+    blocker: "Check honorifics",
+  };
+  const works = { phases: { translation: "active" }, blocker: "" };
+  const finished = {
+    phases: Object.fromEntries(
+      [
+        "preparation",
+        "extraction",
+        "translation",
+        "images",
+        "injection",
+        "qa",
+        "patch",
+      ].map((phase) => [phase, "complete"]),
+    ),
+    blocker: "",
+  };
+  const quote = {
+    id: "api",
+    kind: "translation" as const,
+    mode: "live" as const,
+    label: "API run",
+    status: "ready",
+    approved: false,
+    quote: { cost: 1 } as TranslationJob["quote"],
+    created: "2026-10-12T11:00:00.000Z",
+  };
+  // A helper's step still running is not the user's turn.
+  assert.equal(waitsOnUser(len(works)), false);
+  assert.equal(waitsOnUser(len(null)), false);
+  assert.equal(waitsOnUser(len(blocks)), true);
+  // A worker that stopped waits for the user to copy the prompt again.
+  const stopped = len(works);
+  Object.assign(stopped.translation!, {
+    assistantStopped: { phase: "translation", reason: "It refused Map012" },
+  });
+  assert.equal(waitsOnUser(stopped), true);
+  assert.equal(waitsOnUser(len(blocks, [], false)), false);
+  assert.equal(waitsOnUser(len(works, [quote])), true);
+  // A Manual project's estimate waits on the same approval.
+  const manual = {
+    ...len(works, [quote]),
+    application: { project: { ...project("len"), method: "manual" } },
+  } as unknown as WorkspaceSnapshot;
+  assert.equal(waitsOnUser(manual), true);
+  // The translation is finished, so nothing waits, though it was announced.
+  assert.equal(waitsOnUser(len(finished)), false);
+
+  const run = (status: string): Partial<Job> => ({
+    id: "maps",
+    status,
+    mode: "translate",
+  });
+  const guided = (
+    runs: Partial<Job>[] = [],
+    questions: { id: string; choice: string }[] = [],
+    applied = false,
+  ) =>
+    ({
+      application: { project: project("guided") },
+      assistantTasks: [],
+      translation: { projectId: "game", jobs: [], lifecycle: {} },
+      guided: {
+        projectId: "game",
+        runs,
+        operations: [],
+        estimates: {},
+        phaseRuns: {},
+        readiness: { qa: { current: true, applied, questions } },
+      },
+    }) as unknown as WorkspaceSnapshot;
+  assert.equal(waitsOnUser(guided([run("running")])), false);
+  assert.equal(waitsOnUser(guided([run("waiting")])), true);
+  assert.equal(waitsOnUser(guided([], [{ id: "q1", choice: "" }])), true);
+  assert.equal(
+    waitsOnUser(guided([], [{ id: "q1", choice: "Keep it" }])),
+    false,
+  );
+  // Copying the answer holds the question's line until it is applied.
+  assert.equal(
+    waitsOnUser(guided([], [{ id: "q1", choice: "" }], true)),
+    false,
+  );
+
+  // Another game's turn marks its own tab, so it lights nothing here.
+  const elsewhere = {
+    ...guided(),
+    application: {
+      project: project("guided"),
+      activity: [
+        {
+          projectId: "bg",
+          name: "Background Game",
+          method: "len",
+          jobs: [],
+          progress: { phase: "qa", blocker: "Check honorifics", done: false },
+          assistantTasks: [],
+        },
+      ],
+    },
+  } as unknown as WorkspaceSnapshot;
+  assert.equal(waitsOnUser(elsewhere), false);
 });

@@ -55,6 +55,8 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { LanguagesProvider } from "./LanguagesProvider";
 import { OriginalRecordProvider } from "../ui/OriginalRecord";
 import { updateAttention, useUpdates } from "./updates";
+import { waitsOnUser } from "./workAlerts";
+import { applyTabMark } from "./tabMark";
 
 const workspaces: readonly Screen[] = ["guided", "manual", "translation"];
 
@@ -86,9 +88,10 @@ export default function App() {
   const [intent, setIntent] = useState<GuidedIntent | null>(null);
   const project = state?.project;
   const projectName = project?.name ?? "";
+  const waiting = !!application.snapshot && waitsOnUser(application.snapshot);
   useEffect(() => {
-    document.title = projectName ? `${projectName} — DazedTL` : "DazedTL";
-  }, [projectName]);
+    applyTabMark(projectName, waiting);
+  }, [projectName, waiting]);
   // Compare stays mounted after its first visit too, keeping each tab's
   // choices and results while another page shows; each game starts fresh.
   const [compareOpened, setCompareOpened] = useState(false);
