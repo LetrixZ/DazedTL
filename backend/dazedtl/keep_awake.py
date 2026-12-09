@@ -1,4 +1,4 @@
-"""Keeps the computer awake while DazedTL has work of its own.
+"""Keeps the computer awake while DazedTL is running work.
 
 A Live translation, an estimate, a restore or a patch build takes long enough
 to outlast the computer's idle timeout, and a sleeping computer stops the
@@ -6,11 +6,10 @@ workers doing it: their provider connections drop, and a run's next check
 waits for the computer to wake. So while one of them is at work, the keeper
 asks the system not to sleep on its own, and lets it once the work ends.
 
-Waiting on a provider's Batch is not work of its own. The Batch goes on at the
-provider while the computer sleeps, and the monitor's next check collects its
-results, so a run that only waits holds nothing.
+Waiting on a provider's Batch is not work: the Batch goes on at the provider,
+and the monitor's next check collects its results (Application.at_work).
 
-The keeper asks `working()` every few seconds, and the platform layer says how
+The keeper asks `at_work()` every few seconds, and the platform layer says how
 each desktop is asked (system.keep_awake). A question that fails keeps the
 answer the last one gave: a read that broke says nothing about the work.
 """
@@ -21,11 +20,11 @@ from dazedtl import system
 
 
 class KeepAwake:
-    def __init__(self, working, interval=5.0, failure=None):
-        """`working()` answers whether the app has work of its own now, and
+    def __init__(self, at_work, interval=5.0, failure=None):
+        """`at_work()` answers whether the app is running work now, and
         `failure(error, "keep_awake")` records the first question that
         raised."""
-        self.working = working
+        self.at_work = at_work
         self.interval = interval
         self.failure = failure or (lambda *_args: None)
         self.stopping = threading.Event()
@@ -37,7 +36,7 @@ class KeepAwake:
         self._change = threading.Lock()
 
     def start(self):
-        """Asks `working()` from a thread of its own, off the request loop."""
+        """Asks `at_work()` from a thread of its own, off the request loop."""
         if self.thread is None:
             self.thread = threading.Thread(
                 target=self._run, name="keep-awake", daemon=True
@@ -50,13 +49,13 @@ class KeepAwake:
             self.stopping.wait(self.interval)
 
     def check(self):
-        """Holds or releases the computer as `working()` now answers. The
+        """Holds or releases the computer as `at_work()` now answers. The
         keeper's thread asks this, and a test asks it directly."""
         if self.stopping.is_set():
             working = False
         else:
             try:
-                working = bool(self.working())
+                working = bool(self.at_work())
             except Exception as error:  # noqa: BLE001
                 if not self._reported:
                     self._reported = True

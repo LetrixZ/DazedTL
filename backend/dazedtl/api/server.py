@@ -174,15 +174,14 @@ class Application:
         # Work that outlasts the computer's idle timeout holds it awake until
         # it ends, so a run of hours is never cut short by sleep (KeepAwake);
         # the server starts the keeper's thread.
-        self.awake = KeepAwake(self.working, failure=self.failure)
+        self.awake = KeepAwake(self.at_work, failure=self.failure)
 
-    def working(self):
-        """Whether the app has work of its own, which keeps the computer awake
+    def at_work(self):
+        """Whether the app is running work now, which keeps the computer awake
         while it lasts (KeepAwake): a job's worker, a native run or tool
         operation, or an Image Manager scan. Waiting for a provider's Batch is
-        not work of its own: it goes on at the provider while the computer
-        sleeps, and the monitor's next check collects its results
-        (batch_monitor)."""
+        not work: it goes on at the provider while the computer sleeps, and the
+        monitor's next check collects its results (batch_monitor)."""
         return (
             self.translation.jobs.working()
             or self.backend.running()
