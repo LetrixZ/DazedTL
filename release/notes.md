@@ -20,6 +20,7 @@
 - **Images:** a picture the game holds as WebP is read and written as the game has it, instead of failing as a broken PNG.
 
 - **Translate:** a Lines icon on each file row opens that file in Lines.
+- **Project:** start DazedTL with a game folder path and optional project name to open or create it right away.
 
 ### Changed
 
