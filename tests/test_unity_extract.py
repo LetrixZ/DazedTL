@@ -366,6 +366,7 @@ class UnityExtractTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=False,
                 env=env,
                 cwd=str(ROOT / "backend"),
