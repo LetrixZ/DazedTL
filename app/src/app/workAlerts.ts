@@ -150,9 +150,17 @@ function userWork(snapshot: WorkspaceSnapshot, projectId: string): Work[] {
   ];
 }
 
+/** One thing a project waits on, and whether it only reports work that ended. */
+interface Need {
+  /** What notifications say about it. */
+  text: string;
+  /** It has nothing left for the user to do, so the tab's mark leaves it out. */
+  outcome?: boolean;
+}
+
 /** What waits on the user while nobody in the app works on it, by key. */
 function needs(snapshot: WorkspaceSnapshot, projectId: string) {
-  const found = new Map<string, string>();
+  const found = new Map<string, Need>();
   const translation =
     snapshot.translation?.projectId === projectId ? snapshot.translation : null;
   if (snapshot.application.project?.method === "len" && translation) {
@@ -166,21 +174,25 @@ function needs(snapshot: WorkspaceSnapshot, projectId: string) {
       !!guided && finalCheckOpen(guided),
       stop,
     );
-    if (stop) found.set(`stopped:${stop.phase}:${stop.reason}`, stopLine(stop));
+    if (stop)
+      found.set(`stopped:${stop.phase}:${stop.reason}`, {
+        text: stopLine(stop),
+      });
     else if (state === "blocked")
-      found.set(
-        `blocked:${progress!.blocker}`,
-        `Your assistant needs you: ${progress!.blocker}`,
-      );
+      found.set(`blocked:${progress!.blocker}`, {
+        text: `Your assistant needs you: ${progress!.blocker}`,
+      });
     if (state === "done")
-      found.set("done", "Your assistant finished the translation");
+      found.set("done", {
+        text: "Your assistant finished the translation",
+        outcome: true,
+      });
     for (const job of attemptJobs(translation))
       if (job.kind === "translation" && approvableQuote(job))
         if (!estimateOutdated(job))
-          found.set(
-            `quote:${job.id}`,
-            "An API estimate waits for your approval",
-          );
+          found.set(`quote:${job.id}`, {
+            text: "An API estimate waits for your approval",
+          });
   }
   const qa =
     snapshot.guided?.projectId === projectId
@@ -188,7 +200,7 @@ function needs(snapshot: WorkspaceSnapshot, projectId: string) {
       : null;
   if (qa?.current && !qa.applied)
     for (const question of qa.questions)
-      if (!question.choice) found.set(`qa:${question.id}`, "");
+      if (!question.choice) found.set(`qa:${question.id}`, { text: "" });
   return found;
 }
 
@@ -224,21 +236,41 @@ function activityWork(entry: ProjectActivity): Work[] {
 }
 
 function activityNeeds(entry: ProjectActivity) {
-  const found = new Map<string, string>();
+  const found = new Map<string, Need>();
   if (entry.method === "len" && entry.progress) {
     if (entry.progress.blocker)
-      found.set(
-        `blocked:${entry.progress.blocker}`,
-        `Your assistant needs you: ${entry.progress.blocker}`,
-      );
+      found.set(`blocked:${entry.progress.blocker}`, {
+        text: `Your assistant needs you: ${entry.progress.blocker}`,
+      });
     else if (entry.progress.done)
-      found.set("done", "Your assistant finished the translation");
+      found.set("done", {
+        text: "Your assistant finished the translation",
+        outcome: true,
+      });
   }
   for (const job of entry.jobs) {
     if (job.awaitingQuote)
-      found.set(`quote:${job.id}`, "An API estimate waits for your approval");
+      found.set(`quote:${job.id}`, {
+        text: "An API estimate waits for your approval",
+      });
   }
   return found;
+}
+
+/**
+ * Whether the open project waits on the user right now, which marks its tab:
+ * what alerts call the user back for, less work that only ended, since that
+ * leaves nothing to do and would keep the mark lit. A run that waits for a
+ * cost or name approval counts, as the alert for it would.
+ */
+export function waitsOnUser(snapshot: WorkspaceSnapshot): boolean {
+  const project = snapshot.application.project;
+  if (!project?.available) return false;
+  for (const need of needs(snapshot, project.id).values())
+    if (!need.outcome) return true;
+  return userWork(snapshot, project.id).some(
+    (item) => item.phase === "waiting" && !item.silentWait,
+  );
 }
 
 /** How a stretch of work ended: its problems, then the step it ended with. */
@@ -260,7 +292,7 @@ class ProjectAlertTracker {
     projectId: string,
     title: string,
     items: Work[],
-    found: Map<string, string>,
+    found: Map<string, Need>,
     sources: AssistantSources,
     now: number,
   ): WorkAlert | null {
@@ -311,9 +343,9 @@ class ProjectAlertTracker {
       (key) => key.startsWith("qa:") && !this.needs.has(key),
     ).length;
     if (!fresh) {
-      for (const [key, text] of found)
-        if (text && !this.needs.has(key)) {
-          first.push(text);
+      for (const [key, need] of found)
+        if (need.text && !this.needs.has(key)) {
+          first.push(need.text);
           triggerKeys.push(`need:${key}`);
         }
       if (questions) {
