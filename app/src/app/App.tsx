@@ -88,10 +88,10 @@ export default function App() {
   const [intent, setIntent] = useState<GuidedIntent | null>(null);
   const project = state?.project;
   const projectName = project?.name ?? "";
-  const snapshot = application.snapshot;
+  const waiting = !!application.snapshot && waitsOnUser(application.snapshot);
   useEffect(() => {
-    applyTabMark(projectName, !!snapshot && waitsOnUser(snapshot));
-  }, [projectName, snapshot]);
+    applyTabMark(projectName, waiting);
+  }, [projectName, waiting]);
   // Compare stays mounted after its first visit too, keeping each tab's
   // choices and results while another page shows; each game starts fresh.
   const [compareOpened, setCompareOpened] = useState(false);

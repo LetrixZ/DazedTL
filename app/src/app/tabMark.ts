@@ -1,9 +1,9 @@
-import icon from "../assets/brand/app-icon.png?inline";
+import icon from "../assets/brand/window-icon.png?inline";
 
 // Several Remote UI tabs can be open on one window's games, each on its own
 // project. This marks the tab whose project waits on the user, so it is found
-// among the others: a dot before the title and one on the tab's icon, which
-// comes from the same drawing as the window icon.
+// among the others: a dot before the title and one on the tab's icon, which is
+// the window's icon (resources/icon.png) drawn small.
 const LINK = "dazedtl-icon";
 // Browsers draw the tab icon at 16 or 32 pixels; a larger drawing stays sharp.
 const SIZE = 64;
@@ -62,7 +62,9 @@ function alertMark(): Promise<string> {
 /**
  * Names the tab after the open project and marks it while that project waits
  * on the user. The title keeps the mark where a tab shows no icon, or too
- * small to read, and names the same thing the icon does.
+ * small to read, and names the same thing the icon does. index.html names the
+ * same drawing for the page before this runs, and this inlines it because a
+ * canvas may not read an image from the window's file:// page.
  */
 export function applyTabMark(name: string, waiting: boolean) {
   const title = name ? `${name} — DazedTL` : "DazedTL";

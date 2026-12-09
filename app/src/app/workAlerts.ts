@@ -60,6 +60,9 @@ interface Work {
   silentWait?: boolean;
 }
 
+/** Work whose turn is the user's: it waits, and nothing else covers why. */
+const userTurn = (item: Work) => item.phase === "waiting" && !item.silentWait;
+
 /** A Guided run or estimate in the words the Runs list uses. */
 function guidedRun(job: Job): Work {
   const outcome = historyOutcome(job);
@@ -154,7 +157,7 @@ function userWork(snapshot: WorkspaceSnapshot, projectId: string): Work[] {
 interface Need {
   /** What notifications say about it. */
   text: string;
-  /** It has nothing left for the user to do, so the tab's mark leaves it out. */
+  /** Only an outcome to report, with nothing to do: the tab's mark leaves it out. */
   outcome?: boolean;
 }
 
@@ -187,13 +190,16 @@ function needs(snapshot: WorkspaceSnapshot, projectId: string) {
         text: "Your assistant finished the translation",
         outcome: true,
       });
+  }
+  // An estimate waiting for its approval is the user's turn whichever method
+  // holds it, as a background project's summary already reports it.
+  if (translation)
     for (const job of attemptJobs(translation))
       if (job.kind === "translation" && approvableQuote(job))
         if (!estimateOutdated(job))
           found.set(`quote:${job.id}`, {
             text: "An API estimate waits for your approval",
           });
-  }
   const qa =
     snapshot.guided?.projectId === projectId
       ? snapshot.guided.readiness.qa
@@ -268,9 +274,7 @@ export function waitsOnUser(snapshot: WorkspaceSnapshot): boolean {
   if (!project?.available) return false;
   for (const need of needs(snapshot, project.id).values())
     if (!need.outcome) return true;
-  return userWork(snapshot, project.id).some(
-    (item) => item.phase === "waiting" && !item.silentWait,
-  );
+  return userWork(snapshot, project.id).some(userTurn);
 }
 
 /** How a stretch of work ended: its problems, then the step it ended with. */
@@ -308,11 +312,7 @@ class ProjectAlertTracker {
         // It ran until it was seen to end.
         this.stretch.ended.push(item);
         this.stretch.last = now;
-      } else if (
-        item.phase === "waiting" &&
-        !item.silentWait &&
-        now - this.stretch.since >= WATCHED_MS
-      ) {
+      } else if (userTurn(item) && now - this.stretch.since >= WATCHED_MS) {
         first.push(item.text);
         triggerKeys.push(`wait:${item.id}`);
         turn = true;

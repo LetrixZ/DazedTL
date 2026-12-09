@@ -387,8 +387,20 @@ test("waitsOnUser marks only an open project with work waiting on the user", () 
   assert.equal(waitsOnUser(len(works)), false);
   assert.equal(waitsOnUser(len(null)), false);
   assert.equal(waitsOnUser(len(blocks)), true);
+  // A worker that stopped waits for the user to copy the prompt again.
+  const stopped = len(works);
+  Object.assign(stopped.translation!, {
+    assistantStopped: { phase: "translation", reason: "It refused Map012" },
+  });
+  assert.equal(waitsOnUser(stopped), true);
   assert.equal(waitsOnUser(len(blocks, [], false)), false);
   assert.equal(waitsOnUser(len(works, [quote])), true);
+  // A Manual project's estimate waits on the same approval.
+  const manual = {
+    ...len(works, [quote]),
+    application: { project: { ...project("len"), method: "manual" } },
+  } as unknown as WorkspaceSnapshot;
+  assert.equal(waitsOnUser(manual), true);
   // The translation is finished, so nothing waits, though it was announced.
   assert.equal(waitsOnUser(len(finished)), false);
 
