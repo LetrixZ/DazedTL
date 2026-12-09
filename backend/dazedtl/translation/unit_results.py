@@ -111,7 +111,9 @@ def entries(store, project_id, source, listing):
 def held(store, project_id, fingerprints, source=None):
     """The compiled requests of fingerprints, by fingerprint: each read from
     a run plan of the project that holds it or, in the game at *source*, as
-    a request of lines imported from a translation file (save_import).
+    a request of lines imported from a translation file (save_import) or
+    from the index here (entries) when no saved run holds its plan any
+    more, as far as reading its receipt needs (results `indexed`).
     Plans are read only for the requests they hold, and one that can't be
     read is passed over."""
     missing, found = set(fingerprints), {}
@@ -135,6 +137,11 @@ def held(store, project_id, fingerprints, source=None):
             request = _imported(source, fingerprint)
             if request is not None:
                 found[fingerprint] = request
+        if missing - set(found):
+            saved = _saved(source)
+            for fingerprint in sorted(missing - set(found)):
+                if fingerprint in saved:
+                    found[fingerprint] = indexed(fingerprint, saved[fingerprint])
     return found
 
 

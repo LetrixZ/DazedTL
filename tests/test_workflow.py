@@ -1275,6 +1275,87 @@ class WorkflowTests(unittest.TestCase):
         # The earlier run's own files never change.
         self.assertEqual(run_files(first), older_files)
 
+    def test_a_reused_line_corrects_after_its_sender_run_is_gone(self):
+        # Workers accepted the earlier run's lines, but no saved run still
+        # holds its plan (its folder is gone): the newest run's reused record
+        # still describes the request far enough to read its receipt, so a
+        # correction (Text QA's apply, the helper's correct) goes through it
+        # instead of refusing until the sender run is recovered.
+        selected = self.project.read()
+        self.service.save(
+            self.identity,
+            selected["revision"],
+            {**selected["options"], "mode": "agent"},
+        )
+        units = WORK + "/work/source-units.json"
+
+        def organized(lines):
+            write_json(
+                self.game / units,
+                {
+                    "version": 1,
+                    "units": [
+                        {
+                            "id": identity,
+                            "scene": identity[0],
+                            "source": source,
+                            "max_characters": 12,
+                        }
+                        for identity, source in lines.items()
+                    ],
+                },
+            )
+            run = self.prepared(self.service.organize(self.identity, units))["run"]
+            return run, self.service.jobs.store.load(run["id"])[1]
+
+        receipt = WORK + "/work/receipt.json"
+
+        def accept(run, request, translations, replaces=None):
+            write_json(
+                self.game / receipt,
+                {
+                    "request_sha256": request["fingerprint"],
+                    "translations": translations,
+                    **({"replaces_sha256": replaces} if replaces else {}),
+                },
+            )
+            return self.service.accept(self.identity, run["id"], request["id"], receipt)
+
+        results = Results(self.game)
+        first, older = organized({"a/1": "はい。", "a/2": "いいえ。"})
+        earlier = older["requests"][0]
+        accept(first, earlier, {"a/1": "Yes.", "a/2": "No."})
+        saved = results.get(earlier)
+        second, plan = organized({"a/1": "はい。", "a/2": "いいえ。"})
+        self.assertEqual(set(plan["reused"]["units"]), {"a/1", "a/2"})
+        # The sender run's folder is gone, as a phased worker run's is once
+        # no saved run holds its plan any more.
+        folder = self.service.jobs.store.folder(first["id"])
+        folder.rename(self.root / "lost-sender")
+        preview = self.service.request(
+            self.identity, second["id"], request_sha256=earlier["fingerprint"]
+        )
+        self.assertEqual(preview["result"]["translations"], saved["translations"])
+        # Even with its index entry gone, this run's reused record still
+        # describes the request far enough to correct it through.
+        index_path = self.game / (WORK + "/work/accepted-units.json")
+        saved_index = read_json(index_path)
+        saved_index["requests"].pop(earlier["fingerprint"], None)
+        write_json(index_path, saved_index)
+        accept(
+            second,
+            earlier,
+            {"a/1": "Yes.", "a/2": "Nope."},
+            saved["result_sha256"],
+        )
+        self.assertEqual(
+            results.get(earlier)["translations"], {"a/1": "Yes.", "a/2": "Nope."}
+        )
+        self.service.review(
+            self.identity, second["id"], earlier["id"], earlier["fingerprint"]
+        )
+        self.assertEqual(set(results.get(earlier)["reviewed"]), {"a/1", "a/2"})
+
     def test_a_units_skill_message_names_the_skills_users_as_guided_does(self):
         # Guided notes each skill message with who uses the skill, so "%1"
         # gets the right pronouns (engine util/battle_users). A unit holding

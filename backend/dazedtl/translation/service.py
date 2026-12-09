@@ -121,6 +121,7 @@ from .results import (
     QUOTES,
     TYPOGRAPHY,
     Results,
+    indexed,
     left_lines,
     review_digest,
     run_quotes,
@@ -3035,9 +3036,28 @@ class Translation:
             self.jobs.store, project_id, {fingerprint}, plan["source"]
         )
         if fingerprint not in held:
-            raise ValueError(
-                "The run that sent that request can't be read. Recover that run first."
-            )
+            # No saved run holds the sender's plan any more, as for lines
+            # workers accepted in a phased run since cleared: this run's
+            # reused record still holds the request's index entry, which
+            # reads its receipt as far as a correction needs (results
+            # `indexed`); its lines are checked under the constraints this
+            # run kept them by, as callers here already pass.
+            if not (
+                isinstance(entry, dict)
+                and set(entry) == {"id", "sources", "language", "target"}
+                and isinstance(entry["id"], str)
+                and isinstance(entry["sources"], dict)
+                and all(
+                    isinstance(key, str) and isinstance(text, str)
+                    for key, text in entry["sources"].items()
+                )
+                and isinstance(entry["language"], str)
+                and isinstance(entry["target"], str)
+            ):
+                raise ValueError(
+                    "The run that sent that request can't be read. Recover that run first."
+                )
+            held = {fingerprint: indexed(fingerprint, entry)}
         return held[fingerprint], [
             identity
             for identity, unit in reused["units"].items()
