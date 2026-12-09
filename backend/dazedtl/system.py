@@ -660,7 +660,8 @@ def _start_awake(platform):
     none: systemd's idle inhibitor on Linux, caffeinate elsewhere. Both end
     with this process, so a crash leaves nothing holding the computer."""
     if platform == "darwin":
-        arguments = ["caffeinate", "-i"]
+        # -w ends caffeinate, and with it the hold, once this process is gone.
+        arguments = ["caffeinate", "-i", "-w", str(os.getpid())]
     else:
         arguments = [
             "systemd-inhibit",

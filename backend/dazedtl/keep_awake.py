@@ -44,9 +44,14 @@ class KeepAwake:
             self.thread.start()
 
     def _run(self):
-        while not self.stopping.is_set():
-            self.check()
-            self.stopping.wait(self.interval)
+        try:
+            while not self.stopping.is_set():
+                self.check()
+                self.stopping.wait(self.interval)
+        finally:
+            # Windows counts the request on this thread, so the hold it may
+            # still carry is released here, never on the closing thread.
+            self._release()
 
     def check(self):
         """Holds or releases the computer as `at_work()` now answers. The
@@ -64,19 +69,23 @@ class KeepAwake:
         with self._change:
             if self.stopping.is_set():
                 working = False
-            if working == self.held:
-                return
+            changed = working != self.held
             self.held = working
+        if changed:
             system.keep_awake(working)
 
-    def close(self):
-        """Lets the computer sleep on its own again and ends the thread. A
-        question still waiting for its answer releases it when it returns,
-        which close waits `interval` seconds for."""
-        self.stopping.set()
+    def _release(self):
         with self._change:
-            self.held = False
+            held, self.held = self.held, False
+        if held:
             system.keep_awake(False)
+
+    def close(self):
+        """Ends the thread, which releases the hold where it set it. A
+        question still waiting for its answer releases it when it returns,
+        and a thread that outlives the process leaves nothing holding the
+        computer (system.keep_awake)."""
+        self.stopping.set()
         if self.thread is not None:
             self.thread.join(timeout=self.interval)
             self.thread = None

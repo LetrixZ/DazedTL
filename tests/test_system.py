@@ -289,8 +289,9 @@ class KeepAwakeTests(unittest.TestCase):
         self.assertTrue(options["group"])
         self.assertEqual(stopped, [(process, False)])
 
-    def test_macos_starts_caffeinate_once_for_idle_sleep(self):
-        # Otherwise a Mac sleeps in the middle of a run of hours too.
+    def test_macos_holds_idle_sleep_until_this_process_ends(self):
+        # A Mac sleeps in the middle of a run of hours too, and caffeinate
+        # left behind by a crash must not hold the computer forever.
         calls = []
 
         class Process:
@@ -312,7 +313,10 @@ class KeepAwakeTests(unittest.TestCase):
         ):
             system.keep_awake(True, platform="darwin")
             system.keep_awake(False, platform="darwin")
-        self.assertEqual([arguments for arguments, _ in calls], [["caffeinate", "-i"]])
+        self.assertEqual(
+            [arguments for arguments, _ in calls],
+            [["caffeinate", "-i", "-w", str(os.getpid())]],
+        )
 
     def test_a_desktop_without_the_command_keeps_the_work_going(self):
         # A Linux without systemd-inhibit or macOS without caffeinate must not

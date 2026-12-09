@@ -48,8 +48,8 @@ class KeeperTests(unittest.TestCase):
         self.assertEqual(reported[0][1], "keep_awake")
 
     def test_a_late_answer_cannot_hold_the_computer_after_close(self):
-        # Closing the app releases the computer once, and a question still
-        # being answered when it closed cannot hold it again.
+        # Closing the app releases the computer, and a question still being
+        # answered when it closed cannot hold it again.
         answer = threading.Event()
 
         def working():
@@ -64,7 +64,7 @@ class KeeperTests(unittest.TestCase):
             keeper.close()
             answer.set()
             question.join(5)
-        self.assertEqual(holds, [False])
+        self.assertEqual(holds, [])
 
     def test_its_thread_holds_while_work_runs_and_close_lets_go(self):
         # The keeper answers off the request loop, and closing the app leaves
