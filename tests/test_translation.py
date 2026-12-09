@@ -1507,6 +1507,28 @@ class TranslationTests(unittest.TestCase):
         jobs.reconcile()
         self.assertFalse(scratch(stopped["id"]).exists())
 
+    def test_a_worker_at_work_keeps_the_computer_awake_without_reconciling(self):
+        # The keeper asks from a thread of its own while a run of hours goes
+        # on; asking must not save records, which only the request loop does.
+        plan = {"version": 1, "kind": "operation", "source": str(self.game)}
+        job = self.store.create("project", plan)
+        manager = Jobs(self.store.workspace, False)
+
+        class Process:
+            pid = 0
+            exited = False
+
+            def poll(self):
+                return 0 if self.exited else None
+
+        process = Process()
+        with patch("subprocess.Popen", return_value=process):
+            manager.start(job["id"], "project")
+        self.assertTrue(manager.working())
+        process.exited = True
+        self.assertFalse(manager.working())
+        self.assertEqual(self.store.record(job["id"])["status"], "running")
+
     def test_an_operations_record_names_the_file_it_is_on_however_long_it_takes(self):
         # A clean game ZIP's build passed thirty small files in a moment and
         # then spent 85 seconds on a 2 GB one. Its record, saved at most once

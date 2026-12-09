@@ -220,6 +220,113 @@ def _assistant_shells(line):
     return shells
 
 
+class KeepAwakeTests(unittest.TestCase):
+    """The request that holds off idle sleep, with each desktop faked."""
+
+    def setUp(self):
+        self.enterContext(patch.object(system, "_awake", None))
+
+    def test_windows_counts_the_request_on_the_calling_thread(self):
+        calls = []
+        with patch.object(system, "_execution_state", calls.append):
+            system.keep_awake(True, platform="nt")
+            system.keep_awake(True, platform="nt")
+            system.keep_awake(False, platform="nt")
+        self.assertEqual(
+            calls,
+            [
+                system.ES_CONTINUOUS | system.ES_SYSTEM_REQUIRED,
+                system.ES_CONTINUOUS | system.ES_SYSTEM_REQUIRED,
+                system.ES_CONTINUOUS,
+            ],
+        )
+
+    def test_linux_holds_loginds_sleep_lock_until_this_process_ends(self):
+        # Linux desktops suspend on idle through the same call as an explicit
+        # suspend, so logind's lock holds both; a crashed app must leave
+        # nothing holding the computer.
+        class Process:
+            ended = False
+
+            def poll(self):
+                return 0 if self.ended else None
+
+            def wait(self, timeout=None):
+                self.ended = True
+                return 0
+
+        process = Process()
+        calls, stopped = [], []
+
+        def popen(arguments, **options):
+            calls.append((arguments, options))
+            return process
+
+        with (
+            patch.object(system, "popen", popen),
+            patch.object(
+                system,
+                "stop_tree",
+                lambda child, force=False: stopped.append((child, force)),
+            ),
+        ):
+            system.keep_awake(True, platform="linux")
+            system.keep_awake(True, platform="linux")
+            system.keep_awake(False, platform="linux")
+        self.assertEqual(len(calls), 1)
+        arguments, options = calls[0]
+        self.assertEqual(
+            arguments[:4],
+            [
+                "systemd-inhibit",
+                "--what=sleep:idle",
+                "--who=DazedTL",
+                "--why=DazedTL is working",
+            ],
+        )
+        self.assertEqual(arguments[4:6], ["tail", "--pid"])
+        self.assertEqual(arguments[6], str(os.getpid()))
+        self.assertTrue(options["group"])
+        self.assertEqual(stopped, [(process, False)])
+
+    def test_macos_holds_idle_sleep_until_this_process_ends(self):
+        # A Mac sleeps in the middle of a run of hours too, and caffeinate
+        # left behind by a crash must not hold the computer forever.
+        calls = []
+
+        class Process:
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        with (
+            patch.object(
+                system,
+                "popen",
+                lambda arguments, **options: (
+                    calls.append((arguments, options)) or Process()
+                ),
+            ),
+            patch.object(system, "stop_tree", lambda child, force=False: None),
+        ):
+            system.keep_awake(True, platform="darwin")
+            system.keep_awake(False, platform="darwin")
+        self.assertEqual(
+            [arguments for arguments, _ in calls],
+            [["caffeinate", "-i", "-w", str(os.getpid())]],
+        )
+
+    def test_a_desktop_without_the_command_keeps_the_work_going(self):
+        # A Linux without systemd-inhibit or macOS without caffeinate must not
+        # fail the run it could not hold the computer for.
+        with patch.object(system, "popen", side_effect=FileNotFoundError):
+            system.keep_awake(True, platform="linux")
+            system.keep_awake(False, platform="linux")
+        self.assertIsNone(system._awake)
+
+
 class WriteTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Windows has no mode bits")
     def test_new_saved_files_stay_private_and_rewrites_keep_their_mode(self):

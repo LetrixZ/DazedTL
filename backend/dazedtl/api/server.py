@@ -28,6 +28,7 @@ from dazedtl.foreign_work import ForeignWorkError
 from dazedtl.images import ImageService
 from dazedtl.images.editor import ImageEditor
 from dazedtl.images.native_translation import ImageNativeTranslation
+from dazedtl.keep_awake import KeepAwake
 from dazedtl.languages import reading_game
 from dazedtl.plugins import PluginService
 from dazedtl.plugins.service import receipt_label
@@ -170,6 +171,22 @@ class Application:
             self.locations.keep(current)
             self.languages.keep(current)
         self.guided.batch_monitor.start()
+        # Work that outlasts the computer's idle timeout holds it awake until
+        # it ends, so a run of hours is never cut short by sleep (KeepAwake);
+        # the server starts the keeper's thread.
+        self.awake = KeepAwake(self.at_work, failure=self.failure)
+
+    def at_work(self):
+        """Whether the app is running work now, which keeps the computer awake
+        while it lasts (KeepAwake): a job's worker, a native run or tool
+        operation, or an Image Manager scan. Waiting for a provider's Batch is
+        not work: it goes on at the provider while the computer sleeps, and the
+        monitor's next check collects its results (batch_monitor)."""
+        return (
+            self.translation.jobs.working()
+            or self.backend.running()
+            or self.images.scanning()
+        )
 
     def project_running(self, project):
         if not project:
@@ -1800,6 +1817,7 @@ def reply_line(response):
 def serve(args, diagnostics):
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     app = Application(args.workspace, not args.offline, diagnostics.failure)
+    app.awake.start()
     dispatch = dispatcher(app, os.environ.get("DAZEDTL_CHECK_CONTRACTS") == "1")
     local = LocalAPI(
         app.workspace,
@@ -1905,6 +1923,7 @@ def serve(args, diagnostics):
                     hangs.idle()
     finally:
         app.closing = True
+        app.awake.close()
         previews.shutdown(cancel_futures=True)
         app.guided.batch_monitor.close()
         local.close()

@@ -248,6 +248,11 @@ class ImageService:
         for worker in self.threads.values():
             worker.join(timeout=1)
 
+    def scanning(self):
+        """Whether a scan is indexing the images now, which keeps the computer
+        awake while it runs (dazedtl.keep_awake)."""
+        return any(worker.is_alive() for worker in list(self.threads.values()))
+
     def record(self, project_id):
         project = self.projects.get(project_id)
         root = Path(project["source"]).resolve(strict=True)
