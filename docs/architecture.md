@@ -22,7 +22,7 @@ Behavior one module owns is described in its docstring and pinned by its tests; 
 - The Qt GUI from `DazedMTLTool` is the reference for Guided's workflow order and behavior; its retired Electron interface is not a UX reference.
 - The Translation service owns project operations, request plans, accepted results and run recovery, for the UI and the project helper alike.
 - Len's skills own engine investigation and methodology for Assistant-led, with the compatibility layer's context, Git, preparation, injection and provider helpers; the preserved runner owns parsing, speaker preparation, phase profiles, glossary collection and Batch receipts; app workers own the record of original game files, Git baselines, checkpoints and patch packaging for both methods.
-- Unity exception: the built-in adapter ([unity_extract](../backend/dazedtl/translation/unity_extract.py)) owns the deterministic scan and injection plans; Len investigates only reported residue. A *scan* is not *investigation*; a scan record is not a source unit until mapped.
+- Unity: [unity_extract](../backend/dazedtl/translation/unity_extract.py) owns scan and patch plans; Len covers residue.
 - The Guided [workspace hook](../app/src/features/guided/workspace/useGuidedWorkspace.tsx) owns shared state, navigation and action review, and each [task view](../app/src/features/guided/workspace/tasks/index.ts) its body and footer.
   Its backend, [Guided](../backend/dazedtl/translation/guided.py), composes [action review and execution](../backend/dazedtl/translation/guided_actions.py), [run views](../backend/dazedtl/translation/guided_inspection.py), the [release form](../backend/dazedtl/translation/guided_release.py) and [context setup](../backend/dazedtl/translation/guided_context.py).
 - Each workflow action is one row of the [action registry](../backend/dazedtl/actions.py), which says how it is reviewed and run and what its records call it; Guided, the worker and, through the generated contracts, the renderer read it.
@@ -335,7 +335,7 @@ Drafts and actions:
 ### Notifications
 
 [WorkAlerts](../app/src/app/workAlerts.ts) reads every observation outside rendering, across both the open project and background `activity` summaries, so a background window still notices; its docstring says which work calls the user back.
-A tab marks its title and icon with a dot while its project waits on the user ([tabMark](../app/src/app/tabMark.ts)): the needs it alerts for, minus work that only ended.
+A waiting tab dots its title and icon for alerted needs, not ended work ([tabMark](../app/src/app/tabMark.ts)).
 The main process shows desktop notifications only while the window is unfocused, and [posts each alert to ntfy](../app/electron/phone.cjs) whatever the focus, deduplicating browser alerts in `localStorage` and phone pushes by alert key in [main.cjs](../app/electron/main.cjs); the window's renderer reaches no network, and the main process sends only to ntfy.
 On Windows a notification needs the app's ID on its Start menu shortcut, so the main process gives the launcher's shortcut that ID and removes the `Electron.lnk` Electron writes.
 
