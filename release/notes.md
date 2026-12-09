@@ -23,6 +23,8 @@
 - **Translate:** a Lines icon on each file row opens that file in Lines.
 - **Project:** start DazedTL with a game folder path and optional project name to open or create it right away.
 
+- **Translate (Unity):** extraction scans the game into units deterministically, reporting unreadable files, set-aside strings and missing glyphs.
+
 ### Changed
 
 - **Translate:** an address term stays as it is used, "Onii-chan" as a pet name and "my older brother" as a relationship.

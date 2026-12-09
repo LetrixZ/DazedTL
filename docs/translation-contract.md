@@ -69,7 +69,7 @@ The file is an object with `version` 1 and `units`, a list in play order:
 
 - Speakers come only from the engine's evidence, such as nameplates and face or speaker codes, never from the previous speaker or speech style.
 - Keep nameplate text apart from speaker labels, and don't deduplicate lines by Japanese.
-- Move game text only with scripts, never pasting or retyping; on RPG Maker, `operation extract_rpgmaker` writes standard units ([rpgmaker_extract](../backend/dazedtl/translation/rpgmaker_extract.py)).
+- Move game text only with scripts, never pasting or retyping; on RPG Maker, `operation extract_rpgmaker` writes standard units ([rpgmaker_extract](../backend/dazedtl/translation/rpgmaker_extract.py)); on Unity, `operation extract_unity` writes scanned units ([unity_extract](../backend/dazedtl/translation/unity_extract.py)).
 
 `organize --input <units file>` packs whole scenes of one group and field into requests, compiles and prices them, and replies with counts only; add `--complete` once the units cover the [census](#census-and-scope).
 

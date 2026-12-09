@@ -271,6 +271,7 @@ OPERATIONS = {
     ),
     "census": ("Find the game's text to translate", {"decoded"}),
     "extract_rpgmaker": ("Extract standard RPG Maker source units", {"output"}),
+    "extract_unity": ("Scan Unity assets into source units", {"output"}),
     "checkpoint": (history_label("checkpoint"), {"manifest", "message"}),
     "package": ("Package local translation patch", set()),
     "gameupdate": ("Install GameUpdate", set()),

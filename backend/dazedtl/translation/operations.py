@@ -1016,6 +1016,32 @@ def _execute(engine, workspace, job, plan, stopped, progress, resources):
             "units": len(payload["units"]),
             "groups": groups,
         }
+    elif action == "extract_unity":
+        from . import organize, unity_extract
+
+        extracted = unity_extract.extract(
+            source, language=game_source(source), progress=progress
+        )
+        payload = {"version": extracted["version"], "units": extracted["units"]}
+        if payload["units"]:
+            organize.units_input(payload)
+        written = unity_extract.write_outputs(
+            Path(source),
+            extracted,
+            arguments.get("output") or unity_extract.DEFAULT_OUTPUT,
+        )
+        report = extracted["report"]
+        result = {
+            "output": written["output"],
+            "report": written["report"],
+            "files": report["files"],
+            "units": len(payload["units"]),
+            "textures": report["texture_count"],
+            "unreadable": len(report["unreadable"]),
+            "playmaker": len(report["playmaker"]),
+            "excluded_sinks": len(report["sink_report"]),
+            "uncovered": len(report["uncovered"]),
+        }
     elif action == "discard_release":
         # A staged release the user decided against stops offering its review;
         # its record stays among the game's original files.
