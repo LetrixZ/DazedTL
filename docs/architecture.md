@@ -334,7 +334,7 @@ Drafts and actions:
 ### Notifications
 
 [WorkAlerts](../app/src/app/workAlerts.ts) reads every observation outside rendering, across both the open project and background `activity` summaries, so a background window still notices; its docstring says which work calls the user back.
-A tab whose project waits on the user marks its title and icon with a dot ([tabMark](../app/src/app/tabMark.ts)), from the needs it alerts for but not work that only ended, so the tab to return to is found.
+A tab marks its title and icon with a dot while its project waits on the user ([tabMark](../app/src/app/tabMark.ts)): the needs it alerts for, minus work that only ended.
 The main process shows desktop notifications only while the window is unfocused, and [posts each alert to ntfy](../app/electron/phone.cjs) whatever the focus, deduplicating browser alerts in `localStorage` and phone pushes by alert key in [main.cjs](../app/electron/main.cjs); the window's renderer reaches no network, and the main process sends only to ntfy.
 On Windows a notification needs the app's ID on its Start menu shortcut, so the main process gives the launcher's shortcut that ID and removes the `Electron.lnk` Electron writes.
 
