@@ -2959,18 +2959,6 @@ class Translation:
             value = results.get(request)
             if not value:
                 raise LookupError(next(iter(lines)))
-            shown = results.exported(request, value, quotes, typography=typography)
-            for identity, (expected, _text) in lines.items():
-                # The English given is the export's, or a correction saved
-                # before, which the export writes in its own form, such as
-                # straight quotes for a reviewer's curly ones.
-                if shown.get(identity) not in {
-                    expected,
-                    results.exported_line(
-                        request, identity, expected, quotes, typography=typography
-                    ),
-                }:
-                    raise LookupError(identity)
             # A line kept from an earlier request is checked under the
             # constraints organize kept it by, as _within checks it.
             checked = (
@@ -2978,6 +2966,18 @@ class Translation:
                 if kept is None
                 else {**request, "constraints": {**request["constraints"], **kept}}
             )
+            shown = results.exported(checked, value, quotes, typography=typography)
+            for identity, (expected, _text) in lines.items():
+                # The English given is the export's, or a correction saved
+                # before, which the export writes in its own form, such as
+                # straight quotes for a reviewer's curly ones.
+                if shown.get(identity) not in {
+                    expected,
+                    results.exported_line(
+                        checked, identity, expected, quotes, typography=typography
+                    ),
+                }:
+                    raise LookupError(identity)
             problems = line_problems(
                 checked,
                 {identity: text for identity, (_, text) in lines.items()},
@@ -3027,7 +3027,11 @@ class Translation:
         this run, as the run that sent it compiled it, and the IDs of those
         lines in play order; None when the run's reused record names no such
         request, or none of batch_id. Accept, review and request reach it
-        through this run, as its own run refuses once its guidance changed."""
+        through this run, as its own run refuses once its guidance changed.
+        When no saved run holds the sender's plan any more, the request this
+        run's reused record describes from its index entry instead (results
+        `indexed`), far enough to read and correct its receipt under the
+        constraints this run kept its lines by."""
         reused = plan.get("reused") or {"units": {}, "requests": {}}
         entry = reused["requests"].get(fingerprint)
         if entry is None or batch_id not in {None, entry["id"]}:
@@ -3042,18 +3046,7 @@ class Translation:
             # reads its receipt as far as a correction needs (results
             # `indexed`); its lines are checked under the constraints this
             # run kept them by, as callers here already pass.
-            if not (
-                isinstance(entry, dict)
-                and set(entry) == {"id", "sources", "language", "target"}
-                and isinstance(entry["id"], str)
-                and isinstance(entry["sources"], dict)
-                and all(
-                    isinstance(key, str) and isinstance(text, str)
-                    for key, text in entry["sources"].items()
-                )
-                and isinstance(entry["language"], str)
-                and isinstance(entry["target"], str)
-            ):
+            if not unit_results.valid_entry(entry):
                 raise ValueError(
                     "The run that sent that request can't be read. Recover that run first."
                 )

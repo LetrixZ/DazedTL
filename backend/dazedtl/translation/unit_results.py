@@ -67,6 +67,22 @@ def entry(request):
     }
 
 
+def valid_entry(item):
+    """Whether *item* is readable as an index entry (entry)."""
+    return (
+        isinstance(item, dict)
+        and set(item) == {"id", "sources", "language", "target"}
+        and isinstance(item["id"], str)
+        and isinstance(item["sources"], dict)
+        and all(
+            isinstance(key, str) and isinstance(text, str)
+            for key, text in item["sources"].items()
+        )
+        and isinstance(item["language"], str)
+        and isinstance(item["target"], str)
+    )
+
+
 def _saved(source):
     try:
         value = read_json(project_path(source, INDEX, exists=False))
@@ -79,14 +95,7 @@ def _saved(source):
     ):
         return {}
     # An entry that can't be read is looked up again.
-    return {
-        key: item
-        for key, item in value["requests"].items()
-        if isinstance(item, dict)
-        and set(item) == {"id", "sources", "language", "target"}
-        and isinstance(item["sources"], dict)
-        and all(isinstance(text, str) for text in item["sources"].values())
-    }
+    return {key: item for key, item in value["requests"].items() if valid_entry(item)}
 
 
 def entries(store, project_id, source, listing):
@@ -111,9 +120,7 @@ def entries(store, project_id, source, listing):
 def held(store, project_id, fingerprints, source=None):
     """The compiled requests of fingerprints, by fingerprint: each read from
     a run plan of the project that holds it or, in the game at *source*, as
-    a request of lines imported from a translation file (save_import) or
-    from the index here (entries) when no saved run holds its plan any
-    more, as far as reading its receipt needs (results `indexed`).
+    a request of lines imported from a translation file (save_import).
     Plans are read only for the requests they hold, and one that can't be
     read is passed over."""
     missing, found = set(fingerprints), {}
@@ -137,11 +144,6 @@ def held(store, project_id, fingerprints, source=None):
             request = _imported(source, fingerprint)
             if request is not None:
                 found[fingerprint] = request
-        if missing - set(found):
-            saved = _saved(source)
-            for fingerprint in sorted(missing - set(found)):
-                if fingerprint in saved:
-                    found[fingerprint] = indexed(fingerprint, saved[fingerprint])
     return found
 
 

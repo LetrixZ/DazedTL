@@ -252,6 +252,29 @@ class UnitsTextQATests(unittest.TestCase):
             qa_size.of_units(lines)["focuses"]["release"], {"lines": 3, "scenes": 2}
         )
 
+    def test_apply_corrects_a_line_whose_sender_run_is_gone(self):
+        # Workers accepted the first run's lines in a phased run no saved
+        # run holds any more, so qa --apply refused with "Recover that run
+        # first": the newest run's reused record still describes the
+        # request far enough to correct its receipt through.
+        first = self.translate(
+            [
+                {"id": "a/1", "scene": "a", "source": "宿代は百ゴールドだよ。"},
+                {"id": "b/1", "scene": "b", "source": "おやすみなさい。"},
+            ],
+            {"a/1": "The inn is a hundred gold.", "b/1": "Good mornin."},
+        )
+        self.prepared(
+            self.service.organize(self.identity, WORK + "/work/source-units.json")
+        )
+        folder = self.service.jobs.store.folder(first)
+        folder.rename(self.root / "lost-sender")
+        task = Path(self.step("prepare")["task"])
+        review(task, {"Good mornin.": "Good night."})
+        state = self.step("apply")
+        self.assertEqual((state["applied"], state["next"]), (True, UNITS_APPLIED))
+        self.assertEqual(self.english()["b/1"], "Good night.")
+
     def test_apply_leaves_out_a_correction_the_receipt_check_refuses(self):
         # A task saved with one correction the receipt check refuses, such
         # as a line collapsed to ".", failed its whole apply, so none of its
