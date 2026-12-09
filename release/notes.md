@@ -44,6 +44,7 @@
 - **Translate:** an Assistant-led run no longer fails a whole request over one line that broke a code, and says how many lines it kept untranslated.
 - **Translate:** accepting a batch now rejects speaker-name echoes and one-line shifts instead of passing them.
 - **Translate:** stale-file refusals name the changed files and point corrections on an older run to the latest organized run.
+- **Text QA:** applying corrections no longer stops with "Recover that run first" for lines an earlier run translated.
 - **Text QA:** ordinary Japanese-to-English lines are no longer flagged for an unusual length, nor "Scene 1" as a number mismatch.
 - **Release:** the playtest plays common-event stops, skips battles a game ships no enemy art for, and accepts a censor mask Text QA keeps.
 - **Release:** the playtest's fixes reach the game when nothing new breaks, even beside a problem no fix removes.
