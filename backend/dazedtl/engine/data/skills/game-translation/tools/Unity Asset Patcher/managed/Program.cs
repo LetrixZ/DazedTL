@@ -222,14 +222,28 @@ internal static class Program
             {
                 return DoPatchGlyphs(args[1], args[2], args[3], args.Length >= 5 ? args[4] : null);
             }
+            if (args.Length >= 4 && args[0] == "injectprobe")
+            {
+                string hookSpec = null;
+                string reportPath = null;
+                for (int i = 4; i < args.Length; i++)
+                {
+                    if (args[i] == "--hook" && i + 1 < args.Length) { hookSpec = args[++i]; }
+                    else if (args[i] == "--report" && i + 1 < args.Length) { reportPath = args[++i]; }
+                }
+                return DoInjectProbe(args[1], args[2], args[3], hookSpec, reportPath);
+            }
             if (args.Length >= 3 && args[0] == "verify")
             {
                 string expected = (args.Length >= 5 && args[3] == "--expected") ? args[4] : null;
-                return DoVerify(args[1], args[2], expected);
+                string probeReport = (args.Length >= 5 && args[3] == "--probe-report") ? args[4] : null;
+                return DoVerify(args[1], args[2], expected, probeReport);
             }
             Console.Error.WriteLine(
                 "usage: managed-patcher list <dll> <out.json> | apply <dll> <in.json> <out.dll> | " +
-                "patchglyphs <dll> <glyphs.json> <out.dll> [report.json] | verify <orig.dll> <patched.dll> [--expected <in.json>]"
+                "patchglyphs <dll> <glyphs.json> <out.dll> [report.json] | " +
+                "injectprobe <orig.dll> <probe.dll> <out.dll> [--hook Type::Method] [--report report.json] | " +
+                "verify <orig.dll> <patched.dll> [--expected <in.json> | --probe-report <report.json>]"
             );
             return 2;
         }
@@ -519,8 +533,383 @@ internal static class Program
         return 0;
     }
 
-    private static int DoVerify(string origPath, string patchedPath, string expectedPath)
+    private sealed class ProbeReport
     {
+        public string hookMethod { get; set; }
+        public string bootstrapMethod { get; set; }
+        public List<string> probeTypes { get; set; }
+    }
+
+    private sealed class ProbeImportMapper : ImportMapper
+    {
+        private readonly Dictionary<TypeDef, TypeDef> _types;
+        private readonly Dictionary<MethodDef, MethodDef> _methods;
+        private readonly Dictionary<FieldDef, FieldDef> _fields;
+
+        public ProbeImportMapper(
+            Dictionary<TypeDef, TypeDef> types,
+            Dictionary<MethodDef, MethodDef> methods,
+            Dictionary<FieldDef, FieldDef> fields)
+        {
+            _types = types;
+            _methods = methods;
+            _fields = fields;
+        }
+
+        public override ITypeDefOrRef Map(ITypeDefOrRef source)
+            => source is TypeDef td && _types.TryGetValue(td, out TypeDef nt) ? nt : null;
+
+        public override IMethod Map(MethodDef source)
+            => _methods.TryGetValue(source, out MethodDef nm) ? nm : null;
+
+        public override IField Map(FieldDef source)
+            => _fields.TryGetValue(source, out FieldDef nf) ? nf : null;
+    }
+
+    private static int DoInjectProbe(
+        string dllPath,
+        string probePath,
+        string outPath,
+        string hookSpec,
+        string reportPath)
+    {
+        string tmpPath = outPath + ".tmp";
+        string hookedKey;
+        string bootstrapName;
+        var probeTypeNames = new List<string>();
+
+        using (ModuleDefMD target = LoadModule(dllPath))
+        using (ModuleDefMD probe = LoadModule(probePath))
+        {
+            if (target.Types.Any(t => t.FullName == "DazedTL.VisualQa.VisualQaProbeBootstrap"))
+            {
+                throw new InvalidOperationException("Assembly already carries DazedTL.VisualQa.VisualQaProbeBootstrap; inject against a clean copy.");
+            }
+
+            var typeMap = new Dictionary<TypeDef, TypeDef>();
+            var methodMap = new Dictionary<MethodDef, MethodDef>();
+            var fieldMap = new Dictionary<FieldDef, FieldDef>();
+
+            foreach (TypeDef pt in probe.Types)
+            {
+                if (pt.IsGlobalModuleType)
+                {
+                    continue;
+                }
+                var nt = new TypeDefUser(pt.Namespace, pt.Name) { Attributes = pt.Attributes };
+                target.Types.Add(nt);
+                typeMap[pt] = nt;
+                probeTypeNames.Add(nt.FullName);
+                CloneProbeMembersShell(pt, nt, typeMap, methodMap, fieldMap);
+            }
+
+            var mapper = new ProbeImportMapper(typeMap, methodMap, fieldMap);
+            var sigImporter = new Importer(target, ImporterOptions.TryToUseDefs, new GenericParamContext(), mapper);
+
+            foreach (KeyValuePair<TypeDef, TypeDef> kv in typeMap)
+            {
+                TypeDef pt = kv.Key;
+                TypeDef nt = kv.Value;
+                nt.BaseType = pt.BaseType != null ? sigImporter.Import(pt.BaseType) : null;
+                foreach (FieldDef pf in pt.Fields)
+                {
+                    fieldMap[pf].FieldSig = sigImporter.Import(pf.FieldSig);
+                }
+                foreach (MethodDef pm in pt.Methods)
+                {
+                    MethodDef nm = methodMap[pm];
+                    nm.MethodSig = (MethodSig)sigImporter.Import(pm.MethodSig);
+                    nm.Parameters.UpdateParameterTypes();
+                    foreach (ParamDef pp in pm.ParamDefs)
+                    {
+                        nm.ParamDefs.Add(new ParamDefUser(pp.Name, pp.Sequence, pp.Attributes));
+                    }
+                    if (pm.HasBody && pm.Body != null)
+                    {
+                        CloneProbeBody(pm, nm, sigImporter);
+                    }
+                }
+            }
+
+            MethodDef bootstrap = methodMap.Values.FirstOrDefault(
+                m => m.DeclaringType.FullName == "DazedTL.VisualQa.VisualQaProbeBootstrap" && m.Name == "EnsureInstalled"
+            ) ?? throw new InvalidOperationException("Probe DLL lacks DazedTL.VisualQa.VisualQaProbeBootstrap::EnsureInstalled.");
+
+            MethodDef hookTarget = SelectProbeHookTarget(target, hookSpec);
+            hookTarget.Body.SimplifyBranches();
+            Instruction callInstr = Instruction.Create(OpCodes.Call, bootstrap);
+            Instruction oldFirst = hookTarget.Body.Instructions[0];
+            hookTarget.Body.Instructions.Insert(0, callInstr);
+            foreach (ExceptionHandler eh in hookTarget.Body.ExceptionHandlers)
+            {
+                if (eh.TryStart == oldFirst)
+                {
+                    eh.TryStart = oldFirst;
+                }
+            }
+            hookTarget.Body.OptimizeBranches();
+            hookTarget.Body.UpdateInstructionOffsets();
+            if (hookTarget.Body.MaxStack < 1)
+            {
+                hookTarget.Body.MaxStack = 1;
+            }
+
+            hookedKey = MethodKey(hookTarget);
+            bootstrapName = MethodLabel(bootstrap);
+            EnsureParentDir(tmpPath);
+            WriteModule(target, tmpPath);
+        }
+
+        VerifyProbeInjection(dllPath, tmpPath, hookedKey, new HashSet<string>(probeTypeNames, StringComparer.Ordinal));
+        File.Move(tmpPath, outPath, overwrite: true);
+
+        if (!string.IsNullOrEmpty(reportPath))
+        {
+            WriteJson(reportPath, new ProbeReport
+            {
+                hookMethod = hookedKey,
+                bootstrapMethod = bootstrapName,
+                probeTypes = probeTypeNames,
+            });
+        }
+        Console.WriteLine($"merged {probeTypeNames.Count} probe type(s) and hooked {hookedKey}");
+        return 0;
+    }
+
+    private static void CloneProbeMembersShell(
+        TypeDef pt,
+        TypeDef nt,
+        Dictionary<TypeDef, TypeDef> typeMap,
+        Dictionary<MethodDef, MethodDef> methodMap,
+        Dictionary<FieldDef, FieldDef> fieldMap)
+    {
+        foreach (TypeDef nested in pt.NestedTypes)
+        {
+            var nn = new TypeDefUser(nested.Namespace, nested.Name) { Attributes = nested.Attributes };
+            nt.NestedTypes.Add(nn);
+            typeMap[nested] = nn;
+            CloneProbeMembersShell(nested, nn, typeMap, methodMap, fieldMap);
+        }
+        foreach (FieldDef pf in pt.Fields)
+        {
+            var nf = new FieldDefUser(pf.Name, null, pf.Attributes);
+            nt.Fields.Add(nf);
+            fieldMap[pf] = nf;
+        }
+        foreach (MethodDef pm in pt.Methods)
+        {
+            var nm = new MethodDefUser(pm.Name, null, pm.ImplAttributes, pm.Attributes);
+            nt.Methods.Add(nm);
+            methodMap[pm] = nm;
+        }
+    }
+
+    private static void CloneProbeBody(MethodDef pm, MethodDef nm, Importer importer)
+    {
+        CilBody pb = pm.Body;
+        var nb = new CilBody(pb.InitLocals, new List<Instruction>(), new List<ExceptionHandler>(), new List<Local>())
+        {
+            MaxStack = pb.MaxStack,
+        };
+        var localMap = new Dictionary<Local, Local>();
+        foreach (Local pl in pb.Variables)
+        {
+            var nl = new Local(importer.Import(pl.Type), pl.Name);
+            nb.Variables.Add(nl);
+            localMap[pl] = nl;
+        }
+        var instrMap = new Dictionary<Instruction, Instruction>();
+        foreach (Instruction pi in pb.Instructions)
+        {
+            var ni = new Instruction(pi.OpCode, pi.Operand);
+            nb.Instructions.Add(ni);
+            instrMap[pi] = ni;
+        }
+        foreach (Instruction ni in nb.Instructions)
+        {
+            object op = ni.Operand;
+            if (op is Instruction targetInstr) ni.Operand = instrMap[targetInstr];
+            else if (op is IList<Instruction> targets) ni.Operand = targets.Select(t => instrMap[t]).ToArray();
+            else if (op is Local l) ni.Operand = localMap[l];
+            else if (op is Parameter p) ni.Operand = nm.Parameters[p.Index];
+            else if (op is ITypeDefOrRef tdor) ni.Operand = importer.Import(tdor);
+            else if (op is MethodSpec ms) ni.Operand = new MethodSpecUser((IMethodDefOrRef)importer.Import(ms.Method), (GenericInstMethodSig)importer.Import(ms.GenericInstMethodSig));
+            else if (op is IMethod m) ni.Operand = importer.Import(m);
+            else if (op is IField f) ni.Operand = importer.Import(f);
+            else if (op is TypeSig ts) ni.Operand = importer.Import(ts);
+            else if (op is MethodSig msig) ni.Operand = importer.Import(msig);
+        }
+        foreach (ExceptionHandler peh in pb.ExceptionHandlers)
+        {
+            nb.ExceptionHandlers.Add(new ExceptionHandler(peh.HandlerType)
+            {
+                TryStart = peh.TryStart != null ? instrMap[peh.TryStart] : null,
+                TryEnd = peh.TryEnd != null ? instrMap[peh.TryEnd] : null,
+                FilterStart = peh.FilterStart != null ? instrMap[peh.FilterStart] : null,
+                HandlerStart = peh.HandlerStart != null ? instrMap[peh.HandlerStart] : null,
+                HandlerEnd = peh.HandlerEnd != null ? instrMap[peh.HandlerEnd] : null,
+                CatchType = peh.CatchType != null ? importer.Import(peh.CatchType) : null,
+            });
+        }
+        nm.Body = nb;
+    }
+
+    private static bool InheritsMonoBehaviour(TypeDef type)
+    {
+        ITypeDefOrRef cur = type.BaseType;
+        int depth = 0;
+        while (cur != null && depth++ < 16)
+        {
+            if (cur.FullName == "UnityEngine.MonoBehaviour" || cur.Name == "MonoBehaviour")
+            {
+                return true;
+            }
+            if (cur is TypeDef td)
+            {
+                cur = td.BaseType;
+            }
+            else
+            {
+                break;
+            }
+        }
+        return false;
+    }
+
+    private static MethodDef SelectProbeHookTarget(ModuleDefMD target, string hookSpec)
+    {
+        if (!string.IsNullOrWhiteSpace(hookSpec))
+        {
+            int sep = hookSpec.IndexOf("::", StringComparison.Ordinal);
+            if (sep <= 0)
+            {
+                throw new InvalidOperationException($"Invalid --hook spec '{hookSpec}'; expected TypeName::MethodName.");
+            }
+            string typeName = hookSpec.Substring(0, sep);
+            string methodName = hookSpec.Substring(sep + 2);
+            MethodDef match = target.GetTypes()
+                .Where(t => string.Equals(t.FullName, typeName, StringComparison.Ordinal) || string.Equals(t.Name.String, typeName, StringComparison.Ordinal))
+                .SelectMany(t => t.Methods)
+                .FirstOrDefault(m => string.Equals(m.Name.String, methodName, StringComparison.Ordinal) && m.HasBody && m.Body.Instructions.Count > 0);
+            return match ?? throw new InvalidOperationException($"Hook target not found with IL body: {hookSpec}");
+        }
+
+        var candidates = target.GetTypes()
+            .Where(t => !t.IsAbstract && !t.HasGenericParameters && !t.Name.String.StartsWith("<", StringComparison.Ordinal) && !t.Namespace.String.StartsWith("DazedTL.", StringComparison.Ordinal))
+            .SelectMany(t => t.Methods.Select(m => (Type: t, Method: m, Mono: InheritsMonoBehaviour(t))))
+            .Where(x => x.Method.HasBody && x.Method.Body.Instructions.Count > 0 && x.Method.MethodSig.Params.Count == 0 && (x.Method.Name == "Awake" || x.Method.Name == "Start"))
+            .OrderByDescending(x => x.Mono)
+            .ThenByDescending(x => x.Method.Name == "Awake")
+            .ThenBy(x => x.Type.Namespace.String.Length)
+            .ThenBy(x => x.Type.FullName, StringComparer.Ordinal)
+            .ToList();
+
+        return candidates.Count > 0
+            ? candidates[0].Method
+            : throw new InvalidOperationException("No suitable parameterless Awake/Start hook target found in assembly; specify --hook Type::Method.");
+    }
+
+    private static void VerifyProbeInjection(
+        string origPath,
+        string patchedPath,
+        string hookedKey,
+        HashSet<string> probeTypeNames)
+    {
+        using ModuleDefMD orig = LoadModule(origPath);
+        using ModuleDefMD patched = LoadModule(patchedPath);
+
+        var origMethods = orig.GetTypes().SelectMany(t => t.Methods).ToDictionary(MethodKey, m => m, StringComparer.Ordinal);
+        int matchedOrig = 0;
+        bool sawHooked = false;
+
+        foreach (TypeDef pt in patched.GetTypes())
+        {
+            if (pt.IsGlobalModuleType)
+            {
+                matchedOrig += pt.Methods.Count(m => origMethods.ContainsKey(MethodKey(m)));
+                continue;
+            }
+            bool isProbe = probeTypeNames.Contains(pt.FullName) || pt.Namespace.String == "DazedTL.VisualQa";
+            if (isProbe)
+            {
+                if (pt.Namespace.String != "DazedTL.VisualQa")
+                {
+                    throw new InvalidOperationException($"Unexpected injected type namespace: {pt.FullName}");
+                }
+                continue;
+            }
+            foreach (MethodDef pm in pt.Methods)
+            {
+                string key = MethodKey(pm);
+                if (!origMethods.TryGetValue(key, out MethodDef om))
+                {
+                    throw new InvalidOperationException("rebuilt assembly gained unexpected method: " + key);
+                }
+                matchedOrig++;
+                if (key == hookedKey)
+                {
+                    sawHooked = true;
+                    IList<Instruction> oi = om.Body.Instructions;
+                    IList<Instruction> pi = pm.Body.Instructions;
+                    if (pi.Count != oi.Count + 1)
+                    {
+                        throw new InvalidOperationException($"hooked method {key} instruction count delta was {pi.Count - oi.Count}, expected 1");
+                    }
+                    if (pi[0].OpCode.Code != Code.Call || pi[0].Operand is not IMethod callee ||
+                        callee.Name != "EnsureInstalled" || callee.DeclaringType?.FullName != "DazedTL.VisualQa.VisualQaProbeBootstrap")
+                    {
+                        throw new InvalidOperationException($"hooked method {key} does not start with VisualQaProbeBootstrap::EnsureInstalled call");
+                    }
+                    var oIdx = BuildIndexMap(oi);
+                    var pIdx = BuildIndexMap(pi);
+                    for (int i = 0; i < oi.Count; i++)
+                    {
+                        if (oi[i].OpCode.Code != pi[i + 1].OpCode.Code)
+                        {
+                            throw new InvalidOperationException($"hooked method {key} opcode changed after prepended call at #{i}");
+                        }
+                        if (oi[i].Operand is Instruction ot && pi[i + 1].Operand is Instruction ptgt)
+                        {
+                            if (oIdx[ot] + 1 != pIdx[ptgt])
+                            {
+                                throw new InvalidOperationException($"hooked method {key} branch target shifted unexpectedly at #{i}");
+                            }
+                        }
+                        else if (!string.Equals(OperandKey(oi[i].Operand, oIdx), OperandKey(pi[i + 1].Operand, pIdx), StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException($"hooked method {key} operand changed after prepended call at #{i}");
+                        }
+                    }
+                }
+                else if (!string.Equals(FingerprintRaw(om), FingerprintRaw(pm), StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"untouched method IL changed in {key}");
+                }
+            }
+        }
+
+        if (matchedOrig != origMethods.Count || !sawHooked)
+        {
+            throw new InvalidOperationException($"probe verification mismatch: matched={matchedOrig}/{origMethods.Count}, sawHooked={sawHooked}");
+        }
+    }
+
+    private static int DoVerify(string origPath, string patchedPath, string expectedPath, string probeReportPath)
+    {
+        if (!string.IsNullOrEmpty(probeReportPath))
+        {
+            ProbeReport report = JsonSerializer.Deserialize<ProbeReport>(
+                File.ReadAllText(probeReportPath, new UTF8Encoding(false))
+            ) ?? throw new InvalidOperationException("probe report is empty");
+            VerifyProbeInjection(
+                origPath,
+                patchedPath,
+                report.hookMethod ?? "",
+                new HashSet<string>(report.probeTypes ?? new List<string>(), StringComparer.Ordinal)
+            );
+            Console.WriteLine($"verified probe merge in {Path.GetFileName(patchedPath)} against {Path.GetFileName(origPath)}");
+            return 0;
+        }
         if (string.IsNullOrEmpty(expectedPath))
         {
             VerifyAssemblies(origPath, patchedPath, null, null, null);

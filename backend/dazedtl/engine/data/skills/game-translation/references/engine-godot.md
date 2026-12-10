@@ -20,3 +20,4 @@
 
 - **`.import` & `.ctex` / `.stex`:** Godot 3/4 compiles PNG/TTF assets into `.import/*.stex` or `.godot/imported/*.ctex` inside the PCK. Loose replacement PNGs are ignored at runtime unless `.ctex`/`.stex` headers match or a rebuilt PCK overrides the imported resource.
 - **Bytecode & BBCode parity:** keep RichTextLabel BBCode tags balanced, verify font fallback for target script glyphs in theme `.tres` resources, and test rebuilt `.pck` overlays from a cold start.
+- **Visual QA / screen proof:** Godot 4 uses the copy-only PCK autoload driver (`tools/Screen Proof/Godot/proof.py`); see `references/screen-proof.md` (`### Godot 4`).

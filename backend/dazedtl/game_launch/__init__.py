@@ -858,6 +858,7 @@ def tour(
     extra_args=(),
     cdp_port=None,
     probe_dir=None,
+    probe_timeout: float = 2.0,
     stopped=lambda: False,
     progress=lambda _message: None,
 ) -> dict[str, Any]:
@@ -907,6 +908,7 @@ def tour(
                 progress=progress,
                 cdp=cdp,
                 probe_dir=probe_dir,
+                probe_timeout=probe_timeout,
             )
             return {
                 "outcome": "seen",

@@ -19,7 +19,11 @@ from typing import BinaryIO
 
 
 PCK_MAGIC = b"GDPC"
-HEADER_SIZE = 0x70
+HEADER_SIZE_V2 = 0x60
+HEADER_SIZE_V3 = 0x70
+HEADER_SIZE = HEADER_SIZE_V3
+PACK_FLAG_ENCRYPTED = 1 << 0
+PACK_FLAG_REL_FILEBASE = 1 << 1
 ENTRY_OVERHEAD = 4 + 8 + 8 + 16 + 4
 COPY_CHUNK_SIZE = 1024 * 1024
 
@@ -33,6 +37,8 @@ class PckHeader:
     flags: int
     file_base: int
     directory_offset: int
+    pck_start: int = 0
+    header_size: int = HEADER_SIZE_V3
 
 
 @dataclass(frozen=True)
@@ -61,30 +67,69 @@ def read_u64(handle: BinaryIO) -> int:
     return struct.unpack("<Q", read_exact(handle, 8))[0]
 
 
-def parse_header(handle: BinaryIO) -> PckHeader:
+def find_pck_region(handle: BinaryIO, archive_size: int) -> tuple[int, int]:
+    """Return ``(pck_start, pck_size)`` for standalone `.pck` or embedded-PCK `.exe`."""
+    if archive_size < HEADER_SIZE_V2:
+        raise ValueError("file too small to hold a GDPC/PCK archive")
     handle.seek(0)
-    header = read_exact(handle, HEADER_SIZE)
-    if header[:4] != PCK_MAGIC:
+    if handle.read(4) == PCK_MAGIC:
+        return 0, archive_size
+    if archive_size >= 12:
+        handle.seek(archive_size - 12)
+        pck_size = struct.unpack("<Q", read_exact(handle, 8))[0]
+        magic = read_exact(handle, 4)
+        if magic == PCK_MAGIC and 0 < pck_size <= archive_size - 12:
+            pck_start = archive_size - 12 - pck_size
+            handle.seek(pck_start)
+            if handle.read(4) == PCK_MAGIC:
+                return pck_start, pck_size
+    raise ValueError("not a GDPC/PCK archive")
+
+
+def parse_header(handle: BinaryIO, archive_size: int | None = None) -> PckHeader:
+    if archive_size is None:
+        handle.seek(0, os.SEEK_END)
+        archive_size = handle.tell()
+    pck_start, _pck_size = find_pck_region(handle, archive_size)
+    handle.seek(pck_start)
+    prefix = read_exact(handle, 0x28)
+    if prefix[:4] != PCK_MAGIC:
         raise ValueError("not a GDPC/PCK archive")
+    format_version = struct.unpack_from("<I", prefix, 0x04)[0]
+    engine_major = struct.unpack_from("<I", prefix, 0x08)[0]
+    engine_minor = struct.unpack_from("<I", prefix, 0x0C)[0]
+    engine_patch = struct.unpack_from("<I", prefix, 0x10)[0]
+    flags = struct.unpack_from("<I", prefix, 0x14)[0]
+    file_base = struct.unpack_from("<Q", prefix, 0x18)[0]
+    if format_version <= 2:
+        header_size = HEADER_SIZE_V2 if format_version == 2 else 0x58
+        directory_offset = header_size
+    else:
+        header_size = HEADER_SIZE_V3
+        directory_offset = struct.unpack_from("<Q", prefix, 0x20)[0]
 
     return PckHeader(
-        format_version=struct.unpack_from("<I", header, 0x04)[0],
-        engine_major=struct.unpack_from("<I", header, 0x08)[0],
-        engine_minor=struct.unpack_from("<I", header, 0x0C)[0],
-        engine_patch=struct.unpack_from("<I", header, 0x10)[0],
-        flags=struct.unpack_from("<I", header, 0x14)[0],
-        file_base=struct.unpack_from("<Q", header, 0x18)[0],
-        directory_offset=struct.unpack_from("<Q", header, 0x20)[0],
+        format_version=format_version,
+        engine_major=engine_major,
+        engine_minor=engine_minor,
+        engine_patch=engine_patch,
+        flags=flags,
+        file_base=file_base,
+        directory_offset=directory_offset,
+        pck_start=pck_start,
+        header_size=header_size,
     )
 
 
 def parse_directory(handle: BinaryIO, header: PckHeader, archive_size: int) -> list[PckEntry]:
-    if not (HEADER_SIZE <= header.directory_offset < archive_size):
+    dir_pos = header.pck_start + header.directory_offset
+    if not (header.pck_start + header.header_size <= dir_pos < archive_size):
         raise ValueError(f"directory offset looks invalid: 0x{header.directory_offset:x}")
 
-    handle.seek(header.directory_offset)
+    handle.seek(dir_pos)
     file_count = read_u32(handle)
     entries: list[PckEntry] = []
+    rel_base = bool(header.flags & PACK_FLAG_REL_FILEBASE)
 
     for index in range(file_count):
         path_len = read_u32(handle)
@@ -98,9 +143,14 @@ def parse_directory(handle: BinaryIO, header: PckHeader, archive_size: int) -> l
         md5 = read_exact(handle, 16).hex()
         flags = read_u32(handle)
 
-        data_offset = header.file_base + offset
+        data_offset = (
+            header.pck_start + header.file_base + offset
+            if rel_base or header.format_version >= 3
+            else header.pck_start + offset
+        )
         end = data_offset + size
-        extractable = data_offset >= header.file_base and end <= header.directory_offset
+        min_data = header.pck_start + (header.file_base if rel_base else header.header_size)
+        extractable = data_offset >= min_data and end <= archive_size
         if not extractable:
             raise ValueError(
                 f"entry {index} has invalid data range: "
@@ -183,7 +233,7 @@ def write_manifest(
 def extract_archive(archive_path: Path, output_root: Path, verify: bool) -> int:
     archive_size = archive_path.stat().st_size
     with archive_path.open("rb") as handle:
-        header = parse_header(handle)
+        header = parse_header(handle, archive_size)
         entries = parse_directory(handle, header, archive_size)
 
         print(

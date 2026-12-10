@@ -90,6 +90,59 @@ class VisualQaMeasureTests(unittest.TestCase):
             self.assertIn("auto:hook-overflow", sources)
             self.assertIn("auto:hook-overlap", sources)
 
+            # Original comparison suppresses pre-existing overlap & offscreen,
+            # while still flagging translation-introduced truncation/overflow.
+            build_labels = [
+                *labels,
+                {
+                    "box": "clipped",
+                    "text": "Clipped",
+                    "x": 10,
+                    "y": 90,
+                    "width": 50,
+                    "height": 20,
+                    "scrollWidth": 40,
+                    "truncated": "1",
+                    "screen_width": 320,
+                    "screen_height": 240,
+                },
+                {
+                    "box": "existing_edge",
+                    "text": "Edge",
+                    "x": 280,
+                    "y": 90,
+                    "width": 60,
+                    "height": 20,
+                    "scrollWidth": 40,
+                    "screen_width": 320,
+                    "screen_height": 240,
+                },
+            ]
+            orig_labels = [
+                {**labels[0], "scrollWidth": 80},
+                labels[1],
+                {
+                    "box": "existing_edge",
+                    "text": "元の文字",
+                    "x": 280,
+                    "y": 90,
+                    "width": 60,
+                    "height": 20,
+                    "scrollWidth": 40,
+                    "screen_width": 320,
+                    "screen_height": 240,
+                },
+            ]
+            diff_faults = measure.analyze_capture(
+                clean, hook_labels=build_labels, orig_hook_labels=orig_labels, ocr=False
+            )
+            diff_sources = [f["source"] for f in diff_faults]
+            self.assertEqual(
+                diff_sources.count("auto:hook-overflow"), 2
+            )  # title + clipped
+            self.assertNotIn("auto:hook-overlap", diff_sources)
+            self.assertNotIn("auto:offscreen-x", diff_sources)
+
     def test_fit_pairs_budget_math(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             png = Path(tmp) / "settings.png"

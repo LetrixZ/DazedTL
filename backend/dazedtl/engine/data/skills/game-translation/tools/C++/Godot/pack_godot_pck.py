@@ -20,7 +20,10 @@ from typing import BinaryIO
 
 
 PCK_MAGIC = b"GDPC"
-HEADER_SIZE = 0x70
+HEADER_SIZE_V2 = 0x60
+HEADER_SIZE_V3 = 0x70
+HEADER_SIZE = HEADER_SIZE_V3
+PACK_FLAG_REL_FILEBASE = 1 << 1
 DATA_ALIGNMENT = 16
 PATH_ALIGNMENT = 4
 COPY_CHUNK_SIZE = 1024 * 1024
@@ -80,16 +83,24 @@ def find_overlay_source(overlay_root: Path, packed_path: str) -> Path | None:
     return None
 
 
-def write_header(handle: BinaryIO, header: dict, directory_offset: int) -> None:
-    data = bytearray(HEADER_SIZE)
+def write_header(
+    handle: BinaryIO,
+    header: dict,
+    file_base: int,
+    directory_offset: int,
+    header_size: int = HEADER_SIZE_V3,
+) -> None:
+    data = bytearray(header_size)
     data[:4] = PCK_MAGIC
-    struct.pack_into("<I", data, 0x04, int(header["format_version"]))
+    fmt = int(header["format_version"])
+    struct.pack_into("<I", data, 0x04, fmt)
     struct.pack_into("<I", data, 0x08, int(header["engine_major"]))
     struct.pack_into("<I", data, 0x0C, int(header["engine_minor"]))
     struct.pack_into("<I", data, 0x10, int(header["engine_patch"]))
     struct.pack_into("<I", data, 0x14, int(header["flags"]))
-    struct.pack_into("<Q", data, 0x18, HEADER_SIZE)
-    struct.pack_into("<Q", data, 0x20, directory_offset)
+    struct.pack_into("<Q", data, 0x18, file_base)
+    if fmt >= 3 and header_size >= HEADER_SIZE_V3:
+        struct.pack_into("<Q", data, 0x20, directory_offset)
     handle.seek(0)
     handle.write(data)
 
@@ -130,47 +141,98 @@ def write_directory(handle: BinaryIO, entries: list[PackedEntry]) -> None:
         handle.write(struct.pack("<I", entry.flags))
 
 
-def build_archive(manifest_path: Path, base_root: Path, overlay_root: Path | None, output_path: Path) -> int:
+def build_archive(
+    manifest_path: Path,
+    base_root: Path,
+    overlay_root: Path | None,
+    output_path: Path,
+    extra_files: dict[str, Path] | None = None,
+) -> int:
     manifest = load_manifest(manifest_path)
-    header = manifest["header"]
-    entries: list[PackedEntry] = []
-    replaced = 0
+    header = dict(manifest["header"])
+    fmt = int(header["format_version"])
+    flags = int(header["flags"])
+    rel_base = bool(flags & PACK_FLAG_REL_FILEBASE)
 
+    plan: list[tuple[str, Path, int]] = []
+    replaced = 0
+    seen_paths: set[str] = set()
+
+    for manifest_entry in manifest["entries"]:
+        packed_path = manifest_entry["path"]
+        base_source = safe_source_path(base_root, packed_path)
+        source = base_source
+        if overlay_root is not None:
+            overlay_source = find_overlay_source(overlay_root, packed_path)
+            if overlay_source is not None:
+                source = overlay_source
+                replaced += 1
+        if not source.is_file():
+            raise FileNotFoundError(f"missing source for {packed_path!r}: {source}")
+        seen_paths.add(packed_path)
+        plan.append((packed_path, source, int(manifest_entry["flags"])))
+
+    if extra_files:
+        for packed_path, src_path in sorted(extra_files.items()):
+            if packed_path in seen_paths:
+                continue
+            if not src_path.is_file():
+                raise FileNotFoundError(f"missing extra source for {packed_path!r}: {src_path}")
+            plan.append((packed_path, src_path, 0))
+
+    entries: list[PackedEntry] = []
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("wb") as out:
-        out.write(b"\x00" * HEADER_SIZE)
-
-        for manifest_entry in manifest["entries"]:
-            packed_path = manifest_entry["path"]
-            base_source = safe_source_path(base_root, packed_path)
-            source = base_source
-            if overlay_root is not None:
-                overlay_source = find_overlay_source(overlay_root, packed_path)
-                if overlay_source is not None:
-                    source = overlay_source
-                    replaced += 1
-
-            if not source.is_file():
-                raise FileNotFoundError(f"missing source for {packed_path!r}: {source}")
-
-            pad_to(out, align(out.tell(), DATA_ALIGNMENT))
-            offset = out.tell() - HEADER_SIZE
-            size, md5 = copy_file_with_hash(source, out)
-            entries.append(
-                PackedEntry(
-                    path=packed_path,
-                    source=source,
-                    offset=offset,
-                    size=size,
-                    md5=md5,
-                    flags=int(manifest_entry["flags"]),
-                )
+        if fmt <= 2:
+            header_size = HEADER_SIZE_V2 if fmt == 2 else 0x58
+            dir_size = 4 + sum(
+                4 + align(len(packed_path.encode("utf-8")), PATH_ALIGNMENT) + 8 + 8 + 16 + 4
+                for packed_path, _, _ in plan
             )
-
-        pad_to(out, align(out.tell(), DATA_ALIGNMENT))
-        directory_offset = out.tell()
-        write_directory(out, entries)
-        write_header(out, header, directory_offset)
+            file_base = align(header_size + dir_size, DATA_ALIGNMENT)
+            out.write(b"\x00" * file_base)
+            for packed_path, source, entry_flags in plan:
+                pad_to(out, align(out.tell(), DATA_ALIGNMENT))
+                abs_offset = out.tell()
+                offset = abs_offset - file_base if rel_base else abs_offset
+                size, md5 = copy_file_with_hash(source, out)
+                entries.append(
+                    PackedEntry(
+                        path=packed_path,
+                        source=source,
+                        offset=offset,
+                        size=size,
+                        md5=md5,
+                        flags=entry_flags,
+                    )
+                )
+            pad_to(out, align(out.tell(), DATA_ALIGNMENT))
+            directory_offset = header_size
+            out.seek(directory_offset)
+            write_directory(out, entries)
+            write_header(out, header, file_base, directory_offset, header_size)
+        else:
+            header_size = HEADER_SIZE_V3
+            file_base = header_size
+            out.write(b"\x00" * header_size)
+            for packed_path, source, entry_flags in plan:
+                pad_to(out, align(out.tell(), DATA_ALIGNMENT))
+                offset = out.tell() - file_base
+                size, md5 = copy_file_with_hash(source, out)
+                entries.append(
+                    PackedEntry(
+                        path=packed_path,
+                        source=source,
+                        offset=offset,
+                        size=size,
+                        md5=md5,
+                        flags=entry_flags,
+                    )
+                )
+            pad_to(out, align(out.tell(), DATA_ALIGNMENT))
+            directory_offset = out.tell()
+            write_directory(out, entries)
+            write_header(out, header, file_base, directory_offset, header_size)
 
     print(f"packed: {output_path}")
     print(f"files: {len(entries)}")
@@ -201,6 +263,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Folder whose files replace matching base files. Use an empty/missing folder for no replacements.",
     )
     parser.add_argument(
+        "--extra",
+        type=Path,
+        default=None,
+        help="Optional folder of new files to append beyond the manifest.",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         type=Path,
@@ -210,7 +278,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     overlay = args.overlay if args.overlay.exists() else None
-    return build_archive(args.manifest, args.base, overlay, args.output)
+    extra_files = None
+    if args.extra is not None and args.extra.is_dir():
+        extra_files = {
+            path.relative_to(args.extra).as_posix(): path
+            for path in sorted(args.extra.rglob("*"))
+            if path.is_file()
+        }
+    return build_archive(args.manifest, args.base, overlay, args.output, extra_files=extra_files)
 
 
 if __name__ == "__main__":

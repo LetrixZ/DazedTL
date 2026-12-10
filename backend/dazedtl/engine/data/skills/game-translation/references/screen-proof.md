@@ -75,7 +75,7 @@ A copy run must not write the user's own saves, settings or registry, so `look` 
 For non-MV/MZ Assistant-led projects, `visual-qa` layers declarative interactive tours (`tour.json`: `wait`, `shot`, `click`, `key`, `wheel`, `cdp`) over `screen-proof` and `SaveGuard`:
 - **Any engine**: captures client-area screenshots on the hidden desktop/display and runs automated pixel checks (`measure.py`: border clipping, blank/frozen frames, tofu boxes).
 - **NW.js / Electron / TyranoScript**: pass `--cdp` to attach a loopback Chrome DevTools Protocol inspector emitting `labels.tsv` and `boxes.tsv`.
-- **Unity**: optional `tools/Screen Proof/Unity/VisualQaProbe.cs` watches `screen-proof/probe-req.txt` and emits `labels.tsv` / `boxes.tsv` for active `TMP_Text` and `UI.Text`.
+- **Godot 4 & Unity Mono (copy-only, no BepInEx)**: `visual-qa tour` auto-injects `tools/Screen Proof/Godot/proof.py` or `tools/Screen Proof/Unity/proof.py` into the isolated copy only, watches `screen-proof/probe-req.txt`, and emits `labels.tsv` / `boxes.tsv` alongside `SaveGuard` external-save snapshots. Unity IL2CPP stays on static verify + pixel/OCR/vision.
 - Record vision findings with `visual-qa finding`, resolve with `visual-qa resolve`, and re-run until `visual-qa status` reports `settled: true`.
 - With `--saves inside`, every look's driver must write `saves.tsv`, listing the game's own save and setting files and the places it could save outside the copy, before and after.
   A look whose `saves.tsv` is missing, or shows a change outside the copy, makes the next look wait until you state it again.
@@ -233,11 +233,29 @@ A picture would come from the engine's own `Graphics.snap_to_bitmap`, saved by t
 No way in is known: the engine runs no outside script, so a driver would be common events added to the copy's data; not tried.
 Saves are believed to be in the `Save` folder inside the game folder; not tried.
 
-### Unity (Mono and IL2CPP) - Untested idea
+### Unity Mono - Proven on minimal synthetic Managed harness, 2026-12-10
 
-Code could get in as a BepInEx plugin, as the patch's own runtime plugin does (`engine-unity-mono.md`, `engine-unity-il2cpp.md`); not tried.
-Saves and PlayerPrefs usually go to `AppData\LocalLow\<company>\<product>` and the registry, outside the copy, so state `--saves outside` and expect a skip on Windows and under Faugus.
-On Labyrinth City Asylum (Mono, 2026-11-30) that held: the game writes `SaveFile<n>.dat` under `Application.persistentDataPath` and keeps settings in `PlayerPrefs` (found with `strings -el` on `Assembly-CSharp.dll`, the folder named by `<game>_Data/app.info`), so every point was a stated skip and no game started.
+Proven cold on a minimal locally compiled Managed harness (`MinimalUnity.exe` + `Managed/*.dll`); real shipped Unity Mono players (`UnityPlayer.dll` / `MonoBleedingEdge`) remain unverified on first game and run under the new-engine cap if the probe fails to load.
+
+**How code gets in.**
+`tools/Screen Proof/Unity/proof.py install <copy>` compiles `tools/Screen Proof/Unity/VisualQaProbe.cs` against the copy's own `*_Data/Managed/*.dll` files (zero BepInEx) and merges `DazedTL.VisualQa` plus one prepended `VisualQaProbeBootstrap.EnsureInstalled()` call into an early `Awake()`/`Start()` of the copy's `Assembly-CSharp.dll` via `tools/Unity Asset Patcher/managed_patch.py inject-probe` (`dnlib`, verified untouched IL). It runs only on the copy and never enters the shipped patch, runtime manifest, checkpoints, or `GameUpdate`.
+
+**Saves and settings.**
+Unity Mono writes `Application.persistentDataPath` to `AppData\LocalLow\<company>\<product>` (Windows) or `~/.config/unity3d/<company>/<product>` (Linux) and `PlayerPrefs` to `HKCU\Software\<company>\<product>` on Windows, named by `<Game>_Data/app.info` (`tools/Screen Proof/Unity/proof.py saves <game>`). Those locations are outside the copy, so `visual-qa tour` (or `screen-proof status --saves snapshot --save-paths ... --save-reg ...`) snapshots and restores them via `SaveGuard` and proves in `saves.tsv` that no undeclared outside path changed.
+
+### Unity IL2CPP - Out of scope
+
+No copy-only managed probe exists for IL2CPP (`GameAssembly.dll`); stay on static verification plus pixel/OCR/vision (`visual-qa tour` without probe) and do not install BepInEx for visual QA.
+
+### Godot 4 - Proven on minimal Godot 4.7.2 exported project, 2026-12-10
+
+Proven cold on a minimal Godot 4.7.2 exported Windows project (`GDPC` format v4, `ECFG` `project.binary`). Godot 3 and encrypted PCKs (`flags & 1`) are untested/out of scope.
+
+**How code gets in.**
+`tools/Screen Proof/Godot/proof.py install <copy>` unpacks the copy's `.pck` (or embedded `GDPC`), patches `project.binary` (`ECFG`) or `project.godot` with `autoload/DazedTLVisualQaProbe="*res://_dazedtl_visual_qa_probe.gd"`, packs `tools/Screen Proof/Godot/probe.gd` via `tools/C++/Godot/pack_godot_pck.py`, and verifies the repacked copy archive. It runs only on the copy and never enters the shipped patch.
+
+**Saves and settings.**
+Godot 4 writes `user://` saves and settings to `%APPDATA%\Godot\app_userdata\<project>` on Windows or `~/.local/share/godot/app_userdata/<project>` on Linux (or the configured `custom_user_dir_name` when `use_custom_user_dir` is true), read from `project.binary`/`project.godot` by `tools/Screen Proof/Godot/proof.py saves <game>`. Those locations are outside the copy, so `visual-qa tour` (or `screen-proof status --saves snapshot --save-paths ...`) snapshots and restores them via `SaveGuard` and proves in `saves.tsv` that no undeclared outside path changed.
 
 ### TyranoScript and other NW.js or Electron games - Untested idea
 

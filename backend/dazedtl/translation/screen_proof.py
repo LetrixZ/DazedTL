@@ -88,6 +88,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from dazedtl import system
 from dazedtl.storage import exclusive, hold
@@ -153,6 +154,14 @@ FILES = {
     "messages.tsv": ("kind", "key", "box", "text", "width", "room"),
     "saves.tsv": ("place", "before", "after"),
 }
+LABEL_METRICS = ("scrollWidth", "truncated")
+
+
+def label_columns(*, metrics: bool = False) -> tuple[str, ...]:
+    """Return ``labels.tsv`` columns, optionally with layout-metric columns."""
+    return FILES["labels.tsv"] + (LABEL_METRICS if metrics else ())
+
+
 # What a driver may write, so a runaway one cannot fill the disk or memory.
 TABLE_LIMIT = 32_000_000
 PICTURE_LIMIT = 20_000_000
@@ -988,21 +997,63 @@ def _outside(place, copy):
         return True
 
 
-def _proof(rows, copy):
+def _covered_snapshot(place, allowed_paths, allowed_registry):
+    """Whether an outside *place* is covered by a declared SaveGuard snapshot."""
+    text = place.strip()
+    if not text:
+        return False
+    norm_reg = text.replace("/", "\\")
+    if norm_reg.upper().startswith("HKEY_CURRENT_USER\\"):
+        norm_reg = "HKCU\\" + norm_reg[len("HKEY_CURRENT_USER\\") :]
+    for key in allowed_registry:
+        key_norm = key.replace("/", "\\")
+        if norm_reg.casefold() == key_norm.casefold() or norm_reg.casefold().startswith(
+            key_norm.casefold() + "\\"
+        ):
+            return True
+    try:
+        expanded = Path(os.path.expandvars(os.path.expanduser(text)))
+    except OSError, ValueError:
+        return False
+    if not expanded.is_absolute():
+        return False
+    for allowed in allowed_paths:
+        try:
+            if _inside(expanded, allowed):
+                return True
+        except OSError, ValueError:
+            continue
+    return False
+
+
+def _proof(rows, copy, *, allowed_paths=(), allowed_registry=()):
     """What saves.tsv's *rows* prove: True when they list the game's saves
-    and none outside the copy changed, False with the places that did, or
-    False when they list none."""
+    and none outside the copy (excluding declared SaveGuard snapshots) changed,
+    False with the places that did, or False when they list none."""
     if not rows:
         return False, []
     changed = [
         row["place"]
         for row in rows
-        if row["before"] != row["after"] and _outside(row["place"], copy)
+        if row["before"] != row["after"]
+        and _outside(row["place"], copy)
+        and not _covered_snapshot(row["place"], allowed_paths, allowed_registry)
     ]
     return not changed, changed
 
 
 # The driver's files
+
+
+def escape(value):
+    """Escape text for a driver TSV cell, the exact inverse of `_unescape`."""
+    return (
+        ("" if value is None else str(value))
+        .replace("\\", "\\\\")
+        .replace("\t", "\\t")
+        .replace("\r", "")
+        .replace("\n", "\\n")
+    )
 
 
 def _unescape(value):
@@ -1311,6 +1362,8 @@ def look(
     what its driver wrote; returns the facts. A look past a budget starts
     nothing and returns its named skip."""
     from dazedtl import game_launch
+    from dazedtl.game_launch._saves import SaveGuard
+    from dazedtl.translation import screen_proof_drivers
 
     source = Path(source)
     skipped = refusal(workspace, project_id, source, kind, point, until)
@@ -1327,12 +1380,37 @@ def look(
         raise ValueError(
             "screen-proof is using or removing this copy now; ask again once that ends."
         )
+    backup_dir = None
     try:
         # Asked again once held, so nothing swapped in meanwhile is followed.
         linked = _way(workspace, project_id, kind, GAME, OUTPUT)
         if linked:
             raise ValueError(f"{linked}, so the copy is not looked at.")
         _empty_output(target)
+        raw_saves = record.get("saves")
+        saves_cfg = raw_saves if isinstance(raw_saves, dict) else {}
+        snap_paths = (
+            list(saves_cfg.get("paths") or ())
+            if not _apart(program) and saves_cfg.get("where") == "snapshot"
+            else []
+        )
+        snap_regs = (
+            list(saves_cfg.get("registry") or ())
+            if not _apart(program) and saves_cfg.get("where") == "snapshot"
+            else []
+        )
+        before_saves = {}
+        if snap_paths or snap_regs:
+            before_saves = screen_proof_drivers.snapshot_save_states(
+                snap_paths, snap_regs
+            )
+            backup_dir = SaveGuard.snapshot(
+                workspace,
+                project_id,
+                f"sp-{secrets.token_hex(4)}",
+                paths=snap_paths,
+                registry_keys=snap_regs,
+            )
         # The look's picture and the run's home go into a folder made for
         # this look alone, so nothing put in the copy's folder beforehand,
         # such as a link, is written through; it goes with the look.
@@ -1350,6 +1428,18 @@ def look(
             )
         finally:
             system.remove_tree(run, missing_ok=True, ignore_errors=True)
+            if snap_paths or snap_regs:
+                after_saves = screen_proof_drivers.snapshot_save_states(
+                    snap_paths, snap_regs
+                )
+                output = target / OUTPUT
+                if not (output / "saves.tsv").is_file():
+                    screen_proof_drivers.write_saves_tsv(
+                        output, before_saves, after_saves
+                    )
+            if backup_dir is not None:
+                with contextlib.suppress(OSError, ValueError, RuntimeError):
+                    SaveGuard.restore(backup_dir)
         return _kept(source, kind, point, copy, target, answer, waited)
     finally:
         held.close()
@@ -1393,7 +1483,14 @@ def _kept(source, kind, point, copy, target, answer, waited):
         if not _apart(target / copy["program"]) and isinstance(
             record.get("saves"), dict
         ):
-            proven, changed = _proof(tables["saves.tsv"], target)
+            saves_cfg = record["saves"]
+            is_snap = saves_cfg.get("where") == "snapshot"
+            proven, changed = _proof(
+                tables["saves.tsv"],
+                target,
+                allowed_paths=saves_cfg.get("paths") or () if is_snap else (),
+                allowed_registry=saves_cfg.get("registry") or () if is_snap else (),
+            )
             if started:
                 record["saves"].update(proven=proven, outside=changed)
             saves = proven, changed
@@ -1455,8 +1552,14 @@ def _kept(source, kind, point, copy, target, answer, waited):
             )
         if saves is not None:
             proven, changed = saves
+            is_snap = (record.get("saves") or {}).get("where") == "snapshot"
             facts["saves"] = (
-                "The driver's saves.tsv shows the game saved only inside the copy."
+                (
+                    "SaveGuard isolated declared external saves and saves.tsv "
+                    "shows no undeclared outside writes."
+                    if is_snap
+                    else "The driver's saves.tsv shows the game saved only inside the copy."
+                )
                 if proven
                 else "The game wrote outside the copy: " + ", ".join(changed) + "."
                 if changed
@@ -1521,13 +1624,25 @@ def run(workspace, project_id, source, arguments, paths, stopped, progress):
 
 
 def status(
-    source, *, workspace=None, project_id=None, driver=None, saves=None, why=None
+    source,
+    *,
+    workspace=None,
+    project_id=None,
+    driver=None,
+    saves=None,
+    why=None,
+    save_paths=None,
+    save_registry=None,
 ):
     """The record as the helper prints it, with why copies of the project
     stayed at DazedTL's last start where the *workspace* and *project_id*
-    are given; with *driver*, works or skipped, or *saves*, inside or
-    outside, it keeps that first, with *why*, which a set-aside driver and
-    a statement of saves need."""
+    are given; with *driver*, works or skipped, or *saves*, inside,
+    snapshot or outside, it keeps that first, with *why*, which a set-aside
+    driver and a statement of saves need."""
+    from dazedtl.game_launch._saves import validate_registry_key, validate_save_path
+
+    if (save_paths or save_registry) and saves != "snapshot":
+        raise ValueError("--save-paths and --save-reg go with --saves snapshot.")
     if driver is not None or saves is not None:
         why = why if isinstance(why, str) else ""
         if (driver == "skipped" or saves is not None) and not why.strip():
@@ -1538,6 +1653,15 @@ def status(
             raise ValueError(
                 "The engine saves inside its folder, via snapshot, or outside it."
             )
+        validated_paths = []
+        validated_regs = []
+        if saves == "snapshot":
+            validated_paths = [str(validate_save_path(p)) for p in (save_paths or ())]
+            validated_regs = [validate_registry_key(k) for k in (save_registry or ())]
+            if not validated_paths and not validated_regs:
+                raise ValueError(
+                    "Snapshot saves require --save-paths and/or --save-reg."
+                )
         with _changing(source) as record:
             if driver is not None:
                 record["driver"] = {
@@ -1547,11 +1671,15 @@ def status(
                 }
             if saves is not None:
                 # A new statement waits for its own proof.
-                record["saves"] = {
+                saves_entry: dict[str, Any] = {
                     "where": saves,
                     "why": why.strip()[:600],
                     "at": now(),
                 }
+                if saves == "snapshot":
+                    saves_entry["paths"] = validated_paths
+                    saves_entry["registry"] = validated_regs
+                record["saves"] = saves_entry
     record = _read(source)
     version = originals.version(source)
     entry = record["pictured"].get(version) or {}

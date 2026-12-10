@@ -1,10 +1,10 @@
-# Unity Visual QA Probe (BepInEx 5 / 6)
+# Unity Mono Copy-Only Visual QA Probe
 
-Optional lightweight BepInEx probe for Unity games during `visual-qa tour`.
-Not needed for standalone asset patches unless the assistant wants exact `TMP_Text` / `UnityEngine.UI.Text` truncation and bounding-box telemetry in addition to pixel analysis.
+Copy-only Visual QA driver for Unity Mono games during `visual-qa tour` (no BepInEx, no shipped DLL changes).
 
 ## How it works
 
-1. On each `shot` step, `visual-qa tour` writes the current screen ID to `<copy>/screen-proof/probe-req.txt`.
-2. `VisualQaProbe.cs` watches `probe-req.txt`, enumerates active `TMP_Text` and `UnityEngine.UI.Text` components in active canvases, appends their screen-space bounds and truncation/overflow state to `screen-proof/labels.tsv` and `screen-proof/boxes.tsv`, and writes the screen ID to `screen-proof/probe-ack.txt`.
-3. `visual_qa.py` reads `labels.tsv` / `boxes.tsv` and merges any `wide`, `overlap`, `below-screen`, or `truncated` faults into `.dazedtl/visual-qa/report.json`.
+1. `tools/Screen Proof/Unity/proof.py install <copy>` compiles `VisualQaProbe.cs` against the copy's own `*_Data/Managed/*.dll` files and merges the `DazedTL.VisualQa` types + one `EnsureInstalled()` call into an early `Awake()`/`Start()` in the copy's `Assembly-CSharp.dll` via `tools/Unity Asset Patcher/managed_patch.py inject-probe`.
+2. On each `shot` step, `visual-qa tour` writes the current screen ID to `<copy>/screen-proof/probe-req.txt`.
+3. `VisualQaProbeBehaviour` polls `probe-req.txt`, enumerates active `TMP_Text` and `UnityEngine.UI.Text` components, appends screen-space bounds, `scrollWidth`, and truncation/overflow state to `screen-proof/labels.tsv` and `screen-proof/boxes.tsv`, and writes the screen ID to `screen-proof/probe-ack.txt`.
+4. `visual_qa.py` reads `labels.tsv` / `boxes.tsv` via `screen_proof._table` and merges any `overflow`, `overlap`, `below-screen`, or `untranslated` faults into `.dazedtl/visual-qa/report.json`.

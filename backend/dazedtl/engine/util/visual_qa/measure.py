@@ -369,7 +369,42 @@ def _detect_tofu_boxes(build_arr: np.ndarray) -> list[dict[str, Any]]:
     return []
 
 
-def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _check_hook_labels(
+    hook_labels: list[dict[str, Any]],
+    orig_hook_labels: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    orig_overlaps: set[tuple[str, str]] = set()
+    orig_extents: dict[str, tuple[int, int, int, int]] = {}
+    if orig_hook_labels:
+        orig_rects: list[tuple[str, int, int, int, int]] = []
+        for orow in orig_hook_labels:
+            obox = str(orow.get("box") or "text")
+            ox = int(float(orow.get("x") or 0))
+            oy = int(float(orow.get("y") or 0))
+            ow = int(float(orow.get("width") or 0))
+            oh = int(float(orow.get("height") or 0))
+            orig_rects.append((obox, ox, oy, ow, oh))
+            prev = orig_extents.get(obox)
+            if prev is None:
+                orig_extents[obox] = (ox, ox + ow, oy, oy + oh)
+            else:
+                orig_extents[obox] = (
+                    min(prev[0], ox),
+                    max(prev[1], ox + ow),
+                    min(prev[2], oy),
+                    max(prev[3], oy + oh),
+                )
+        for i in range(len(orig_rects)):
+            b1, x1, y1, w1, h1 = orig_rects[i]
+            for j in range(i + 1, len(orig_rects)):
+                b2, x2, y2, w2, h2 = orig_rects[j]
+                if b1 == b2:
+                    continue
+                ix = max(0, min(x1 + w1, x2 + w2) - max(x1, x2))
+                iy = max(0, min(y1 + h1, y2 + h2) - max(y1, y2))
+                if ix > 4 and iy > 4:
+                    orig_overlaps.add((min(b1, b2), max(b1, b2)))
+
     faults: list[dict[str, Any]] = []
     rects: list[tuple[str, str, int, int, int, int]] = []
     for row in hook_labels:
@@ -383,6 +418,7 @@ def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]
         sh = int(float(row.get("screen_height") or 0))
         scroll_w = int(float(row.get("scrollWidth") or w))
         truncated = str(row.get("truncated") or "0") in ("1", "true", "True")
+        orig_box = orig_extents.get(box)
 
         if truncated or (w > 0 and scroll_w > w + 2):
             faults.append(
@@ -394,7 +430,9 @@ def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]
                     "fix": "text-qa",
                 }
             )
-        if sw > 0 and (x < 0 or x + w > sw):
+        off_left = x < 0 and (orig_box is None or x < orig_box[0])
+        off_right = x + w > sw and (orig_box is None or x + w > orig_box[1])
+        if sw > 0 and (off_left or off_right):
             faults.append(
                 {
                     "kind": "overflow",
@@ -404,7 +442,9 @@ def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]
                     "fix": "text-qa",
                 }
             )
-        if sh > 0 and (y < 0 or y + h > sh):
+        off_top = y < 0 and (orig_box is None or y < orig_box[2])
+        off_bot = y + h > sh and (orig_box is None or y + h > orig_box[3])
+        if sh > 0 and (off_top or off_bot):
             faults.append(
                 {
                     "kind": "overflow",
@@ -432,6 +472,8 @@ def _check_hook_labels(hook_labels: list[dict[str, Any]]) -> list[dict[str, Any]
         for j in range(i + 1, len(rects)):
             b2, t2, x2, y2, w2, h2 = rects[j]
             if b1 == b2:
+                continue
+            if (min(b1, b2), max(b1, b2)) in orig_overlaps:
                 continue
             ix = max(0, min(x1 + w1, x2 + w2) - max(x1, x2))
             iy = max(0, min(y1 + h1, y2 + h2) - max(y1, y2))
@@ -539,6 +581,7 @@ def analyze_capture(
     prev_png: str | Path | None = None,
     hook_labels: list[dict[str, Any]] | None = None,
     *,
+    orig_hook_labels: list[dict[str, Any]] | None = None,
     ocr: bool = True,
     ocr_tsv: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -561,7 +604,7 @@ def analyze_capture(
     faults.extend(_detect_border_clipping(build_arr, orig_arr))
     faults.extend(_detect_tofu_boxes(build_arr))
     if hook_labels:
-        faults.extend(_check_hook_labels(hook_labels))
+        faults.extend(_check_hook_labels(hook_labels, orig_hook_labels=orig_hook_labels))
     if ocr and not any(f["source"] == "auto:blank" for f in faults):
         faults.extend(_detect_ocr_untranslated(build_png, ocr_tsv=ocr_tsv))
     return faults

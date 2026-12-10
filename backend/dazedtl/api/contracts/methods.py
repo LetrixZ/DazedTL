@@ -862,8 +862,10 @@ class ScreenProofRequest(TypedDict):
     until: NotRequired[str]
     # With status: the driver's state or where the engine saves, and why.
     driver: NotRequired[Literal["works", "skipped"]]
-    saves: NotRequired[Literal["inside", "outside"]]
+    saves: NotRequired[Literal["inside", "outside", "snapshot"]]
     why: NotRequired[str]
+    save_paths: NotRequired[list[str]]
+    save_registry: NotRequired[list[str]]
     # With save: the copy's files to keep for the next copies.
     files: NotRequired[list[str]]
     # With notes: the engine, and the draft to keep for it.

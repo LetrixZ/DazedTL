@@ -3,8 +3,9 @@
 Owns ``.dazedtl/visual-qa/report.json`` and ``.dazedtl/visual-qa/captures/``
 (already ignored by Git via ``GAME_TOOL_GITIGNORE_BLOCK``). Combines
 ``screen_proof`` isolated copies, ``SaveGuard`` external-save snapshots,
-``game_launch.tour`` interactive input, optional CDP / Unity BepInEx probes,
-automated ``measure.analyze_capture`` checks, and assistant vision findings.
+``game_launch.tour`` interactive input, optional CDP or copy-only Godot 4 /
+Unity Mono probes, automated ``measure.analyze_capture`` checks, and assistant
+vision findings.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 from dazedtl import system
 from dazedtl.storage import exclusive
 
-from . import launch_check, screen_proof
+from . import launch_check, screen_proof, screen_proof_drivers
 from .files import RECORD_LIMIT, bound, project_path, read_json, unchanged
 
 ACTION = "visual_qa_tour"
@@ -337,6 +338,26 @@ def _reconcile_findings(
     return merged
 
 
+def _merge_unique(
+    explicit: list[str] | tuple[str, ...], detected: list[str] | tuple[str, ...]
+) -> list[str]:
+    return list(dict.fromkeys([*explicit, *detected]))
+
+
+def _read_probe_hook_name(output_dir: Path, detected_engine: str | None) -> str:
+    info_path = output_dir / "probe-info.txt"
+    if info_path.is_file() and not info_path.is_symlink():
+        try:
+            text = (
+                system.read_bytes(info_path).decode("utf-8", errors="replace").strip()
+            )
+            if text in ("godot", "unity-mono", "probe"):
+                return text
+        except OSError:
+            pass
+    return detected_engine if detected_engine in ("godot", "unity-mono") else "probe"
+
+
 def run_tour(
     workspace: str | Path,
     project_id: str,
@@ -349,6 +370,7 @@ def run_tour(
     cdp: bool = False,
     save_paths: list[str] | tuple[str, ...] = (),
     save_registry: list[str] | tuple[str, ...] = (),
+    probe_timeout: float = 2.0,
     stopped=lambda: False,
     progress=lambda _msg: None,
 ) -> dict[str, Any]:
@@ -363,29 +385,51 @@ def run_tour(
     captures_dir = project_path(source_path, CAPTURES, exists=False)
     captures_dir.mkdir(parents=True, exist_ok=True)
 
-    isolation = "own-home" if game_launch.own_home(source_path / prog_rel) else "inside"
-    if save_paths or save_registry:
+    isolated_home = screen_proof._apart(source_path / prog_rel)
+    detected_engine = (
+        None if cdp else screen_proof_drivers.detect_copy_engine(source_path, prog_rel)
+    )
+    effective_save_paths = list(save_paths)
+    effective_save_registry = list(save_registry)
+    gaps: list[str] = []
+
+    if not cdp and not isolated_home and detected_engine in ("godot", "unity-mono"):
+        try:
+            detected_saves = screen_proof_drivers.detect_save_targets(
+                source_path, detected_engine, prog_rel
+            )
+            effective_save_paths = _merge_unique(
+                effective_save_paths, detected_saves.get("paths") or ()
+            )
+            effective_save_registry = _merge_unique(
+                effective_save_registry, detected_saves.get("registry") or ()
+            )
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            gaps.append(f"External save path detection skipped: {exc}")
+
+    isolation = "own-home" if isolated_home else "inside"
+    if effective_save_paths or effective_save_registry:
         isolation = "snapshot"
 
     hook = "cdp" if cdp else "none"
     run_id = secrets.token_hex(6)
     backup_dir: Path | None = None
+    before_saves: dict[str, str] = {}
     orig_shots: dict[str, Path] = {}
-    gaps: list[str] = []
+    orig_labels_by_screen: dict[str, list[dict[str, Any]]] = {}
 
     try:
-        if save_paths or save_registry:
-            progress("Snapshotting declared external saves")
-            backup_dir = SaveGuard.snapshot(
-                workspace,
-                project_id,
-                run_id,
-                paths=save_paths,
-                registry_keys=save_registry,
-            )
-
         if original:
+            orig_backup: Path | None = None
             try:
+                if effective_save_paths or effective_save_registry:
+                    orig_backup = SaveGuard.snapshot(
+                        workspace,
+                        project_id,
+                        f"{run_id}-orig",
+                        paths=effective_save_paths,
+                        registry_keys=effective_save_registry,
+                    )
                 progress("Preparing original copy for comparison")
                 orig_info = screen_proof.begin(
                     workspace,
@@ -399,6 +443,17 @@ def run_tour(
                 )
                 orig_root = Path(orig_info["path"])
                 orig_out = orig_root / "screen-proof"
+                orig_engine = (
+                    None
+                    if cdp
+                    else screen_proof_drivers.detect_copy_engine(orig_root, prog_rel)
+                )
+                if not cdp and orig_engine in ("godot", "unity-mono"):
+                    inst = screen_proof_drivers.install_copy_driver(
+                        orig_root, prog_rel, engine=orig_engine
+                    )
+                    if not inst["installed"]:
+                        gaps.append(f"Original copy-only probe skipped: {inst['why']}")
                 orig_port = allocate_loopback_port() if cdp else None
                 orig_args = (
                     (f"--remote-debugging-port={orig_port}",) if orig_port else ()
@@ -411,9 +466,20 @@ def run_tour(
                     extra_args=orig_args,
                     cdp_port=orig_port,
                     probe_dir=orig_out,
+                    probe_timeout=probe_timeout,
                     stopped=stopped,
                     progress=progress,
                 )
+                orig_tsv_faults: list[str] = []
+                for row in screen_proof._table(orig_out, "labels.tsv", orig_tsv_faults):
+                    orig_labels_by_screen.setdefault(
+                        str(row.get("screen") or ""), []
+                    ).append(row)
+                if orig_tsv_faults:
+                    gaps.append(
+                        f"Original driver TSV malformed ({'; '.join(orig_tsv_faults)}); "
+                        "original geometry comparison skipped."
+                    )
                 for shot in orig_res.get("shots") or []:
                     src_png = Path(shot["path"])
                     if src_png.is_file():
@@ -423,6 +489,23 @@ def run_tour(
                         orig_shots[shot["id"]] = dst_png
             except (OSError, ValueError, RuntimeError, ConnectionError) as exc:
                 gaps.append(f"Original comparison skipped: {exc}")
+            finally:
+                if orig_backup is not None:
+                    with contextlib.suppress(Exception):
+                        SaveGuard.restore(orig_backup)
+
+        if effective_save_paths or effective_save_registry:
+            progress("Snapshotting declared external saves")
+            before_saves = screen_proof_drivers.snapshot_save_states(
+                effective_save_paths, effective_save_registry
+            )
+            backup_dir = SaveGuard.snapshot(
+                workspace,
+                project_id,
+                run_id,
+                paths=effective_save_paths,
+                registry_keys=effective_save_registry,
+            )
 
         progress("Preparing isolated build copy")
         build_info = screen_proof.begin(
@@ -437,6 +520,20 @@ def run_tour(
         )
         build_root = Path(build_info["path"])
         build_out = build_root / "screen-proof"
+        build_engine = (
+            None
+            if cdp
+            else (
+                screen_proof_drivers.detect_copy_engine(build_root, prog_rel)
+                or detected_engine
+            )
+        )
+        if not cdp and build_engine in ("godot", "unity-mono"):
+            inst = screen_proof_drivers.install_copy_driver(
+                build_root, prog_rel, engine=build_engine
+            )
+            if not inst["installed"]:
+                gaps.append(f"Copy-only probe setup failed: {inst['why']}")
         cdp_port = allocate_loopback_port() if cdp else None
         extra_args = (f"--remote-debugging-port={cdp_port}",) if cdp_port else ()
 
@@ -448,21 +545,77 @@ def run_tour(
             extra_args=extra_args,
             cdp_port=cdp_port,
             probe_dir=build_out,
+            probe_timeout=probe_timeout,
             stopped=stopped,
             progress=progress,
         )
         if tour_res.get("outcome") != "seen":
             gaps.append(str(tour_res.get("summary") or "Tour did not capture screens."))
 
-        # Read optional hooked labels.tsv emitted by CDP or Unity BepInEx probe.
-        labels_by_screen: dict[str, list[dict[str, Any]]] = {}
-        if (build_out / "labels.tsv").is_file():
-            if hook == "none":
-                hook = "bepinex"
-            for row in screen_proof._table(build_out, "labels.tsv", []):
-                labels_by_screen.setdefault(str(row.get("screen") or ""), []).append(
-                    row
+        if effective_save_paths or effective_save_registry:
+            after_saves = screen_proof_drivers.snapshot_save_states(
+                effective_save_paths, effective_save_registry
+            )
+            if not (build_out / "saves.tsv").is_file():
+                screen_proof_drivers.write_saves_tsv(
+                    build_out, before_saves, after_saves
                 )
+            save_faults: list[str] = []
+            save_rows = screen_proof._table(build_out, "saves.tsv", save_faults)
+            if save_faults:
+                gaps.append(f"Malformed saves.tsv ({'; '.join(save_faults)}).")
+            elif save_rows:
+                proven, changed = screen_proof._proof(
+                    save_rows,
+                    build_root,
+                    allowed_paths=effective_save_paths,
+                    allowed_registry=effective_save_registry,
+                )
+                if not proven and changed:
+                    gaps.append(
+                        "Undeclared external save writes detected: "
+                        + ", ".join(changed)
+                    )
+
+        # Read optional hooked labels.tsv emitted by CDP or copy-only probe.
+        tsv_faults: list[str] = []
+        labels_rows = screen_proof._table(build_out, "labels.tsv", tsv_faults)
+        if (build_out / "boxes.tsv").is_file():
+            screen_proof._table(build_out, "boxes.tsv", tsv_faults)
+        labels_by_screen: dict[str, list[dict[str, Any]]] = {}
+        for row in labels_rows:
+            labels_by_screen.setdefault(str(row.get("screen") or ""), []).append(row)
+
+        if tsv_faults:
+            gaps.append(
+                f"Malformed driver TSV ({'; '.join(tsv_faults)}); "
+                "degraded to pixel/OCR checks."
+            )
+
+        if not cdp:
+            probe_meta = tour_res.get("probe") or {}
+            timed_out = probe_meta.get("timed_out") or []
+            if timed_out:
+                names = ", ".join(str(s) for s in timed_out)
+                if not labels_rows:
+                    gaps.append(
+                        f"Probe did not acknowledge ({names}); "
+                        "degraded to pixel/OCR checks."
+                    )
+                else:
+                    gaps.append(f"Probe timed out on screen(s): {names}.")
+            elif (
+                (probe_meta.get("acked") or 0) > 0
+                and not labels_rows
+                and not tsv_faults
+            ):
+                gaps.append(
+                    "Probe acknowledged tour steps but wrote no labels.tsv rows; "
+                    "degraded to pixel/OCR checks."
+                )
+
+        if hook == "none" and labels_rows:
+            hook = _read_probe_hook_name(build_out, build_engine)
 
         screens_out: list[dict[str, Any]] = []
         new_auto_findings: list[dict[str, Any]] = []
@@ -482,6 +635,7 @@ def run_tour(
                 original_png=orig_png,
                 prev_png=prev_png,
                 hook_labels=labels_by_screen.get(sid),
+                orig_hook_labels=orig_labels_by_screen.get(sid),
             )
             prev_png = dst_png
 

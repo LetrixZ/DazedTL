@@ -142,6 +142,7 @@ game parses - that is how you catch one the extractor missed after an update.
    - `patch-glyphs <game_dir> --spec <glyphs.json> [--out <dir> | --in-place]` extends hardcoded `if (arg == "x") return sprites[n];` sprite-font chains with an `IndexOf` lookup block when adding characters to a custom sprite atlas.
    - `verify <orig_dll> <patched_dll> --expected <plan.json>` confirms identical type/method structure and untouched non-target IL instructions.
 4. **Verify every patched file** (`unity_patch.py verify <orig> <patched> --expected <plan.json>`): every untouched `path_id` must have identical raw SHA-256 bytes, and every targeted `path_id` must read back its new value.
+5. **Copy-only Visual QA probe (never shipped):** `visual-qa tour` / `tools/Screen Proof/Unity/proof.py` uses `managed_patch.py inject-probe` on the isolated copy's `Assembly-CSharp.dll` (no BepInEx); see `references/screen-proof.md` (`### Unity Mono`).
 
 ## Step 4b - BepInEx 5 dictionary hook (fallback only when standalone patching is blocked)
 

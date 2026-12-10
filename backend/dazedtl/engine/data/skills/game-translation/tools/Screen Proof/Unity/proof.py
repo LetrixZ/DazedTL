@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Copy-only Unity Mono screen-proof / Visual QA driver installer and save detector.
+
+    python -I proof.py install <copy> [--dll Assembly-CSharp.dll] [--hook Type::Method]
+    python -I proof.py saves <game_or_copy>
+
+Compiles ``VisualQaProbe.cs`` against the copy's own ``Managed/*.dll`` files and
+merges the probe type + entry call into the copy's ``Assembly-CSharp.dll`` via
+``managed_patch.py inject-probe`` (no BepInEx). IL2CPP builds are refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+
+HERE = Path(__file__).resolve().parent
+PROBE_CS = HERE / "VisualQaProbe.cs"
+UNITY_PATCHER_DIR = HERE.parents[1] / "Unity Asset Patcher"
+DAZEDTL_BACKEND_PARENT = HERE.parents[5]
+
+
+def _load_managed_patch():
+    spec = importlib.util.spec_from_file_location("_dtl_managed_patch", UNITY_PATCHER_DIR / "managed_patch.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("Could not load managed_patch.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_dtl_managed_patch"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _screen_proof():
+    if str(DAZEDTL_BACKEND_PARENT) not in sys.path:
+        sys.path.insert(0, str(DAZEDTL_BACKEND_PARENT))
+    from dazedtl.translation import screen_proof
+
+    return screen_proof
+
+
+def _ensure_mono(root: Path) -> Path:
+    """Validate *root* is Unity Mono (not IL2CPP) and return its ``*_Data`` folder."""
+    if (root / "GameAssembly.dll").is_file() or (root / "GameAssembly.so").is_file():
+        raise ValueError("Unity IL2CPP (GameAssembly) is out of scope for copy-only managed probe injection.")
+    managed = sorted(root.glob("*_Data/Managed/Assembly-CSharp.dll"))
+    if not managed:
+        raise FileNotFoundError(f"No *_Data/Managed/Assembly-CSharp.dll found under {root}")
+    if len(managed) > 1:
+        raise ValueError(f"Multiple *_Data/Managed folders found under {root}")
+    return managed[0].parent.parent
+
+
+def render_probe_cs() -> str:
+    """Render ``VisualQaProbe.cs`` with column headers from ``screen_proof.FILES``."""
+    sp = _screen_proof()
+    labels_hdr = "\\t".join(sp.label_columns(metrics=True))
+    boxes_hdr = "\\t".join(sp.FILES["boxes.tsv"])
+    text = PROBE_CS.read_text(encoding="utf-8")
+    return text.replace("__LABELS_HEADER__", labels_hdr).replace("__BOXES_HEADER__", boxes_hdr)
+
+
+def _write_probe_csproj(build_dir: Path, managed_dir: Path, target_dll_name: str) -> list[str]:
+    defines: list[str] = []
+    if (managed_dir / "Unity.TextMeshPro.dll").is_file():
+        defines.append("HAS_TMPRO")
+    if (managed_dir / "UnityEngine.UI.dll").is_file():
+        defines.append("HAS_UGUI")
+
+    has_mscorlib = (managed_dir / "mscorlib.dll").is_file()
+    excluded = {target_dll_name.casefold(), "visualqaprobe.dll"}
+    refs: list[str] = []
+    for dll in sorted(managed_dir.glob("*.dll")):
+        if dll.name.casefold() in excluded:
+            continue
+        refs.append(
+            f'    <Reference Include="{xml_escape(dll.stem)}">\n'
+            f'      <HintPath>{xml_escape(str(dll))}</HintPath>\n'
+            "      <Private>false</Private>\n"
+            "    </Reference>"
+        )
+
+    if has_mscorlib:
+        props = (
+            "    <TargetFramework>net472</TargetFramework>\n"
+            "    <NoStdLib>true</NoStdLib>\n"
+            "    <NoConfig>true</NoConfig>\n"
+            "    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>\n"
+            "    <AddAdditionalExplicitAssemblyReferences>false</AddAdditionalExplicitAssemblyReferences>\n"
+        )
+    else:
+        props = "    <TargetFramework>net8.0</TargetFramework>\n"
+
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <PropertyGroup>\n"
+        f"{props}"
+        "    <AssemblyName>VisualQaProbe</AssemblyName>\n"
+        "    <ImplicitUsings>disable</ImplicitUsings>\n"
+        "    <Nullable>disable</Nullable>\n"
+        "    <LangVersion>7.3</LangVersion>\n"
+        f'    <DefineConstants>{";".join(defines)}</DefineConstants>\n'
+        "  </PropertyGroup>\n"
+        "  <ItemGroup>\n"
+        + "\n".join(refs)
+        + "\n  </ItemGroup>\n"
+        "</Project>\n"
+    )
+    (build_dir / "VisualQaProbe.csproj").write_text(csproj, encoding="utf-8")
+    return defines
+
+
+def install(
+    copy_root: Path,
+    *,
+    dll_key: str = "Assembly-CSharp.dll",
+    hook: str | None = None,
+) -> dict[str, Any]:
+    """Compile ``VisualQaProbe.cs`` against *copy_root* Managed DLLs and merge it into the copy."""
+    data_dir = _ensure_mono(copy_root)
+    managed_dir = data_dir / "Managed"
+    managed_patch = _load_managed_patch()
+    target_dll, _game_root, rel_path = managed_patch.resolve_managed_dll(copy_root, dll_key)
+
+    cache_root = managed_patch.default_cache_dir()
+    cache_root.mkdir(parents=True, exist_ok=True)
+    build_dir = cache_root / f"probe-build-{secrets.token_hex(4)}"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        (build_dir / "VisualQaProbe.cs").write_text(render_probe_cs(), encoding="utf-8")
+        defines = _write_probe_csproj(build_dir, managed_dir, target_dll.name)
+        out_dir = build_dir / "out"
+        res = subprocess.run(
+            ["dotnet", "build", str(build_dir / "VisualQaProbe.csproj"), "-c", "Release", "-o", str(out_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        probe_dll = out_dir / "VisualQaProbe.dll"
+        if res.returncode != 0 or not probe_dll.is_file():
+            raise RuntimeError(f"Compiling VisualQaProbe.cs failed:\n{res.stdout}\n{res.stderr}")
+
+        report_path = build_dir / "probe-report.json"
+        exe = managed_patch.ensure_patcher()
+        cmd = [str(exe), "injectprobe", str(target_dll), str(probe_dll), str(target_dll), "--report", str(report_path)]
+        if hook:
+            cmd.extend(["--hook", hook])
+        merge_res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
+        if merge_res.returncode != 0:
+            raise RuntimeError((merge_res.stderr or merge_res.stdout).strip())
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        return {
+            "engine": "unity-mono",
+            "dll": rel_path.as_posix(),
+            "defines": defines,
+            **report,
+        }
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
+def detect_saves(target: Path) -> dict[str, Any]:
+    """Read ``*_Data/app.info`` and return external Unity save paths and registry keys."""
+    data_dir = _ensure_mono(target)
+    app_info = data_dir / "app.info"
+    company = ""
+    product = ""
+    if app_info.is_file():
+        lines = [line.strip() for line in app_info.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+        if len(lines) >= 2:
+            company, product = lines[0], lines[1]
+        elif len(lines) == 1:
+            company, product = "DefaultCompany", lines[0]
+    if not company or not product:
+        product = product or data_dir.name.removesuffix("_Data")
+        company = company or "DefaultCompany"
+
+    if os.name == "nt":
+        local_low = Path(os.environ.get("USERPROFILE") or Path.home()) / "AppData" / "LocalLow" / company / product
+        reg_key = f"HKCU\\Software\\{company}\\{product}"
+        paths = [str(local_low)]
+        registry = [reg_key]
+        desc = f"{local_low} and {reg_key}"
+    else:
+        xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+        unity3d = xdg_cfg / "unity3d" / company / product
+        paths = [str(unity3d)]
+        registry = []
+        desc = str(unity3d)
+
+    return {
+        "engine": "unity-mono",
+        "company": company,
+        "product": product,
+        "paths": paths,
+        "registry": registry,
+        "statement": f"Unity Mono writes persistentDataPath/PlayerPrefs to {desc} (outside the copy), so SaveGuard snapshots and restores it.",
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_inst = sub.add_parser("install", help="Compile and merge copy-only VisualQaProbe into a Unity Mono copy.")
+    p_inst.add_argument("copy", type=Path, help="Isolated copy directory.")
+    p_inst.add_argument("--dll", default="Assembly-CSharp.dll", help="Target managed DLL name or relative path.")
+    p_inst.add_argument("--hook", default=None, help="Optional Type::Method hook target (defaults to early Awake/Start).")
+
+    p_saves = sub.add_parser("saves", help="Inspect Unity Mono *_Data/app.info external save targets.")
+    p_saves.add_argument("target", type=Path, help="Game or copy directory.")
+
+    args = parser.parse_args(argv)
+    if args.command == "install":
+        res = install(args.copy.resolve(), dll_key=args.dll, hook=args.hook)
+    else:
+        res = detect_saves(args.target.resolve())
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

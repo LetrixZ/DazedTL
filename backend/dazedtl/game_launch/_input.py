@@ -85,22 +85,34 @@ def _sleep_checked(seconds: float, stopped, deadline: float) -> None:
         time.sleep(min(POLL_STEP, left))
 
 
-def _trigger_unity_probe(probe_dir: Path, shot_id: str, timeout: float = 2.0) -> None:
-    """Write ``probe-req.txt`` and wait briefly for ``VisualQaProbe.cs`` to ack."""
+def _trigger_probe(
+    probe_dir: Path,
+    shot_id: str,
+    timeout: float = 2.0,
+    *,
+    stopped=lambda: False,
+    deadline: float | None = None,
+) -> bool:
+    """Write ``probe-req.txt`` and wait briefly for an injected probe to ack."""
     probe_dir.mkdir(parents=True, exist_ok=True)
     req = probe_dir / "probe-req.txt"
     ack = probe_dir / "probe-ack.txt"
     system.unlink(ack, missing_ok=True)
     system.write_text(req, shot_id)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    end = time.monotonic() + max(0.0, timeout)
+    if deadline is not None:
+        end = min(end, deadline)
+    while time.monotonic() < end:
+        if stopped():
+            raise InterruptedError("Visual QA tour stopped at your request.")
         if ack.is_file():
             try:
                 if ack.read_text(encoding="utf-8", errors="replace").strip() == shot_id:
-                    return
+                    return True
             except OSError:
                 pass
         time.sleep(0.05)
+    return False
 
 
 def run_tour(
@@ -113,6 +125,7 @@ def run_tour(
     *,
     cdp: Any = None,
     probe_dir: str | Path | None = None,
+    probe_timeout: float = 2.0,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Execute validated tour *steps* against *window* on *desktop*."""
@@ -126,6 +139,9 @@ def run_tour(
     deadline = started + timeout
     shots: list[dict[str, Any]] = []
     step_log: list[dict[str, Any]] = []
+    probe_requested = 0
+    probe_acked = 0
+    probe_timed_out: list[str] = []
 
     for idx, step in enumerate(validated):
         if stopped():
@@ -195,8 +211,20 @@ def run_tour(
                     entry["shot"] = safe_name
                 if cdp is not None:
                     cdp.collect_screen(shot_id)
-                if probe_path is not None:
-                    _trigger_unity_probe(probe_path, shot_id)
+                elif probe_path is not None:
+                    probe_requested += 1
+                    acked = _trigger_probe(
+                        probe_path,
+                        shot_id,
+                        timeout=probe_timeout,
+                        stopped=stopped,
+                        deadline=deadline,
+                    )
+                    entry["probe_acked"] = acked
+                    if acked:
+                        probe_acked += 1
+                    else:
+                        probe_timed_out.append(shot_id)
         except InterruptedError, TimeoutError:
             raise
         except (OSError, ValueError, RuntimeError, ConnectionError) as exc:
@@ -206,11 +234,17 @@ def run_tour(
     if cdp is not None and probe_path is not None:
         cdp.write_tsv(probe_path)
 
-    log_payload = {
+    log_payload: dict[str, Any] = {
         "steps": step_log,
         "shots": shots,
         "duration_seconds": round(time.monotonic() - started, 2),
     }
+    if probe_path is not None and cdp is None:
+        log_payload["probe"] = {
+            "requested": probe_requested,
+            "acked": probe_acked,
+            "timed_out": probe_timed_out,
+        }
     system.write_text(
         out / "tour-log.json", json.dumps(log_payload, indent=2, ensure_ascii=False)
     )

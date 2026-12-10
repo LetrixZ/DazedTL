@@ -1349,6 +1349,8 @@ class Translation:
         driver=None,
         saves=None,
         why=None,
+        save_paths=None,
+        save_registry=None,
         files=None,
         engine=None,
         text=None,
@@ -1376,6 +1378,8 @@ class Translation:
                     driver=driver,
                     saves=saves,
                     why=why,
+                    save_paths=save_paths,
+                    save_registry=save_registry,
                 )
             }
         if step == "save":

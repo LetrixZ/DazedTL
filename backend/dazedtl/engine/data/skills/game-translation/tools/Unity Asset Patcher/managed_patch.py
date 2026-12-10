@@ -280,9 +280,41 @@ def cmd_patch_glyphs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_inject_probe(args: argparse.Namespace) -> int:
+    if not args.in_place and not args.out:
+        raise ValueError("Specify either --out <dir> or --in-place.")
+    if args.in_place and args.out:
+        raise ValueError("Specify only one of --out or --in-place.")
+
+    src_dll, _game_root, rel_path = resolve_managed_dll(Path(args.target), args.dll)
+    dst_dll = src_dll if args.in_place else (Path(args.out).resolve() / rel_path)
+    dst_dll.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["injectprobe", str(src_dll), str(Path(args.probe_dll).resolve()), str(dst_dll)]
+    if args.hook:
+        cmd.extend(["--hook", args.hook])
+    if args.report:
+        cmd.extend(["--report", str(Path(args.report).resolve())])
+    summary = _run_patcher(cmd)
+    print(f"{rel_path.as_posix()}: {summary}")
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     orig_dll = Path(args.original_dll).resolve()
     patched_dll = Path(args.patched_dll).resolve()
+    if args.probe_report:
+        print(
+            _run_patcher(
+                [
+                    "verify",
+                    str(orig_dll),
+                    str(patched_dll),
+                    "--probe-report",
+                    str(Path(args.probe_report).resolve()),
+                ]
+            )
+        )
+        return 0
     if not args.expected:
         print(_run_patcher(["verify", str(orig_dll), str(patched_dll)]))
         return 0
@@ -332,10 +364,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_glyphs.add_argument("--in-place", action="store_true", help="Overwrite DLL in place after verification")
     p_glyphs.add_argument("--report", help="Optional JSON report path")
 
+    p_probe = sub.add_parser("inject-probe", help="Merge copy-only VisualQaProbe types and hook Awake/Start via dnlib")
+    p_probe.add_argument("target", help="Game/copy directory or managed .dll path")
+    p_probe.add_argument("--probe-dll", required=True, help="Compiled VisualQaProbe.dll path")
+    p_probe.add_argument("--dll", default="Assembly-CSharp.dll", help="Default managed DLL name or relative path")
+    p_probe.add_argument("--hook", help="Optional Type::Method hook target")
+    p_probe.add_argument("--out", help="Output directory for patched DLL")
+    p_probe.add_argument("--in-place", action="store_true", help="Overwrite DLL in place after verification")
+    p_probe.add_argument("--report", help="Optional JSON report path for verify --probe-report")
+
     p_verify = sub.add_parser("verify", help="Verify patched DLL structure and IL against original")
     p_verify.add_argument("original_dll")
     p_verify.add_argument("patched_dll")
     p_verify.add_argument("--expected", help="Optional plan JSON to verify exact ldstr replacements")
+    p_verify.add_argument("--probe-report", help="Optional probe injection report JSON to verify copy-only probe merge")
     return parser
 
 
@@ -348,6 +390,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_patch(args)
     if args.command == "patch-glyphs":
         return cmd_patch_glyphs(args)
+    if args.command == "inject-probe":
+        return cmd_inject_probe(args)
     if args.command == "verify":
         return cmd_verify(args)
     return 1

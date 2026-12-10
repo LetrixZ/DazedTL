@@ -1128,11 +1128,25 @@ def _build_parser():
     )
     screen_proof.add_argument(
         "--saves",
-        choices=("inside", "outside"),
+        choices=("inside", "outside", "snapshot"),
         help="With status and --why: keep where the engine saves, as its section of the skill says; a copy that cannot get "
-        "a home of its own is looked at only for an engine that saves inside its folder",
+        "a home of its own is looked at only for an engine that saves inside its folder or uses snapshot",
     )
     screen_proof.add_argument("--why", help="With --driver or --saves: one sentence")
+    screen_proof.add_argument(
+        "--save-paths",
+        nargs="*",
+        default=None,
+        dest="sp_save_paths",
+        help="With status --saves snapshot: external save paths for SaveGuard",
+    )
+    screen_proof.add_argument(
+        "--save-reg",
+        nargs="*",
+        default=None,
+        dest="sp_save_reg",
+        help="With status --saves snapshot: HKCU registry keys for SaveGuard",
+    )
     screen_proof.add_argument(
         "--save",
         type=Path,
@@ -1644,7 +1658,13 @@ def main():
                 allowed = {
                     "begin": {"--original", "--exe"},
                     "look": {"--copy", "--point", "--until"},
-                    "status": {"--driver", "--saves", "--why"},
+                    "status": {
+                        "--driver",
+                        "--saves",
+                        "--why",
+                        "--save-paths",
+                        "--save-reg",
+                    },
                     "save": {"--copy"},
                     "notes": {"--save"},
                     "end": set(),
@@ -1660,6 +1680,8 @@ def main():
                         ("--driver", args.driver),
                         ("--saves", args.saves),
                         ("--why", args.why),
+                        ("--save-paths", args.sp_save_paths),
+                        ("--save-reg", args.sp_save_reg),
                         ("--save", args.draft),
                     )
                     if value not in (None, False) and name not in allowed
@@ -1694,6 +1716,8 @@ def main():
                     ("driver", args.driver),
                     ("saves", args.saves),
                     ("why", args.why),
+                    ("save_paths", args.sp_save_paths),
+                    ("save_registry", args.sp_save_reg),
                 ):
                     if value is not None:
                         params[key] = value

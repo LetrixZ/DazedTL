@@ -945,3 +945,167 @@ class RealLookTests(unittest.TestCase):
         self.assertEqual(self.listed(), before)
         if sys.platform.startswith("linux"):
             self.kwin.assertLeftNothing()
+
+
+class DriverContractAndSnapshotTests(Proofs):
+    def test_escape_roundtrip_and_malformed_tsv_refusal(self):
+        raw = "a\\b\tc\nd\re"
+        esc = screen_proof.escape(raw)
+        self.assertNotIn("\t", esc)
+        self.assertNotIn("\n", esc)
+        self.assertNotIn("\r", esc)
+        self.assertEqual(screen_proof._unescape(esc), "a\\b\tc\nde")
+
+        out = self.scratch / "bad_tsv"
+        out.mkdir()
+        # Missing required column
+        faults = []
+        (out / "labels.tsv").write_text("screen\tbox\n1\tb\n", encoding="utf-8")
+        self.assertEqual(screen_proof._table(out, "labels.tsv", faults), [])
+        self.assertTrue(any("no column" in f for f in faults))
+
+        # Wrong field count
+        faults = []
+        hdr = "\t".join(screen_proof.FILES["labels.tsv"])
+        (out / "labels.tsv").write_text(f"{hdr}\nonly_one_field\n", encoding="utf-8")
+        self.assertEqual(screen_proof._table(out, "labels.tsv", faults), [])
+        self.assertTrue(any("fields of" in f for f in faults))
+
+        # Non-UTF-8
+        faults = []
+        (out / "labels.tsv").write_bytes(b"\xff\xfe\x00\x00")
+        self.assertEqual(screen_proof._table(out, "labels.tsv", faults), [])
+        self.assertTrue(any("not UTF-8" in f for f in faults))
+
+    def test_snapshot_saves_isolated_and_undeclared_outside_rejected(self):
+        ext_dir = self.scratch / "external_saves"
+        ext_dir.mkdir()
+        (ext_dir / "slot1.sav").write_text("orig", encoding="utf-8")
+        other_outside = self.scratch / "undeclared_save.dat"
+
+        with self.assertRaises(ValueError):
+            screen_proof.status(self.game, saves="snapshot", why="No paths.")
+
+        screen_proof.status(
+            self.game,
+            saves="snapshot",
+            why="External SaveGuard snapshot.",
+            save_paths=[str(ext_dir)],
+        )
+        self.begin()
+
+        def touch_declared(program, root, capture, **options):
+            (ext_dir / "slot1.sav").write_text("mutated-by-tour", encoding="utf-8")
+            return dict(RAN)
+
+        with mock.patch.object(game_launch, "look", touch_declared):
+            facts = screen_proof.look(
+                self.workspace, PROJECT, self.game, "build", "measure"
+            )
+        self.assertIn("SaveGuard isolated", facts["saves"])
+        self.assertEqual((ext_dir / "slot1.sav").read_text(encoding="utf-8"), "orig")
+
+        # Undeclared outside write listed in saves.tsv must still fail proof.
+        facts_bad = self.look(
+            point="measure",
+            **{
+                "saves.tsv": tsv(
+                    screen_proof.FILES["saves.tsv"],
+                    [{"place": str(other_outside), "before": "-", "after": "10"}],
+                )
+            },
+        )
+        self.assertIn("wrote outside the copy", facts_bad["saves"])
+
+    def test_godot4_pck_and_ecfg_roundtrip(self):
+        import importlib.util
+        import struct
+
+        tools = (
+            Path(__file__).resolve().parents[1]
+            / "backend/dazedtl/engine/data/skills/game-translation/tools"
+        )
+        unpack_spec = importlib.util.spec_from_file_location(
+            "unpack_godot_pck", tools / "C++/Godot/unpack_godot_pck.py"
+        )
+        godot_spec = importlib.util.spec_from_file_location(
+            "godot_proof", tools / "Screen Proof/Godot/proof.py"
+        )
+        assert unpack_spec and unpack_spec.loader and godot_spec and godot_spec.loader
+        unpack_mod = importlib.util.module_from_spec(unpack_spec)
+        godot_mod = importlib.util.module_from_spec(godot_spec)
+        sys.modules["unpack_godot_pck"] = unpack_mod
+        unpack_spec.loader.exec_module(unpack_mod)
+        godot_spec.loader.exec_module(godot_mod)
+
+        # Build minimal PCK v3 with ECFG project.binary and dummy scene.
+        proj_bin = godot_mod.encode_ecfg(
+            [
+                ("application/config/name", godot_mod.encode_ecfg_string("TestGodot")),
+                (
+                    "application/run/main_scene",
+                    godot_mod.encode_ecfg_string("res://main.tscn"),
+                ),
+            ]
+        )
+        raw_files = [
+            ("res://project.binary", proj_bin),
+            ("res://main.tscn", b"[gd_scene format=3]\n"),
+        ]
+        copy_dir = self.scratch / "godot_copy"
+        copy_dir.mkdir()
+        pck_path = copy_dir / "Game.pck"
+        (copy_dir / "Game.exe").write_bytes(b"MZ" + bytes(64))
+
+        import hashlib
+
+        hdr_size = 0x70
+        entries = []
+        with pck_path.open("wb") as out:
+            out.write(b"\x00" * hdr_size)
+            for ppath, data in raw_files:
+                pos = out.tell()
+                pad = (16 - pos % 16) % 16
+                if pad:
+                    out.write(b"\x00" * pad)
+                off = out.tell() - hdr_size
+                out.write(data)
+                entries.append((ppath, off, len(data), hashlib.md5(data).digest(), 0))
+            pos = out.tell()
+            pad = (16 - pos % 16) % 16
+            if pad:
+                out.write(b"\x00" * pad)
+            dir_off = out.tell()
+            out.write(struct.pack("<I", len(entries)))
+            for ppath, off, sz, md5, fl in entries:
+                pb = ppath.encode("utf-8")
+                plen = (len(pb) + 3) & ~3
+                out.write(struct.pack("<I", plen) + pb + b"\x00" * (plen - len(pb)))
+                out.write(struct.pack("<QQ", off, sz) + md5 + struct.pack("<I", fl))
+            hdr = bytearray(hdr_size)
+            hdr[:4] = b"GDPC"
+            struct.pack_into("<IIIIIQQ", hdr, 4, 3, 4, 5, 0, 2, hdr_size, dir_off)
+            out.seek(0)
+            out.write(hdr)
+
+        res = godot_mod.install(copy_dir)
+        self.assertEqual(res["engine"], "godot")
+        saves = godot_mod.detect_saves(copy_dir)
+        self.assertEqual(saves["project_name"], "TestGodot")
+
+        unpacked = self.scratch / "godot_repacked"
+        self.assertEqual(unpack_mod.extract_archive(pck_path, unpacked, verify=True), 0)
+        self.assertTrue((unpacked / godot_mod.PROBE_RES_NAME).is_file())
+        probe_text = (unpacked / godot_mod.PROBE_RES_NAME).read_text(encoding="utf-8")
+        self.assertIn("\\t".join(screen_proof.label_columns(metrics=True)), probe_text)
+        ecfg_after = dict(
+            godot_mod.parse_ecfg((unpacked / "project.binary").read_bytes())
+        )
+        self.assertEqual(
+            godot_mod.decode_ecfg_variant(ecfg_after["application/config/name"]),
+            "TestGodot",
+        )
+        self.assertEqual(
+            godot_mod.decode_ecfg_variant(ecfg_after[godot_mod.AUTOLOAD_KEY]),
+            godot_mod.AUTOLOAD_VALUE,
+        )

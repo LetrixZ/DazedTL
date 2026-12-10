@@ -4511,8 +4511,10 @@ export type ScreenProofRequest = {
   point?: "measure" | "check" | "prove" | "change";
   until?: string;
   driver?: "works" | "skipped";
-  saves?: "inside" | "outside";
+  saves?: "inside" | "outside" | "snapshot";
   why?: string;
+  save_paths?: string[];
+  save_registry?: string[];
   files?: string[];
   engine?: string;
   text?: string;
