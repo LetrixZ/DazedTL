@@ -250,7 +250,9 @@ Do **not** include:
 Code `408` is a continuation of an editor comment. It is normally internal, but plugins can parse
 `108`/`408` comment blocks and display their contents to players. DazedTL extracts code-408 text
 only from recognized player-facing code-108 markers: {{SUPPORTED_CODE408_MARKERS}}, and each marker an
-enabled plugin lists in its `Choice Help Commands` setting (MPP_ChoiceEX's choice help).
+enabled plugin lists in its `Choice Help Commands` setting (MPP_ChoiceEX's choice help). The
+`タイトル：`/`内容：` markers are prefixes: ED's quest system draws the text after them, with the
+comment's following lines, as a quest's title and content.
 
 1. Inventory code-408 values and group them with their preceding code-108 command.
 2. Search enabled plugin sources and event-handling code for the discovered comment tags,

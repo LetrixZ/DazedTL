@@ -87,6 +87,12 @@ PATTERNS_108 = (
     ("text_indicator", r"text_indicator\s?:\s?(.+)"),
     ("NW名前指定", r"NW名前指定\s+(.+)"),
     ("<namePop:", r"<namePop:\s*([^>]+)>"),
+    # ED's annotation quest system (Game_Quest) draws the text after these
+    # prefixes, with the lines (408) after the comment, as a quest's title
+    # and content (util/rpgmaker_markers QUEST_COMMENT_PREFIXES): the same
+    # prefixes, so a comment this pass reads is one the 408 pass shows.
+    ("タイトル：", r"^タイトル：(.+)$"),
+    ("内容：", r"^内容：(.+)$"),
 )
 
 # ─── Scripts ─────────────────────────────────────────────────────────────────

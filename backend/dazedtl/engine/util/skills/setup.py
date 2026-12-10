@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from util.paths import SKILLS_DIR, runtime_data_file
-from util.rpgmaker_markers import SUPPORTED_CODE408_MARKERS
+from util.rpgmaker_markers import PluginList, comment_markers
 from util.rpgmaker_rewrap import WRAPPED_NOTE_TAGS
 
 _ENGINE_MARKERS = {
@@ -177,7 +177,7 @@ def load_project_setup(
     )
     body = _embed_identity_rules(body)
     marker_list = ", ".join(
-        f"`{marker}`" for marker in sorted(SUPPORTED_CODE408_MARKERS)
+        f"`{marker}`" for marker in sorted(comment_markers(PluginList()))
     )
     body = body.replace("{{SUPPORTED_CODE408_MARKERS}}", marker_list or "none")
     body = with_on_screen(_with_note_tags(body), on_screen)

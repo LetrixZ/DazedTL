@@ -12,7 +12,8 @@ shows at once:
   rows (408) MPP_ChoiceEX shows in the message window while the choice is
   open; the comment's first line is its marker, such as 選択肢ヘルプ
 - any other comment (108 and its 408 rows), which players read only when a
-  plugin shows the comments under its marker
+  plugin shows the comments under its marker, such as a quest window under a
+  タイトル：/内容： prefix (util/rpgmaker_markers `shows_comment`)
 
 Translation writes a block's text in parts. A part's anchor is the command
 that keeps the Japanese it was translated from, in ``_original``, and the
@@ -48,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 from util import target_text
+from util.rpgmaker_markers import shows_comment
 from util.speakers import (
     MessageSpeakers,
     display_name,
@@ -198,9 +200,11 @@ class Block:
     marker: str = ""
 
     def shown(self, markers: frozenset[str] | set[str]) -> bool:
-        """Whether players read it: a comment only under a marker a plugin
-        shows."""
-        return self.kind not in (HELP, COMMENT) or self.marker in markers
+        """Whether players read it: a comment only under a marker that shows
+        it (util/rpgmaker_markers `shows_comment`)."""
+        return self.kind not in (HELP, COMMENT) or shows_comment(
+            self.marker, markers
+        )
 
     @property
     def start(self) -> int:

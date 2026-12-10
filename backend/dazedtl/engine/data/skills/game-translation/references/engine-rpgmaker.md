@@ -474,9 +474,11 @@ Comments are invisible to the player by default, but plugins parse comment block
 "text_indicator"  -> r"text_indicator\s?:\s?(.+)"
 "NW名前指定"       -> r"NW名前指定\s+(.+)"
 "<namePop:"       -> r"<namePop:\s*([^>]+)>"
+"タイトル："        -> r"^タイトル：(.+)$"
+"内容："          -> r"^内容：(.+)$"
 ```
 
-**A `408` is never translatable on its own merits.** Walk backward past intervening 408s and past `-1` tombstones to the owning `108` and require *that* comment's `parameters[0].strip()` to be whitelisted. In production the 408 marker set holds exactly one entry: `選択肢ヘルプ` (choice help). Everything else in a comment block is developer notes or plugin configuration, and blanket-translating it rewrites runtime directives like `<ActiveMessage:...>` and note-tag config.
+**A `408` is never translatable on its own merits.** Walk backward past intervening 408s and past `-1` tombstones to the owning `108` and require *that* comment's `parameters[0].strip()` to be whitelisted. In production the 408 marker set holds `選択肢ヘルプ` (choice help) and the quest prefixes `タイトル：`/`内容：` (ED's quest window, whose text follows the prefix on the `108`). Everything else in a comment block is developer notes or plugin configuration, and blanket-translating it rewrites runtime directives like `<ActiveMessage:...>` and note-tag config.
 
 **Do not infer runtime visibility from the presence of Japanese text.** Audit by inventorying every 408 value grouped with its preceding 108, then grepping the *enabled* plugin sources for the discovered tags and parsing APIs. Enumerate every suspected player-facing marker that is NOT whitelisted with its plugin consumer and block counts, and print `No unsupported player-facing code-408 markers found` rather than omitting the section.
 
