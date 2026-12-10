@@ -23,6 +23,7 @@
 - **Translate:** a Lines icon on each file row opens that file in Lines.
 - **Project:** start DazedTL with a game folder path and optional project name to open or create it right away.
 - **Remote access:** a browser tab whose game needs you marks its icon and title, so you find it among several open tabs.
+- **Maps & events:** quest titles and descriptions hidden in comments now translate, with Comment text and Other event text on.
 
 ### Changed
 
