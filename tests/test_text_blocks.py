@@ -10,7 +10,13 @@ from pathlib import Path
 from dazedtl.translation import comment_text, file_lines
 from util import original_values
 from util import rpgmaker_blocks as blocks
-from util.rpgmaker_markers import comment_markers, data_plugins, game_plugins
+from util.rpgmaker_markers import (
+    PluginList,
+    comment_markers,
+    data_plugins,
+    game_plugins,
+)
+from util.rpgmaker_qa_preflight import visible_texts
 from util.rpgmaker_rewrap import (
     Layout,
     fit_document,
@@ -1082,6 +1088,72 @@ class TextBlockTests(unittest.TestCase):
                 "var $plugins = [];\n", encoding="utf-8"
             )
             self.assertIn("ChoiceHelp", comment_markers(game_plugins(game)))
+
+    def test_a_quest_comment_shows_under_its_title_and_content_markers(self):
+        # ED's annotation quest system draws the text after タイトル： and
+        # 内容： on a comment (108), and the lines (408) after it, in the
+        # quest window; the end-switch line it scans and editor labels are
+        # no quest text, and a run with Comment text off shows none of it.
+        listed = [
+            command(108, ["タイトル：商人の護衛☆"]),
+            command(108, ["内容：依頼主：商人の会長"]),
+            command(408, ["護衛を頼みたい。"]),
+            command(108, ["終了スイッチ：162"]),
+            command(408, ["内部フラグ"]),
+            command(108, ["主人公座標"]),
+            command(408, ["メモ"]),
+            command(0, []),
+        ]
+        comments = [
+            block for block in blocks.blocks(listed) if block.kind == blocks.COMMENT
+        ]
+        self.assertEqual(
+            [block.marker for block in comments],
+            [
+                "タイトル：商人の護衛☆",
+                "内容：依頼主：商人の会長",
+                "終了スイッチ：162",
+                "主人公座標",
+            ],
+        )
+        markers = comment_markers(PluginList())
+        self.assertIn("タイトル：", markers)
+        self.assertIn("内容：", markers)
+        self.assertEqual(
+            [block.shown(markers) for block in comments], [True, True, False, False]
+        )
+        self.assertEqual(
+            [block.shown(frozenset()) for block in comments],
+            [False, False, False, False],
+        )
+
+        # The quest text players read is the text after the prefix on the
+        # 108 and the lines after it; Text QA inventories both, with the
+        # kept prefix out of the value and its Japanese.
+        def comment_texts(commands):
+            return [
+                (value, translated, source)
+                for _path, value, kind, translated, source in visible_texts(
+                    "CommonEvents.json", {"list": commands}, markers
+                )
+                if kind == "comment text"
+            ]
+
+        self.assertEqual(
+            comment_texts(listed),
+            [
+                ("商人の護衛☆", False, None),
+                ("依頼主：商人の会長", False, None),
+                ("護衛を頼みたい。", False, None),
+            ],
+        )
+        translated = copy.deepcopy(listed)
+        translated[0]["parameters"] = ["タイトル：Guard the merchant"]
+        translated[0]["_original"] = "タイトル：商人の護衛☆"
+        self.assertEqual(
+            comment_texts(translated)[0],
+            ("Guard the merchant", True, "商人の護衛☆"),
+        )
 
     def test_markers_come_only_from_the_plugin_entries_the_game_loads(self):
         # A repeated enabled entry of a plugin never loads, nor on MZ one

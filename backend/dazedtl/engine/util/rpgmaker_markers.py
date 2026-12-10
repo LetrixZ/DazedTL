@@ -7,6 +7,14 @@ from pathlib import Path, PurePath
 from typing import Any, Iterable
 
 SUPPORTED_CODE408_MARKERS = frozenset({"選択肢ヘルプ"})
+# ED's annotation quest system (Game_Quest) reads a comment's text after
+# タイトル： (its title) or 内容： (its content), joins the lines (408) after
+# it to that text, and draws the whole in the quest window. Unlike a choice
+# help marker the quest marker is a prefix: the text it marks follows it on
+# the same line (108), which is also where a translation writes it back. The
+# system's 終了スイッチ：NNN line is no quest text: the script scans its digits
+# to advance its quest, so it stays an internal comment with no lines shown.
+QUEST_COMMENT_PREFIXES = ("タイトル：", "内容：")
 # Plugin settings that list the comment (108) markers whose lines (408) the
 # plugin shows players, such as MPP_ChoiceEX's choice help.
 MARKER_SETTINGS = frozenset({"Choice Help Commands"})
@@ -61,8 +69,36 @@ def plugin_markers(plugins: PluginList) -> frozenset[str]:
 
 def comment_markers(plugins: PluginList) -> frozenset[str]:
     """The markers whose comment lines players read in a game with these
-    plugins."""
-    return SUPPORTED_CODE408_MARKERS | plugin_markers(plugins)
+    plugins: the supported ones, each quest prefix, and each listing plugin
+    marker."""
+    return (
+        SUPPORTED_CODE408_MARKERS
+        | frozenset(QUEST_COMMENT_PREFIXES)
+        | plugin_markers(plugins)
+    )
+
+
+def comment_prefix(
+    marker_line: str, markers: frozenset[str] | set[str]
+) -> str | None:
+    """The quest prefix *marker_line* starts with, among *markers*, or None:
+    the prefix after which the comment's first line of quest text follows."""
+    return next(
+        (
+            prefix
+            for prefix in QUEST_COMMENT_PREFIXES
+            if prefix in markers and marker_line.startswith(prefix)
+        ),
+        None,
+    )
+
+
+def shows_comment(marker_line: str, markers: frozenset[str] | set[str]) -> bool:
+    """Whether players read a comment whose first line is *marker_line*,
+    under *markers* (see :func:`comment_markers`): the line is one of them,
+    or starts with a quest prefix among them, the text after the prefix
+    being the comment's first line of quest text."""
+    return marker_line in markers or comment_prefix(marker_line, markers) is not None
 
 
 PLUGIN_LIST = "js/plugins.js"

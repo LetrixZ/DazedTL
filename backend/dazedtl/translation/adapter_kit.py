@@ -128,8 +128,8 @@ _ENGINE_HINTS = {
     ),
     "unity": (
         "Unity",
-        "TODO: Read dumped TextAssets / MonoBehaviour / BepInEx dump JSONs by asset path + index.",
-        "TODO: Write translations into standalone asset patch or BepInEx translation store JSONs.",
+        "Built-in scan: run operation extract_unity first; write only the residue extractor for what its scan report lists (uncovered, unreadable, PlayMaker).",
+        "Write translations as standalone patch plans by asset file, pathId and field (managed: DLL, source, site) and apply them with the verified Unity patchers; BepInEx only when standalone patching is blocked.",
     ),
     "renpy": (
         "Ren'Py",

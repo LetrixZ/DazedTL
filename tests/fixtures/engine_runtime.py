@@ -2233,6 +2233,77 @@ try:
                     )
                 assert max(map(widest_line, beside)) <= 30, beside
                 assert max(map(widest_line, alone)) > 30, alone
+            # ED's annotation quest system draws a comment's text after its
+            # タイトル：/内容： prefix, and the lines (408) after it, in the
+            # quest window: the 408 pass translates those lines only, never
+            # the end-switch line it scans or an editor label; the 108 pass
+            # translates the text after the prefix, keeping the prefix.
+            quest_lines = [
+                command(108, ["内容：依頼主：商人の会長"]),
+                command(408, ["護衛を頼みたい。"]),
+                command(408, ["報酬は弾む。"]),
+                command(108, ["終了スイッチ：162"]),
+                command(408, ["内部フラグ"]),
+                command(108, ["主人公座標"]),
+                command(408, ["メモ"]),
+            ]
+            quest_words = {
+                "護衛を頼みたい。": "I need an escort.",
+                "報酬は弾む。": "The payment will be generous.",
+            }
+            with patch.multiple(
+                parser,
+                CODE408=True,
+                CODE108=False,
+                JOIN408=False,
+                FIXTEXTWRAP=False,
+                translateAI=extensions.point(
+                    lambda text, *_, **_places: [
+                        [quest_words.get(value, value) for value in text],
+                        [0, 0],
+                    ]
+                ),
+            ):
+                result = parse(quest_lines)
+            assert [row["parameters"] for row in result[:7]] == [
+                ["内容：依頼主：商人の会長"],
+                ["I need an escort."],
+                ["The payment will be generous."],
+                ["終了スイッチ：162"],
+                ["内部フラグ"],
+                ["主人公座標"],
+                ["メモ"],
+            ], result
+            assert result[1]["_original"] == "護衛を頼みたい。", result
+            with patch.multiple(
+                parser,
+                CODE108=True,
+                SPACES_108=["タイトル：", "内容："],
+                translateAI=extensions.point(
+                    lambda text, *_, **_places: [
+                        [
+                            {
+                                "商人の護衛☆": "Guard the merchant",
+                                "依頼主：商人の会長": "Client: the merchants guildmaster",
+                            }[value]
+                            for value in text
+                        ],
+                        [0, 0],
+                    ]
+                ),
+            ):
+                result = parse(
+                    [
+                        command(108, ["タイトル：商人の護衛☆"]),
+                        command(108, ["内容：依頼主：商人の会長"]),
+                        command(108, ["終了スイッチ：162"]),
+                    ]
+                )
+            assert [row["parameters"][0] for row in result[:3]] == [
+                "タイトル：Guard the merchant",
+                "内容：Client: the merchants guildmaster",
+                "終了スイッチ：162",
+            ], result
             # Narrower Line widths fit translated help again over its own
             # comment lines, beside the face; a comment that is no choice's
             # help, such as a plugin's setting, stays as written.

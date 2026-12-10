@@ -24,9 +24,9 @@ from util.original_values import Mirror, Originals, at
 from util.original_values import source as differing
 from util.rpgmaker_markers import (
     MARKER_SETTINGS,
-    SUPPORTED_CODE408_MARKERS,
     PluginList,
     comment_markers,
+    comment_prefix,
     data_plugins,
 )
 from util.rpgmaker_qa_reach import MAY_SHOW, Reach
@@ -117,7 +117,7 @@ def _entry(rows: list, file: str, path: tuple, text: str, kind: str) -> None:
 def visible_texts(
     name: str,
     document: Any,
-    markers: frozenset[str] = SUPPORTED_CODE408_MARKERS,
+    markers: frozenset[str] = comment_markers(PluginList()),
     variables: frozenset[int] = frozenset(),
 ):
     """Each text players read in one data file: its pointer's parts, its
@@ -131,10 +131,13 @@ def visible_texts(
     A message's or comment's rows count as translated where a translation
     owns them (see rpgmaker_blocks.owned), and their Japanese is the whole
     part's. Comment lines (408) count under the *markers* the game's plugins
-    show, such as a choice's help."""
+    show, such as a choice's help; a quest comment's first line (108) counts
+    too, its text after the quest prefix (util/rpgmaker_markers
+    `comment_prefix`), which a translation keeps in Japanese by design."""
     for list_path, commands in blocks.command_lists(document):
         translated_rows: dict[int, str | None] = {}
         comment_rows: set[int] = set()
+        quest_heads: dict[int, str] = {}
         for block in blocks.blocks(commands):
             for part in block.parts:
                 if part.translated:
@@ -142,11 +145,37 @@ def visible_texts(
                     translated_rows.update(dict.fromkeys(part.commands, source))
             if block.kind in (blocks.HELP, blocks.COMMENT) and block.shown(markers):
                 comment_rows.update(block.rows)
+                prefix = (
+                    comment_prefix(block.marker, markers)
+                    if block.kind == blocks.COMMENT and block.head is not None
+                    else None
+                )
+                if prefix is not None:
+                    quest_heads[block.head] = prefix
         for index, command in enumerate(commands):
             if not isinstance(command, dict):
                 continue
             code = blocks.code(command)
             parameters = command.get("parameters")
+            if code == 108 and index in quest_heads and parameters:
+                prefix = quest_heads[index]
+                recorded = command.get("_original")
+                first = (
+                    recorded.split("\n", 1)[0][len(prefix) :]
+                    if isinstance(recorded, str) and recorded.startswith(prefix)
+                    else None
+                )
+                current = parameters[0]
+                yield (
+                    list_path + (index, "parameters", 0),
+                    current[len(prefix) :]
+                    if isinstance(current, str) and current.startswith(prefix)
+                    else current,
+                    "comment text",
+                    index in translated_rows,
+                    first,
+                )
+                continue
             if code == 408:
                 if index in comment_rows and parameters:
                     base = list_path + (index, "parameters", 0)

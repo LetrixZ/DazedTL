@@ -939,7 +939,7 @@ class _Guided:
     def supported_files(self, _native):
         return {"Map001.json"}
 
-    def idle(self):
+    def idle(self, _project_id=None, *, isolated_workers=False):
         self.idled += 1
 
 

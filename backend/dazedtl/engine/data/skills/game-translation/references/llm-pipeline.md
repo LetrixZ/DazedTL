@@ -758,7 +758,7 @@ Prefer re-reviewing the current translated tree that retains `_original` over a 
 On an official update, diff the new data file against its **pre-update translated counterpart** so surviving translations are retained and newly official Japanese is not missed, scoping the pass to the full update diff including wholesale-replaced files.
 Locate the update by the recorded patch commit and its parent diff, not by file timestamps, and if the commit or a safe file scope cannot be established, stop without editing.
 
-**Read markers through the `_original`-aware accessor, not the live parameter.** RPG Maker code 408 continues a code-108 comment and most comment blocks are developer notes, so a 408 handler walks backwards past intervening 408 and empty `-1` commands to the owning 108 and requires its text to be in a supported-marker set (`選択肢ヘルプ` is the known one). On a re-run that 108 already reads `Choice Help`, and reading `parameters` orphans every 408 after the first run.
+**Read markers through the `_original`-aware accessor, not the live parameter.** RPG Maker code 408 continues a code-108 comment and most comment blocks are developer notes, so a 408 handler walks backwards past intervening 408 and empty `-1` commands to the owning 108 and requires its text to be in a supported-marker set (`選択肢ヘルプ`, and the quest prefixes `タイトル：`/`内容：`). On a re-run that 108 already reads `Choice Help`, and reading `parameters` orphans every 408 after the first run.
 
 ---
 

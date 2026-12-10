@@ -4422,7 +4422,7 @@ def parse(codeList, i, headerString, jaString):
 
         self.assertEqual(
             catalog(ENGINE_ROOT)["fingerprint"],
-            "14e4ef58cefb19187b6b4d8425f826cfee25b218c31f094ed1ae4b0a505dcda9",
+            "2ae1bd15a5bc894b965cd118b9112da00c21405ae50144e02f82511b54ce42d0",
         )
         # The investigation's sources are the reader's families, which
         # Other event text's run and its Lines rows read.
@@ -4496,6 +4496,41 @@ def parse(codeList, i, headerString, jaString):
             ],
             ["敵が現れた", "勝利！"],
         )
+        # A quest comment's first line reads after its タイトル：/内容： prefix,
+        # escapes and sub-labels whole; the end-switch line the quest script
+        # scans and an editor label read as nothing.
+        options = code_text.Options(
+            {
+                **dict.fromkeys(code_text.SETTINGS, False),
+                "CODE108": True,
+                "CUSTOM_108": [],
+                "KEEP_108": [],
+                "ENABLED_PLUGINS_357": set(),
+                "ENABLED_PATTERNS_355655": set(),
+            }
+        )
+        commands = [
+            {"code": 108, "parameters": ["タイトル：商人の護衛☆"]},
+            {"code": 108, "parameters": ["内容：依頼主：商人の会長"]},
+            {"code": 108, "parameters": [r"内容：\It[\v[50]]を納品する"]},
+            {"code": 108, "parameters": ["終了スイッチ：162"]},
+            {"code": 108, "parameters": ["主人公座標"]},
+        ]
+        parts = [
+            part
+            for index in range(len(commands))
+            for part in code_text.parts(commands, index, options)
+        ]
+        self.assertEqual(
+            [(part.label, part.sent) for part in parts],
+            [
+                ("タイトル：", "商人の護衛☆"),
+                ("内容：", "依頼主：商人の会長"),
+                ("内容：", r"\It[\v[50]]を納品する"),
+            ],
+        )
+        commands[0]["parameters"][0] = "タイトル：Guard the merchant"
+        self.assertEqual(code_text.held(commands[0], parts[0]), "Guard the merchant")
 
     def test_preparation_preview_keeps_native_guards_and_public_configuration(self):
         from dazedtl.compatibility.dazedmtl import ExistingBackend
