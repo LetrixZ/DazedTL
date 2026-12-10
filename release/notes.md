@@ -25,6 +25,8 @@
 - **Remote access:** a browser tab whose game needs you marks its icon and title, so you find it among several open tabs.
 - **Maps & events:** quest titles and descriptions hidden in comments now translate, with Comment text and Other event text on.
 
+- **Translate (Unity):** extraction scans the game into units deterministically, reporting unreadable files, set-aside strings and missing glyphs.
+
 ### Changed
 
 - **Translate:** an address term stays as it is used, "Onii-chan" as a pet name and "my older brother" as a relationship.

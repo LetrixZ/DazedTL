@@ -262,6 +262,7 @@ const fireLoad = () => {{ for (const fn of listeners.load || []) fn(); }};
             ["node", "-e", runner],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=True,
         )
         return json.loads(proc.stdout.strip().splitlines()[-1])

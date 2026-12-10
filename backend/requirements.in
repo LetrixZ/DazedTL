@@ -9,6 +9,9 @@ tiktoken>=0.8.0
 tqdm>=4.65.0
 jsbeautifier>=1.14.0
 pillow>=12.1.0
+# The built-in Unity adapter's scan/injection (translation/unity_extract.py).
+UnityPy>=1.25
+TypeTreeGeneratorAPI>=0.0.10
 markdown>=3.5.0
 numpy>=2.0
 opencv-python-headless>=4.10
