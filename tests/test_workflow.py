@@ -5572,3 +5572,96 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(self.service._visual_qa_settled(self.identity))
         self.engine.detect = lambda _root: "MVMZ"
         self.assertIsNone(self.service._visual_qa_settled(self.identity))
+
+    def test_progress_inherits_saved_text_export_when_omitted(self):
+        from util.len_progress import LenProject, check_progress, update_progress
+
+        self.engine.check_progress = lambda source, _opts, report: check_progress(
+            LenProject(game_root=Path(source), include_images=False), report
+        )
+        self.engine.progress = lambda source, _opts, report=None, **_kw: (
+            update_progress(
+                LenProject(game_root=Path(source), include_images=False), report
+            )
+            if report is not None
+            else {}
+        )
+        source_bytes = "はい。".encode()
+        custom_export = WORK + "/work/custom-units.json"
+        write_json(
+            self.game / custom_export,
+            {
+                "complete": True,
+                "units": [
+                    {
+                        "id": "line",
+                        "source": "はい。",
+                        "translation": "Yes.",
+                        "translated_from_sha256": digest(source_bytes),
+                    }
+                ],
+            },
+        )
+        # Case C: when no text export exists anywhere, omitting text still fails.
+        no_export_report = WORK + "/work/progress-none.json"
+        write_json(
+            self.game / no_export_report,
+            {
+                "phase": "patch",
+                "phases": {
+                    "preparation": "complete",
+                    "extraction": "complete",
+                    "translation": "complete",
+                    "images": "out_of_scope",
+                    "injection": "complete",
+                    "qa": "pending",
+                    "patch": "active",
+                },
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            self.service.progress(self.identity, no_export_report)
+
+        # Case A: an earlier report named a custom text export; a later report
+        # without text inherits it.
+        first_report = WORK + "/work/progress-first.json"
+        write_json(
+            self.game / first_report,
+            {
+                "phase": "injection",
+                "phases": {
+                    "preparation": "complete",
+                    "extraction": "complete",
+                    "translation": "complete",
+                    "images": "out_of_scope",
+                    "injection": "active",
+                    "qa": "pending",
+                    "patch": "pending",
+                },
+                "text": custom_export,
+            },
+        )
+        self.service.progress(self.identity, first_report)
+        followup = self.service.progress(self.identity, no_export_report)
+        self.assertEqual(followup["phases"]["patch"], "active")
+        self.assertEqual(followup["metrics"]["text"]["translated"], 1)
+
+        # Case B: with no previous report, defaults to EXPORT when present on disk.
+        progress_report.kept(self.profile, self.identity).unlink()
+        write_json(
+            self.game / EXPORT,
+            {
+                "complete": True,
+                "units": [
+                    {
+                        "id": "line",
+                        "source": "はい。",
+                        "translation": "Yes.",
+                        "translated_from_sha256": digest(source_bytes),
+                    }
+                ],
+            },
+        )
+        defaulted = self.service.progress(self.identity, no_export_report)
+        self.assertEqual(defaulted["phases"]["patch"], "active")
+        self.assertEqual(defaulted["metrics"]["text"]["total"], 1)

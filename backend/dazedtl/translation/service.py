@@ -119,6 +119,7 @@ from .requests import (
     sent_text,
 )
 from .results import (
+    EXPORT,
     QUOTES,
     TYPOGRAPHY,
     Results,
@@ -3288,6 +3289,19 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
         self.idle(project_id, "operation")
         _record, project = self.project(project_id)
         report = read_json(project.artifact(input_path))
+        if isinstance(report, dict) and not report.get("text"):
+            last = progress_report._last(self.workspace, project_id, project.root)
+            candidates = []
+            if isinstance(last, dict) and isinstance(last.get("text"), str):
+                candidates.append(last["text"])
+            candidates.append(EXPORT)
+            for candidate in candidates:
+                try:
+                    if project_path(project.root, candidate, exists=False).is_file():
+                        report = {**report, "text": candidate}
+                        break
+                except ValueError, OSError:
+                    continue
         images = self.image_progress(project_id)
         if images and isinstance(report, dict):
             report = {**report, "images": images}
