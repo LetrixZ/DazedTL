@@ -1276,6 +1276,99 @@ class WorkflowTests(unittest.TestCase):
         # The earlier run's own files never change.
         self.assertEqual(run_files(first), older_files)
 
+    def test_reused_line_corrects_after_bounds_are_relaxed(self):
+        selected = self.project.read()
+        self.service.save(
+            self.identity,
+            selected["revision"],
+            {**selected["options"], "mode": "agent"},
+        )
+        units = WORK + "/work/source-units.json"
+        receipt = WORK + "/work/receipt.json"
+
+        def organized(lines, bound):
+            write_json(
+                self.game / units,
+                {
+                    "version": 1,
+                    "units": [
+                        {
+                            "id": identity,
+                            "scene": identity[0],
+                            "source": source,
+                            "max_characters": bound,
+                        }
+                        for identity, source in lines.items()
+                    ],
+                },
+            )
+            run = self.prepared(self.service.organize(self.identity, units))["run"]
+            return run, self.service.jobs.store.load(run["id"])[1]
+
+        def accept(run, request, translations, replaces=None):
+            write_json(
+                self.game / receipt,
+                {
+                    "request_sha256": request["fingerprint"],
+                    "translations": translations,
+                    **({"replaces_sha256": replaces} if replaces else {}),
+                },
+            )
+            return self.service.accept(self.identity, run["id"], request["id"], receipt)
+
+        first, older = organized({"a/1": "はい。", "a/2": "いいえ。"}, 10)
+        [req] = older["requests"]
+        accept(first, req, {"a/1": "Yes.", "a/2": "No."})
+        # Relax max_characters from 10 to 40 and re-organize so the lines are reused.
+        second, plan = organized({"a/1": "はい。", "a/2": "いいえ。"}, 40)
+        self.assertEqual(set(plan["reused"]["units"]), {"a/1", "a/2"})
+
+        relaxed_first = "This is twenty-five chars"
+        self.assertEqual(len(relaxed_first), 25)
+        left_out = self.service.correct_lines(
+            self.identity,
+            {"QA-1": {"a/2": ("No.", relaxed_first)}},
+            {"text_qa": "task-1"},
+        )
+        self.assertEqual(left_out, {})
+
+        # A second correction via accept (correct_reused) also reads the previously
+        # relaxed receipt and enforces the new 40-character bound, not the old 10.
+        saved = Results(self.game).get(
+            {
+                **req,
+                "constraints": {
+                    "a/1": {"max_characters": 40},
+                    "a/2": {"max_characters": 40},
+                },
+            }
+        )
+        relaxed_second = "Twenty-eight characters here"
+        self.assertEqual(len(relaxed_second), 28)
+        accept(
+            second,
+            req,
+            {"a/1": "Yes.", "a/2": relaxed_second},
+            saved["result_sha256"],
+        )
+        too_long = "x" * 45
+        latest = Results(self.game).get(
+            {
+                **req,
+                "constraints": {
+                    "a/1": {"max_characters": 40},
+                    "a/2": {"max_characters": 40},
+                },
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "max_characters"):
+            accept(
+                second,
+                req,
+                {"a/1": "Yes.", "a/2": too_long},
+                latest["result_sha256"],
+            )
+
     def test_a_reused_line_corrects_after_its_sender_run_is_gone(self):
         # Workers accepted the earlier run's lines, but no saved run still
         # holds its plan (its folder is gone): the newest run's reused record

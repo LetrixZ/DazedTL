@@ -538,7 +538,7 @@ def _within(request, previous, translations, lines, codes):
     (Results.correct with lines): each line outside lines as previous holds
     it, each inside checked as translated() checks a result, under its
     constraints in lines."""
-    value = result_value(request, translations)
+    value = result_value({**request, "constraints": {}}, translations)
     outside = next(
         (
             identity
@@ -751,7 +751,15 @@ class Results:
         run reads from this receipt by unit ID (unit_results), only those
         may change, checked against these constraints, since other runs read
         the rest as they are."""
-        previous = self._receipt(request)
+        checked = (
+            request
+            if lines is None
+            else {
+                **request,
+                "constraints": {**request.get("constraints", {}), **lines},
+            }
+        )
+        previous = self._receipt(checked)
         if previous is None or replaces_sha256 != previous["result_sha256"]:
             raise ValueError(
                 "The accepted translation changed. Review its current result hash before applying a correction."

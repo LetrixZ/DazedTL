@@ -2964,9 +2964,6 @@ class Translation:
                     "reads. Get the latest run's results with results --run, then try again."
                 )
             self.jobs.store.overlapping(project_id, [request], exclude=job["id"])
-            value = results.get(request)
-            if not value:
-                raise LookupError(next(iter(lines)))
             # A line kept from an earlier request is checked under the
             # constraints organize kept it by, as _within checks it.
             checked = (
@@ -2974,6 +2971,9 @@ class Translation:
                 if kept is None
                 else {**request, "constraints": {**request["constraints"], **kept}}
             )
+            value = results.get(checked)
+            if not value:
+                raise LookupError(next(iter(lines)))
             shown = results.exported(checked, value, quotes, typography=typography)
             for identity, (expected, _text) in lines.items():
                 # The English given is the export's, or a correction saved
