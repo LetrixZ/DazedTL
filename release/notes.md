@@ -68,3 +68,4 @@
 - **Text QA:** status now names open questions, blocked bundles needing a new reviewer name, and finished stages ready to advance.
 - **Release:** the playtest bounds overflow and room checks by the message contents bitmap size, and advances splash or pretitle scenes before choosing New Game.
 - **Assistant-led Progress:** after you approve a translation run, "Needs you: Approve" no longer stays when your assistant reports the wait again before it notices.
+- **Visual QA:** tours now start without a bounded-text error, and orchestrate and checks finish no longer fail once a Visual QA report exists.
