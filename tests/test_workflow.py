@@ -36,11 +36,12 @@ from dazedtl.translation import (
     publication,
     tool_feedback,
     unit_results,
+    visual_qa,
 )
 from dazedtl.translation import service as service_module
 from dazedtl.translation.assistant_release import PackageRefusal
 from dazedtl.translation.compilation import compile_requests
-from dazedtl.translation.files import digest, evidence, read_json
+from dazedtl.translation.files import bound, digest, evidence, read_json
 from dazedtl.translation.game_update import ABSENT
 from dazedtl.translation.helper_command import FICTION_NOTE, helper_command
 from dazedtl.translation.jobs import REPLACED
@@ -5393,3 +5394,88 @@ class WorkflowTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, fingerprint):
             self.service.accept(self.identity, run["id"], "scene", receipt)
+
+    def test_visual_qa_tour_validation_and_settled_engine_detection(self):
+        self.engine.patch_files = lambda *_args, **_kwargs: {"files": ["source.json"]}
+        tour_file = WORK + "/screen-proof/tour.json"
+        write_json(
+            self.game / tour_file,
+            {"steps": [{"do": "wait", "ms": 50}, {"do": "shot", "id": "title"}]},
+        )
+        started = self.service.visual_qa_action(
+            self.identity,
+            action="tour",
+            steps_path=tour_file,
+            original=True,
+            cdp=False,
+            save_paths=["saves"],
+            save_registry=[],
+        )
+        job, op_plan = self.service.jobs.store.load(started["operation"]["id"])
+        self.assertEqual(job["action"], visual_qa.ACTION)
+        self.assertEqual(op_plan["arguments"]["original"], True)
+        self.assertEqual(op_plan["arguments"]["save_paths"], ["saves"])
+        self.assertNotIn("executable", op_plan["arguments"])
+        with self.assertRaisesRegex(ValueError, "save_paths"):
+            self.service._operation(
+                self.identity,
+                visual_qa.ACTION,
+                {
+                    "steps": [{"do": "shot", "id": "title"}],
+                    "original": False,
+                    "cdp": False,
+                    "save_paths": "saves",
+                    "save_registry": [],
+                },
+                service_module.LAUNCH_OPERATIONS[visual_qa.ACTION],
+            )
+        with self.assertRaisesRegex(ValueError, "executable"):
+            self.service._operation(
+                self.identity,
+                visual_qa.ACTION,
+                {
+                    "steps": [{"do": "shot", "id": "title"}],
+                    "executable": 123,
+                    "original": False,
+                    "cdp": False,
+                    "save_paths": [],
+                    "save_registry": [],
+                },
+                service_module.LAUNCH_OPERATIONS[visual_qa.ACTION],
+            )
+
+        manifest = WORK + "/work/patch-files.json"
+        write_json(self.game / manifest, ["source.json"])
+        write_json(
+            lifecycle_path(self.profile, self.identity),
+            {**lifecycle(self.profile, self.identity), "runtime_manifest": manifest},
+        )
+        self.engine.runtime_paths = lambda _manifest: ["source.json"]
+        with visual_qa._changing(self.game) as report:
+            report["build"] = {"files": bound(self.game, ["source.json"])}
+            report["screens"] = [
+                {
+                    "id": "title",
+                    "label": "Title",
+                    "build_capture": "title.png",
+                    "original_capture": None,
+                    "width": 320,
+                    "height": 240,
+                    "auto_faults": 0,
+                    "reviewed": True,
+                }
+            ]
+        finding = visual_qa.add_finding(
+            self.game,
+            screen="title",
+            kind="overflow",
+            severity="blocking",
+            fix="text-qa",
+            description="Clips",
+        )
+        self.engine.detect = lambda _root: "Unity"
+        self.assertFalse(self.service._visual_qa_settled(self.identity))
+        visual_qa.resolve_finding(self.game, finding["id"], "fixed", "Fixed")
+        self.assertTrue(self.service._visual_qa_settled(self.identity))
+        self.engine.detect = lambda _root: "MVMZ"
+        self.assertIsNone(self.service._visual_qa_settled(self.identity))

@@ -19,6 +19,7 @@ from dazedtl.compatibility import estimate_prices
 from dazedtl.compatibility.estimate_prices import usage_cost
 from dazedtl.compatibility.translation import gameupdate_offered
 from dazedtl.freshness import Basis, Change, Digests, compare
+from dazedtl.game_launch._input import validate_steps
 from dazedtl.settings import language_pair
 from dazedtl.settings.execution import (
     batch_reasons,
@@ -1500,7 +1501,7 @@ class Translation:
             if not tour_file.is_file():
                 raise ValueError(f"Tour steps file not found: {tour_file}")
             raw_steps = _json.loads(tour_file.read_text(encoding="utf-8"))
-            steps = (
+            steps = validate_steps(
                 raw_steps.get("steps", raw_steps)
                 if isinstance(raw_steps, dict)
                 else raw_steps
@@ -1514,12 +1515,13 @@ class Translation:
                 )
             arguments = {
                 "steps": steps,
-                "executable": executable,
                 "original": bool(original),
                 "cdp": bool(cdp),
                 "save_paths": list(save_paths or ()),
                 "save_registry": list(save_registry or ()),
             }
+            if executable is not None:
+                arguments["executable"] = executable
             return {
                 "operation": self._operation(
                     project_id,
@@ -1544,8 +1546,9 @@ class Translation:
         _record, project = self.project(project_id)
         if not (Path(project.root) / visual_qa.RECORD).is_file():
             return None
-        engine = self.engine.detected_engine(project.root)
+        engine = self.engine.detect(project.root)
         if engine in (
+            "MVMZ",
             "MV",
             "MZ",
             "rpgmaker_mv",
@@ -3477,11 +3480,23 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
                 "patch_overlay",
                 "keep_context",
                 "everything",
+                "original",
+                "cdp",
             }:
                 if type(value) is not bool:
-                    raise ValueError("Operation flags must be true or false.")
+                    raise ValueError(f"Operation flag '{key}' must be true or false.")
+            elif action == visual_qa.ACTION and key == "steps":
+                validate_steps(value)
+            elif action == visual_qa.ACTION and key in {"save_paths", "save_registry"}:
+                if not isinstance(value, list) or any(
+                    not isinstance(item, str) or len(item) > 10000 or "\0" in item
+                    for item in value
+                ):
+                    raise ValueError(
+                        f"Operation argument '{key}' must be a list of bounded text."
+                    )
             elif not isinstance(value, str) or len(value) > 10000 or "\0" in value:
-                raise ValueError("Operation paths and labels must be bounded text.")
+                raise ValueError(f"Operation argument '{key}' must be bounded text.")
         _record, project = self.project(project_id)
         selected = project.read()["options"]
         if action == "version_preview":
