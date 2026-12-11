@@ -17,7 +17,15 @@ from dazedtl.translation.guided_context import GuidedContext
 from dazedtl.translation.helper_command import helper_command
 from dazedtl.translation.operations import census_path
 from dazedtl.translation.project import WORK
-from dazedtl.translation.result_checks import CHECK_FILE, CHECK_STEP, CHECK_VERSION
+from dazedtl.translation.result_checks import (
+    CHECK_FILE,
+    CHECK_STEP,
+    CHECK_VERSION,
+)
+from dazedtl.translation.result_checks import (
+    check as check_results,
+)
+from dazedtl.translation.results import EXPORT
 from dazedtl.translation.run_compiler import SCOPE_RULES
 from dazedtl.translation.text_qa import (
     OUTSIDE_STEP,
@@ -780,6 +788,31 @@ class TextQATests(unittest.TestCase):
             state = service.run("project", "status")
             TypeAdapter(TextQaStatus).validate_json(json.dumps(state), strict=True)
             self.assertEqual((state["focus"], state["next"]), ("checks", REVIEW_OFF))
+
+    def test_qa_check_reports_missing_export_fields_as_value_error(self):
+        with TemporaryDirectory() as folder:
+            game = Path(folder)
+            export_path = game / EXPORT
+            export_path.parent.mkdir(parents=True, exist_ok=True)
+            export_path.write_text(
+                json.dumps(
+                    {
+                        "complete": True,
+                        "units": [
+                            {
+                                "source_id": "ui/start",
+                                "source": "はじめる",
+                                "translation": "Start",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                ValueError, r"missing batch, request_sha256.*results --run"
+            ):
+                check_results(game, "Japanese", "English")
 
     def test_status_names_translated_units_its_review_leaves_out(self):
         # Text QA's review of an RPG Maker game reads its data files alone,

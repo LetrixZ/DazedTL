@@ -169,11 +169,19 @@ def _checked(root, source_language, target, units):
 
     # Lines DazedTL wrote itself (organize `unsent`) have no request to
     # correct.
-    rows = [
-        row
-        for row in exported_translations(root)
-        if not row.get("converted") and (units is None or row["source_id"] in units)
-    ]
+    required = ("source_id", "batch", "request_sha256", "source", "translation")
+    rows = []
+    for row in exported_translations(root):
+        if row.get("converted"):
+            continue
+        missing = [key for key in required if not isinstance(row.get(key), str)]
+        if missing:
+            raise ValueError(
+                f"The exported translations in {EXPORT} are missing {', '.join(missing)}; "
+                "run results --run <run> to export them again."
+            )
+        if units is None or row["source_id"] in units:
+            rows.append(row)
     glossary = project_path(root, GAME_GLOSSARY_RELATIVE.as_posix(), exists=False)
     glossary_text = read_guidance_file(glossary) if glossary.is_file() else ""
     basis = Basis(
