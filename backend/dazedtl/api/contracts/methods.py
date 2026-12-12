@@ -99,6 +99,7 @@ from dazedtl.api.contracts.translation import (
     DataPatchApplyResult,
     DataPatchesList,
     GameUpdateStatus,
+    GameVersion,
     HookProbes,
     LaunchCheckReply,
     LaunchPictureFile,
@@ -805,6 +806,13 @@ class ProjectLanguagesRequest(TypedDict):
     target: str
 
 
+class GameVersionRequest(TypedDict):
+    project_id: str
+    version: str
+    untranslated: bool
+    original: str
+
+
 class LanguagesLock(TypedDict):
     """Why a game's languages can't change any more; empty while they can."""
 
@@ -1263,6 +1271,7 @@ METHODS: dict[str, Method] = {
     "translation_documents": Method(ProjectRequest, Documents, refresh=False),
     "translation_save_document": Method(SaveDocumentRequest, DocumentsSaved),
     "translation_prepare": Method(ProjectRequest, PreparedHandoff),
+    "translation_game_version": Method(GameVersionRequest, GameVersion),
     "translation_compile": Method(InputPathRequest, TranslationJob),
     "translation_organize": Method(TranslationOrganizeRequest, TranslationJob),
     "translation_run": Method(RunRequest, TranslationJob, refresh=False),

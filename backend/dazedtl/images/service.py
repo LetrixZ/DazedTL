@@ -627,9 +627,6 @@ class ImageService:
             "aiReviewed",
             "userReviewed",
             "destination",
-            "width",
-            "height",
-            "mode",
             "encrypted",
             "sourceIssue",
             "candidateIssue",
@@ -638,6 +635,8 @@ class ImageService:
         )
         return {
             **{key: row.get(key, "") for key in keys},
+            # An image it couldn't read has no size or mode.
+            **{key: row.get(key) for key in ("width", "height", "mode")},
             **(
                 {"reason": "You chose not to translate it."}
                 if row.get("declined")

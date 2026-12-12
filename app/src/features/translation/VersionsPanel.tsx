@@ -16,7 +16,6 @@ import { StepProgress } from "../../ui/StepProgress";
 import { ActionSlot } from "../../ui/ActionSlot";
 import { fileLines } from "../guided/translationView";
 import { VersionChanges } from "./VersionChanges";
-import { VersionTools } from "./VersionTools";
 import { ReleaseForm, emptyRelease } from "./ReleaseForm";
 import {
   finishedUpdateSummary,
@@ -56,7 +55,6 @@ export function VersionsPanel({
   const choosePath = usePathChoice();
   const [choosing, setChoosing] = useState(false);
   const [release, setRelease] = useState(emptyRelease);
-  const [advanced, setAdvanced] = useState(false);
   const [dismissedAttempt, setDismissedAttempt] = useState<
     string | undefined
   >();
@@ -232,18 +230,18 @@ export function VersionsPanel({
       )}
       {!configured ? (
         <Section title="Set up the game first">
-          <p>Checkpoints and game updates start once the game is set up.</p>
-          <ActionSlot target={actionTarget}>
-            {onPrepare ? (
+          <p>
+            {project.method === "len"
+              ? "Checkpoints and game updates start once your assistant records the game version you set on Options."
+              : "Checkpoints and game updates start once the game is set up."}
+          </p>
+          {onPrepare && (
+            <ActionSlot target={actionTarget}>
               <Button variant="primary" onClick={onPrepare}>
-                Go to setup
+                {guided ? "Go to setup" : "Open Options"}
               </Button>
-            ) : (
-              <Button onClick={() => setAdvanced(true)}>
-                Set up version tracking
-              </Button>
-            )}
-          </ActionSlot>
+            </ActionSlot>
+          )}
         </Section>
       ) : pending || assetsPending ? (
         <Section
@@ -568,20 +566,6 @@ export function VersionsPanel({
             </Button>
           </ActionSlot>
         </>
-      )}
-      {!guided && (
-        <details
-          open={advanced}
-          onToggle={(event) => setAdvanced(event.currentTarget.open)}
-        >
-          <summary>Advanced setup & patch tools</summary>
-          <VersionTools
-            state={state}
-            disabled={disabled}
-            browse={browse}
-            control={control}
-          />
-        </details>
       )}
       {!guided && !!session.history.length && (
         <details>

@@ -9,6 +9,7 @@ import { CheckField, CheckGroup, FieldRow } from "../../ui/FieldRow";
 import { Notice } from "../../ui/Notice";
 import { OptionCards, type OptionCard } from "../../ui/OptionCards";
 import { GameLanguagesRow } from "../project/GameLanguages";
+import { GameVersionRow } from "../project/GameVersion";
 import { GameUpdatePanel } from "../project/GameUpdatePanel";
 import { ConnectionMenu, ModelMenu } from "../settings/ModelMenu";
 import { qaChecksOnly, qaFocusesFor, useQaUsageNote } from "../guided/qaUsage";
@@ -263,6 +264,7 @@ export function OptionsPanel({
         saved work.
       </p>
       <GameLanguagesRow projectId={project.id} disabled={disabled} />
+      <GameVersionRow project={project} state={state} disabled={disabled} />
       <TranslationModeField
         state={state}
         options={options}

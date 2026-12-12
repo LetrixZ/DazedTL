@@ -39,6 +39,7 @@ from . import (
     claims,
     delivery,
     exchange,
+    game_version,
     hook_probes,
     launch_check,
     launch_gate,
@@ -75,8 +76,8 @@ from .helper_command import (
     CONNECTION,
     LOOPBACK_NOTE,
     helper_command,
-    len_opening,
     task_opening,
+    translator_opening,
     windows_note,
 )
 from .jobs import (
@@ -700,10 +701,9 @@ class Translation:
         if progress and progress["phases"].get("qa") == "complete":
             try:
                 delivery.verify(project.root)
-            except ValueError, OSError, KeyError, TypeError:
-                warnings.append(
-                    "Runtime QA evidence is missing or stale. Review affected outputs before packaging."
-                )
+            except ValueError as error:
+                # Why QA's evidence isn't current, and what records it again.
+                warnings.append(str(error))
         try:
             git = self.engine.git_status(project.root, selected["options"])
         except Exception:  # noqa: BLE001
@@ -746,6 +746,11 @@ class Translation:
                 self.workspace, project_id, project.root, saved_lifecycle
             ),
             "git": git,
+            # The version the user gave on Options, which the assistant's Git
+            # setup records; None for another method.
+            "gameVersion": game_version.read(project.root)
+            if record.get("method") == "len"
+            else None,
             "gameUpdate": game_update,
             "gameUpdateOffered": gameupdate_offered(detected),
             "gameUpdateNeedsOwner": self.game_update.needs_owner(game_update),
@@ -885,6 +890,14 @@ class Translation:
         # The assistant reads every document from its file, the notes too.
         self.clean_drafts(project_id, guidance_documents.HANDOFF)
         _record, project = self.project(project_id)
+        # The user gives the game's version before the assistant starts; an
+        # applied update's task follows a version Git already recorded.
+        if update is None and (
+            reason := game_version.missing(
+                project.root, self._recorded_version(project)
+            )
+        ):
+            raise ValueError(reason)
         # Set up starts: the game keeps the language pair Settings name.
         language_pair.record(self.settings, project.root)
         mode = self.default_mode()
@@ -904,6 +917,25 @@ class Translation:
             self.workspace, project_id, update, by_user=not assistant_request.get()
         )
         return {"handoff": handoff, "path": str(handoff_path)}
+
+    def _recorded_version(self, project):
+        """The version the game's Git recorded; None before its setup."""
+        status = self.engine.git_status(project.root, project.read()["options"])
+        return status.get("original_version") if status.get("configured") else None
+
+    def game_version(self, project_id, version, untranslated, original):
+        """Options' answer to which version of the game this is, saved
+        until the assistant's Git setup records it. Once recorded, the label
+        changes only through operation relabel_version."""
+        if assistant_request.get():
+            raise ValueError("The user sets the game version on Options.")
+        self.idle(project_id, "operation")
+        _record, project = self.project(project_id)
+        if self._recorded_version(project):
+            raise ValueError(
+                "This game's version is already recorded. Correct its label instead."
+            )
+        return game_version.save(project.root, version, untranslated, original)
 
     def _steps(self, project_id, project, update, *, refresh=False):
         """What the prompt and the phases' briefs are built from: the
@@ -3196,7 +3228,7 @@ class Translation:
         listing = "\n".join(f"- {index}: {identity}" for index, identity in declined)
         source = language_pair.run_source(plan["configuration"])
         target = plan["configuration"]["language"]
-        handoff = f"""{len_opening(source, target)}Translate the requests listed below in a DazedTL translation run, then stop. Another assistant prepared this game and declined them; it carries on once their translations are saved.
+        handoff = f"""{translator_opening(source, target)}Translate the requests listed below in a DazedTL translation run, then stop. Another assistant prepared this game and declined them; it carries on once their translations are saved.
 
 Game: {json.dumps(str(project.root), ensure_ascii=False)}
 Run: {run_id}
@@ -3480,6 +3512,14 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
             self.clean_drafts(project_id)
         if not isinstance(arguments, dict) or set(arguments) - specification[1]:
             raise ValueError("Unknown operation or operation fields.")
+        if action == "git_setup":
+            # Guided setup gives its version in its own form; only an
+            # assistant's setup takes the one the user gave on Options.
+            record, project = self.project(project_id)
+            if record.get("method") == "len":
+                arguments = game_version.setup_arguments(
+                    project.root, arguments, self._recorded_version(project)
+                )
         required = {
             "restore_backup": {"backup_id", "destination"},
             "git_setup": {"version"},

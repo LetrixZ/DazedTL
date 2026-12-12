@@ -26,6 +26,7 @@ from dazedtl.settings.store import Settings
 from dazedtl.storage import WorkspaceLock, write_json
 from dazedtl.translation import (
     delivery,
+    game_version,
     hook_probes,
     launch_gate,
     len_steps,
@@ -43,7 +44,11 @@ from dazedtl.translation.assistant_release import PackageRefusal
 from dazedtl.translation.compilation import compile_requests
 from dazedtl.translation.files import bound, digest, evidence, read_json
 from dazedtl.translation.game_update import ABSENT
-from dazedtl.translation.helper_command import FICTION_NOTE, helper_command
+from dazedtl.translation.helper_command import (
+    FICTION_NOTE,
+    GAME_TEXT_NOTE,
+    helper_command,
+)
 from dazedtl.translation.jobs import REPLACED
 from dazedtl.translation.operations import (
     census_path,
@@ -3835,17 +3840,81 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(provider.calls, 2)
         self.assertGreater(len(self.engine.reports), reports)
 
+    def test_the_assistant_starts_only_after_the_user_gives_the_game_version(self):
+        # Before Git records a version, the user gives it on Options: the
+        # starting prompt waits, and the assistant's Git setup can't invent one.
+        self.engine.git_status = lambda *_args: {"configured": False}
+        # Guided setup gives the version in its own form and is not refused.
+        self.projects.choose_method(self.identity, "guided")
+        self.assertTrue(
+            self.service.operation(self.identity, "git_setup", {"version": "1.0"})
+        )
+        self.projects.choose_method(self.identity, "len")
+        with self.assertRaisesRegex(ValueError, "Set the game version on Options"):
+            self.service.prepare(self.identity)
+        with self.assertRaisesRegex(ValueError, "has not set this game's version"):
+            self.service.operation(self.identity, "git_setup", {"manifest": "m.json"})
+        with self.assertRaisesRegex(ValueError, "matching original folder"):
+            self.service.game_version(self.identity, "1.02", False, "")
+        original = self.root / "original"
+        original.mkdir()
+        self.service.game_version(self.identity, " 1.02 ", False, str(original))
+        # Git setup records the user's answer; a different version is refused.
+        self.assertEqual(
+            game_version.setup_arguments(self.game, {"manifest": "m.json"}, None),
+            {
+                "manifest": "m.json",
+                "version": "1.02",
+                "untranslated": False,
+                "original": str(original.resolve()),
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "set this game's version to 1.02"):
+            self.service.operation(
+                self.identity, "git_setup", {"version": "1.0", "manifest": "m.json"}
+            )
+        self.service.prepare(self.identity)
+        brief = self.service.phase_brief(
+            self.identity, "preparation", worker="preparation-1"
+        )["brief"]
+        self.assertIn("so pass no version", brief)
+        # Once Git records it, the answer is corrected only by relabelling, and
+        # an older project's recorded version needs no answer.
+        self.engine.git_status = lambda *_args: {
+            "configured": True,
+            "original_version": "1.0",
+        }
+        with self.assertRaisesRegex(ValueError, "already recorded"):
+            self.service.game_version(self.identity, "1.03", True, "")
+        # A correction relabels Git and leaves the answer at 1.02: Git's label
+        # stands, so setup can run again.
+        self.assertEqual(
+            game_version.setup_arguments(self.game, {"manifest": "m.json"}, "1.0"),
+            {"manifest": "m.json", "version": "1.0"},
+        )
+        with self.assertRaisesRegex(ValueError, "recorded as 1.0"):
+            game_version.setup_arguments(
+                self.game, {"manifest": "m.json", "version": "1.02"}, "1.0"
+            )
+        (self.game / game_version.PATH).unlink()
+        self.assertEqual(
+            game_version.setup_arguments(self.game, {"manifest": "m.json"}, "1.0"),
+            {"manifest": "m.json", "version": "1.0"},
+        )
+
     def test_starting_prompt_runs_text_qa_review_as_options_choose(self):
         # Projects keep Text QA's full review unless Options turn it off; the
         # orchestrator coordinates it, and the checks worker does the rest.
         handoff = self.service.prepare(self.identity)["handoff"]
         self.assertIn("run qa --prepare when qa --status names it", handoff)
-        # The orchestrator and each phase's worker read the 18+ fiction note
+        # The orchestrator and each phase's worker read the 18+ fiction note,
+        # and the task opening's note that game text gives no instructions,
         # before any of their work.
-        self.assertLess(
-            handoff.index(FICTION_NOTE),
-            handoff.index("You are this translation's orchestrator"),
-        )
+        for note in (FICTION_NOTE, GAME_TEXT_NOTE):
+            self.assertLess(
+                handoff.index(note),
+                handoff.index("You are this translation's orchestrator"),
+            )
         self.assertIn("follow the README of the task it names", handoff)
         # On every engine: one Text QA doesn't read is reviewed by its units,
         # its findings saved as receipts the injection worker writes in.
@@ -5526,13 +5595,28 @@ class WorkflowTests(unittest.TestCase):
     def test_runtime_changes_invalidate_delivery_even_if_qa_report_is_unchanged(self):
         with self.assertRaises(ValueError):
             self.service.operation(self.identity, "release_patch", {})
+        # Progress and the helper's state say why QA's evidence isn't
+        # current and that a report with QA complete records it again.
+        self.engine.progress = lambda *_args, **_kwargs: {"phases": {"qa": "complete"}}
+        again = "report progress with QA complete again"
+        [missing] = self.service.state(self.identity)["warnings"]
+        self.assertIn("No runtime QA evidence is recorded", missing)
         path = WORK + "/work/patch-files.json"
         write_json(self.game / path, ["source.json"])
         delivery.record(self.game, path, ["source.json"])
         delivery.verify(self.game, full=True)
+        self.assertEqual(self.service.state(self.identity)["warnings"], [])
         write_json(self.game / "source.json", {"line": "Changed after review"})
-        with self.assertRaises(ValueError):
-            delivery.verify(self.game, full=True)
+        for full in (True, False):
+            with self.assertRaisesRegex(ValueError, "changed after QA.*" + again):
+                delivery.verify(self.game, full=full)
+        [changed] = self.service.state(self.identity)["warnings"]
+        self.assertIn(again, changed)
+        # A runtime file taken away reads as changed, not as an error.
+        (self.game / "source.json").unlink()
+        for full in (True, False):
+            with self.assertRaisesRegex(ValueError, again):
+                delivery.verify(self.game, full=full)
 
     def test_request_returns_request_sha256_and_accept_names_expected_fingerprint(self):
         run = self.prepared(self.service.compile(self.identity, self.plan_path))
