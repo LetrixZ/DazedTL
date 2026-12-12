@@ -297,6 +297,89 @@ class VisualQaTourIntegrationTests(unittest.TestCase):
             self.assertEqual(st_bad["hook"], "none")
             self.assertTrue(any("Malformed driver TSV" in g for g in st_bad["gaps"]))
 
+    def test_blank_captures_are_a_named_gap_and_il2cpp_is_named_up_front(
+        self,
+    ) -> None:
+        # natsu-no-ato (Unity IL2CPP, tool feedback): hidden-desktop
+        # captures were blank even for the untouched game, and every screen
+        # reported a blocking blank fault in the game. A capture way that
+        # photographs nothing photographs the original blank too, which the
+        # tour now names once as a gap; IL2CPP's missing probe is named
+        # from the first tour.
+        def make_tour(blank: bool):
+            def fake_tour(exe, root, steps, tour_out, *, probe_dir=None, **_kw):
+                out_path = Path(tour_out)
+                (out_path / "captures").mkdir(parents=True, exist_ok=True)
+                shot_png = out_path / "captures" / "title.png"
+                if blank:
+                    Image.new("RGB", (320, 240), (12, 12, 16)).save(shot_png, "PNG")
+                else:
+                    FakeDesktop().capture_client(FakeWindow()).save(shot_png, "PNG")
+                return {
+                    "outcome": "seen",
+                    "summary": "Captured 1 screen(s).",
+                    "shots": [
+                        {
+                            "id": "title",
+                            "label": "Title",
+                            "file": "title.png",
+                            "path": str(shot_png),
+                            "width": 320,
+                            "height": 240,
+                        }
+                    ],
+                    "probe": {"requested": 1, "acked": 0, "timed_out": []},
+                }
+
+            return fake_tour
+
+        def run(game: Path, blank: bool, original: bool):
+            with (
+                mock.patch.object(game_launch, "running", lambda _r: False),
+                mock.patch.object(game_launch, "own_home", lambda _p: True),
+                mock.patch.object(game_launch, "tour", make_tour(blank)),
+            ):
+                return visual_qa.run_tour(
+                    game.parent / "ws",
+                    "a" * 32,
+                    game,
+                    [{"do": "shot", "id": "title"}],
+                    executable="Game.exe",
+                    paths=["game.dat"],
+                    original=original,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(os.path.realpath(tmp_str))
+            _ws, game, _pid = self._make_project(tmp)
+
+            # Blank for the original as well: a named gap, no game faults.
+            st = run(game, blank=True, original=True)
+            self.assertTrue(
+                any(
+                    "Every capture is blank" in g and "original game's" in g
+                    for g in st["gaps"]
+                )
+            )
+            self.assertNotIn("auto:blank", {f["source"] for f in st["findings"]})
+
+            # Blank with no original to compare: still a named gap, and
+            # the fault stands, as the build may really draw nothing.
+            st = run(game, blank=True, original=False)
+            self.assertTrue(any("Every capture is blank" in g for g in st["gaps"]))
+            self.assertIn("auto:blank", {f["source"] for f in st["findings"]})
+
+            # IL2CPP: the missing copy-only probe is named up front.
+            (game / "GameAssembly.dll").write_bytes(b"MZ")
+            st = run(game, blank=False, original=False)
+            self.assertTrue(
+                any(
+                    "Unity IL2CPP has no copy-only screen probe" in g
+                    for g in st["gaps"]
+                )
+            )
+            self.assertTrue(screen_proof_drivers.is_il2cpp_unity(game))
+
     def test_engine_and_save_target_detection_and_il2cpp_refusal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)

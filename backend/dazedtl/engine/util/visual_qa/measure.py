@@ -255,14 +255,31 @@ def fit_pairs(
 # ---------------------------------------------------------------------------
 
 
+def dominant_share(image: Image.Image) -> float:
+    """The share of a frame its commonest quantized colour covers: 1.0 for
+    a flat frame, near 0 for a drawn one."""
+    small = image.convert("RGB").resize((160, 90), Image.Resampling.BOX)
+    quant = np.asarray(small, dtype=np.uint8) >> 4
+    _, counts = np.unique(quant.reshape(-1, 3), axis=0, return_counts=True)
+    return int(counts.max()) / (160 * 90)
+
+
+def is_blank_capture(png: str | Path) -> bool:
+    """Whether a captured PNG is nearly one flat colour, by the same share
+    `_detect_blank_or_frozen` faults: under 3% of pixels any other colour.
+    An unreadable capture is not blank."""
+    try:
+        with Image.open(png) as image:
+            return dominant_share(image) > 0.97
+    except OSError, ValueError:
+        return False
+
+
 def _detect_blank_or_frozen(
     build_img: Image.Image, prev_img: Image.Image | None
 ) -> list[dict[str, Any]]:
     faults: list[dict[str, Any]] = []
-    small = build_img.convert("RGB").resize((160, 90), Image.Resampling.BOX)
-    quant = np.asarray(small, dtype=np.uint8) >> 4
-    _, counts = np.unique(quant.reshape(-1, 3), axis=0, return_counts=True)
-    drawn_share = 1.0 - int(counts.max()) / (160 * 90)
+    drawn_share = 1.0 - dominant_share(build_img)
     if drawn_share < 0.03:
         faults.append(
             {

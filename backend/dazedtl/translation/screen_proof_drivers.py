@@ -63,6 +63,14 @@ def _godot_major_from_header(path: Path) -> int | None:
     return None
 
 
+def is_il2cpp_unity(root: str | Path) -> bool:
+    """Whether *root* is a Unity IL2CPP build, which no copy-only probe
+    drives: its `GameAssembly` stands where a Mono game keeps its managed
+    assemblies."""
+    base = Path(root)
+    return (base / "GameAssembly.dll").is_file() or (base / "GameAssembly.so").is_file()
+
+
 def detect_copy_engine(root: str | Path, program_rel: str = "") -> str | None:
     """Detect whether *root* is a supported copy-only probe engine (``godot`` or ``unity-mono``)."""
     base = Path(root)
@@ -70,7 +78,7 @@ def detect_copy_engine(root: str | Path, program_rel: str = "") -> str | None:
         return None
 
     # Unity: refuse IL2CPP (GameAssembly), accept Unity Mono (*_Data/Managed/Assembly-CSharp.dll).
-    if (base / "GameAssembly.dll").is_file() or (base / "GameAssembly.so").is_file():
+    if is_il2cpp_unity(base):
         return None
     if list(base.glob("*_Data/Managed/Assembly-CSharp.dll")):
         return "unity-mono"

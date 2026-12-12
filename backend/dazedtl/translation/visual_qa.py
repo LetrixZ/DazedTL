@@ -377,7 +377,7 @@ def run_tour(
     """Execute a full Visual QA tour on an isolated copy and update report.json."""
     from dazedtl import game_launch
     from dazedtl.engine.util.visual_qa.cdp import allocate_loopback_port
-    from dazedtl.engine.util.visual_qa.measure import analyze_capture
+    from dazedtl.engine.util.visual_qa.measure import analyze_capture, is_blank_capture
     from dazedtl.game_launch._saves import SaveGuard
 
     source_path = Path(source)
@@ -392,6 +392,18 @@ def run_tour(
     effective_save_paths = list(save_paths)
     effective_save_registry = list(save_registry)
     gaps: list[str] = []
+    if (
+        not cdp
+        and detected_engine is None
+        and screen_proof_drivers.is_il2cpp_unity(source_path)
+    ):
+        # Named from the first tour, so nobody spends QA rounds chasing
+        # what the capture way cannot show on this engine.
+        gaps.append(
+            "Unity IL2CPP has no copy-only screen probe; this tour's "
+            "captures come from the hidden desktop, which may capture "
+            "blank, so on-screen fitting may not be verifiable from them."
+        )
 
     if not cdp and not isolated_home and detected_engine in ("godot", "unity-mono"):
         try:
@@ -620,6 +632,9 @@ def run_tour(
         screens_out: list[dict[str, Any]] = []
         new_auto_findings: list[dict[str, Any]] = []
         prev_png: Path | None = None
+        captured: list[
+            tuple[str, str, str, str | None, int, int, list[dict[str, Any]]]
+        ] = []
 
         for shot in tour_res.get("shots") or []:
             sid = str(shot["id"])
@@ -638,8 +653,57 @@ def run_tour(
                 orig_hook_labels=orig_labels_by_screen.get(sid),
             )
             prev_png = dst_png
+            captured.append(
+                (
+                    sid,
+                    str(shot.get("label") or sid),
+                    build_cap_name,
+                    orig_cap_name,
+                    int(shot.get("width") or 0),
+                    int(shot.get("height") or 0),
+                    faults,
+                )
+            )
 
-            for fault in faults:
+        # A capture way that photographs nothing photographs the original
+        # game blank too. That is a coverage gap to name once, not a
+        # blocking fault in the game on every screen: no QA round can fix
+        # the capture way by correcting the build.
+        drop_blank = False
+        if captured and all(
+            any(fault["source"] == "auto:blank" for fault in faults)
+            for _sid, _label, _cap, _orig, _w, _h, faults in captured
+        ):
+            originals = [path for path in orig_shots.values() if path.is_file()]
+            if originals and all(is_blank_capture(path) for path in originals):
+                drop_blank = True
+                gaps.append(
+                    "Every capture is blank, the original game's as well "
+                    "as the build's, so on-screen fitting could not be "
+                    "verified from this capture way; the blank frames are "
+                    "not faults in the game."
+                )
+            else:
+                gaps.append(
+                    "Every capture is blank, so on-screen fitting could "
+                    "not be verified from this tour."
+                )
+
+        for (
+            sid,
+            label,
+            build_cap_name,
+            orig_cap_name,
+            width,
+            height,
+            faults,
+        ) in captured:
+            shown = [
+                fault
+                for fault in faults
+                if not (drop_blank and fault["source"] == "auto:blank")
+            ]
+            for fault in shown:
                 f_entry = {
                     "screen": sid,
                     "capture": build_cap_name,
@@ -658,12 +722,12 @@ def run_tour(
             screens_out.append(
                 {
                     "id": sid,
-                    "label": str(shot.get("label") or sid),
+                    "label": label,
                     "build_capture": build_cap_name,
                     "original_capture": orig_cap_name,
-                    "width": int(shot.get("width") or 0),
-                    "height": int(shot.get("height") or 0),
-                    "auto_faults": len(faults),
+                    "width": width,
+                    "height": height,
+                    "auto_faults": len(shown),
                     "reviewed": False,
                 }
             )

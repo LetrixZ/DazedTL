@@ -30,6 +30,10 @@ class VisualQaMeasureTests(unittest.TestCase):
             Image.new("RGB", (200, 120), (0, 0, 0)).save(blank)
             blank_faults = measure.analyze_capture(blank)
             self.assertTrue(any(f["source"] == "auto:blank" for f in blank_faults))
+            # The same blank share, read directly for a tour's captures.
+            self.assertTrue(measure.is_blank_capture(blank))
+            self.assertFalse(measure.is_blank_capture(clean))
+            self.assertFalse(measure.is_blank_capture(root / "missing.png"))
 
             # 3. Frozen frame -> minor layout fault when identical to prev.
             frozen_faults = measure.analyze_capture(clean, prev_png=clean)
