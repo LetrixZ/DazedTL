@@ -1937,8 +1937,15 @@ class Translation:
         record of the runtime files. Refuses only a patch that can't exist."""
         _record, project = self.project(project_id)
         selected = project.read()["options"]
-        manifest = self.patch_manifest(project_id)
         unmet = []
+        try:
+            manifest = self.patch_manifest(project_id)
+        except PackageRefusal as refusal:
+            # Collected like every other unmet check, so one refusal lists
+            # the manifest beside them rather than hiding them behind it;
+            # the checks that read the manifest are skipped below.
+            manifest = None
+            unmet.append(refusal)
         try:
             self.sync_images(project_id)
         except ValueError:
@@ -1994,16 +2001,21 @@ class Translation:
             unmet.append(refusal)
         if mismatch := self.engine.setup_mismatch(project.root, selected):
             unmet.append(PackageRefusal(*mismatch))
-        try:
-            delivery.require_patch(project.root, manifest)
-        except ValueError as error:
-            # Missing, older or stale QA evidence: QA is to record again.
-            unmet.append(
-                PackageRefusal(str(error), "The patch waits for your assistant's QA.")
-            )
+        if manifest is not None:
+            try:
+                delivery.require_patch(project.root, manifest)
+            except ValueError as error:
+                # Missing, older or stale QA evidence: QA is to record again.
+                unmet.append(
+                    PackageRefusal(
+                        str(error), "The patch waits for your assistant's QA."
+                    )
+                )
         from util.version_update.git_workflow import GitWorkflowError
 
         try:
+            if manifest is None:
+                raise ValueError("No runtime manifest is registered.")
             document = runtime_manifest(project.root, manifest)
             self.engine.runtime_paths(document)
         except OSError, ValueError, GitWorkflowError:
@@ -2070,10 +2082,20 @@ class Translation:
 
     def package_ready(self, project_id):
         """Refuses the assistant's patch of a translation that isn't finished
-        and checked (`unfinished`). Each refusal also says why in the user's
-        terms."""
-        if unmet := self.unfinished(project_id):
-            raise unmet[0]
+        and checked (`unfinished`), naming every unmet check and the
+        GameUpdate repository gate in one refusal, so the assistant fixes
+        them in one pass instead of meeting them one at a time. Each refusal
+        also says why in the user's terms."""
+        unmet = [*self.unfinished(project_id)]
+        try:
+            self.game_update.require_ready(project_id)
+        except ValueError as error:
+            unmet.append(PackageRefusal(str(error), str(error)))
+        if unmet:
+            raise PackageRefusal(
+                "\n".join(dict.fromkeys(str(refusal) for refusal in unmet)),
+                " ".join(dict.fromkeys(refusal.reason for refusal in unmet)),
+            )
 
     def unfinished_reasons(self, project_id):
         """Why the user's patch isn't of a finished translation, each once in
@@ -3568,10 +3590,13 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
                         "Your assistant's checks changed since the review. Review the patch again."
                     )
             else:
+                # package_ready already checked GameUpdate's config with
+                # the other gates, in the same refusal.
                 self.package_ready(project_id)
-            # The patch carries GameUpdate's current config, refused as the
-            # Release review refuses it while it cannot be written.
-            self.game_update.require_ready(project_id)
+            if arguments.get("plan"):
+                # The patch carries GameUpdate's current config, refused as
+                # the Release review refuses it while it cannot be written.
+                self.game_update.require_ready(project_id)
         self.settings.prepare_engine()
         plan = {
             "version": 1,

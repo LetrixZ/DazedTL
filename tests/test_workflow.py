@@ -3019,17 +3019,39 @@ class WorkflowTests(unittest.TestCase):
                 "sha256": digest(payload),
             }
 
-        with (
-            patch.object(self.service, "unfinished", return_value=[qa]),
-            patch.object(
-                self.service.game_update, "sync", side_effect=RuntimeError("built")
-            ),
-        ):
-            with self.assertRaisesRegex(ValueError, "^Complete and record"):
+        with patch.object(self.service, "unfinished", return_value=[qa]):
+            # The assistant's own package keeps every check, and now names
+            # the GameUpdate repository gate beside QA in the same refusal.
+            with (
+                patch.object(
+                    self.service.game_update,
+                    "require_ready",
+                    side_effect=ValueError(
+                        "Enter the GameUpdate repository before building."
+                    ),
+                ),
+                self.assertRaises(ValueError) as refused,
+            ):
                 self.service.operation(self.identity, "package", {})
-            with self.assertRaisesRegex(ValueError, "changed since the review"):
+            self.assertIn("Complete and record", str(refused.exception))
+            self.assertIn("GameUpdate repository", str(refused.exception))
+            with (
+                patch.object(
+                    self.service.game_update,
+                    "sync",
+                    side_effect=RuntimeError("built"),
+                ),
+                self.assertRaisesRegex(ValueError, "changed since the review"),
+            ):
                 self.service.user_operation(self.identity, "package", reviewed([]))
-            with self.assertRaisesRegex(RuntimeError, "built"):
+            with (
+                patch.object(
+                    self.service.game_update,
+                    "sync",
+                    side_effect=RuntimeError("built"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "built"),
+            ):
                 self.service.user_operation(
                     self.identity, "package", reviewed([qa.reason])
                 )
@@ -3146,7 +3168,7 @@ class WorkflowTests(unittest.TestCase):
         # The assistant's package shipped the updater with no repository to
         # update from, which only the Release review refused.
         with (
-            patch.object(self.service, "package_ready"),
+            patch.object(self.service, "unfinished", return_value=[]),
             patch.object(self.service.game_update, "sync"),
             patch.object(
                 self.service.game_update, "state", return_value={"state": "needs_repo"}
@@ -3154,6 +3176,48 @@ class WorkflowTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "GameUpdate repository"),
         ):
             self.service.operation(self.identity, "package", {})
+
+    def test_the_patch_refusal_lists_every_unmet_gate_at_once(self):
+        # natsu-no-ato (Unity IL2CPP, tool feedback): packaging refused
+        # first for the missing GameUpdate repository, then again demanding
+        # QA be re-reported after a verified change, so the assistant fixed
+        # the gates one at a time. One refusal now names them all.
+        self.engine.progress = lambda *_args, **_kwargs: {
+            "phases": {"qa": "pending"},
+            "metrics": {
+                "text": {"total": 2, "translated": 2},
+                "images": {"total": 1, "translated": 1},
+            },
+        }
+        self.engine.setup_mismatch = lambda *_args: None
+        self.engine.runtime_paths = lambda _manifest: []
+        self.enterContext(patch.object(self.service, "require_inventory"))
+        manifest_refusal = PackageRefusal(
+            "Register the patch's runtime manifest with Git setup first.",
+            "Your assistant sets up the game's version tracking first.",
+        )
+        with patch.object(self.service, "patch_manifest", side_effect=manifest_refusal):
+            unmet = [str(refusal) for refusal in self.service.unfinished(self.identity)]
+            self.assertTrue(any("runtime manifest" in text for text in unmet))
+            self.assertTrue(any("QA evidence" in text for text in unmet))
+            with (
+                patch.object(
+                    self.service.game_update,
+                    "require_ready",
+                    side_effect=ValueError(
+                        "Enter the GameUpdate repository on the Project page's "
+                        "Game updates tab before building."
+                    ),
+                ),
+                self.assertRaises(PackageRefusal) as refused,
+            ):
+                self.service.package_ready(self.identity)
+        message = str(refused.exception)
+        self.assertIn("runtime manifest", message)
+        self.assertIn("QA evidence", message)
+        self.assertIn("GameUpdate repository", message)
+        self.assertIn("version tracking", refused.exception.reason)
+        self.assertIn("GameUpdate repository", refused.exception.reason)
 
     def test_a_runtime_hooks_patch_packages_whatever_its_self_test_found(self):
         # Labyrinth City Asylum's game filled its quest reward line with

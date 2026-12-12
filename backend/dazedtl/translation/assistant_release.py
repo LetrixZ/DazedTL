@@ -231,6 +231,13 @@ class AssistantRelease:
         else:
             with users_terms():
                 unfinished = self.translation.unfinished_reasons(project_id)
+            if not state.get("runtime_manifest"):
+                # unfinished now collects this refusal with the others
+                # instead of raising it; a review still cannot list the
+                # patch's files without the manifest it is built from.
+                raise ValueError(
+                    "Your assistant sets up the game's version tracking first."
+                )
             status = engine.git_status(root, options)
             manifest = runtime_manifest(root, state["runtime_manifest"])
             contents = engine.patch_files(root, manifest)
