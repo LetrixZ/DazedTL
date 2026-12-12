@@ -71,3 +71,4 @@
 - **Visual QA:** tours now start without a bounded-text error, and orchestrate and checks finish no longer fail once a Visual QA report exists.
 - **Text QA:** correcting a reused line after raising its character limit and re-organizing now checks against the new limit instead of the old one.
 - **Assistant-led Progress:** reporting a phase change without naming the text export now inherits the saved export instead of failing over an unknown text total.
+- **Assistant-led patch:** packaging now lists every unmet check and the GameUpdate repository gate in one refusal instead of one at a time.
