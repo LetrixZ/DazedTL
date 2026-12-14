@@ -678,6 +678,28 @@ def named(workspace, project_id, step, texts, pair):
     saved = _record(workspace, project_id)["steps"]
     if not texts and (saved.get(step) or {}).get("texts"):
         return []
+    if not texts:
+        # Name the texts an earlier step named: the canary's are the
+        # title-screen texts the final look expects again, and hunting
+        # them through captures was the reporter's whole complaint.
+        earlier = [
+            (name, (saved.get(name) or {}).get("texts") or [])
+            for name in STEPS
+            if name != step
+        ]
+        named_before = [
+            (NAMES[name], step_texts) for name, step_texts in earlier if step_texts
+        ]
+        if named_before:
+            shown = "; ".join(
+                f"{label} named "
+                + ", ".join(f"\u201c{text}\u201d" for text in step_texts)
+                for label, step_texts in named_before
+            )
+            raise ValueError(
+                "Name the text the game shows once it is open with --text: "
+                f"{shown}. Name those again, or others only the translation shows."
+            )
     texts = _texts(texts, "the game shows once it is open")
     before = _caption(saved.get(UNTOUCHED) or {})
     for text in texts:

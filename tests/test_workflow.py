@@ -2199,6 +2199,9 @@ class WorkflowTests(unittest.TestCase):
             (result["state"], result["unread"], result["window"]["caption"]),
             ("drew", ["Yes.", "New Game"], "Yes."),
         )
+        # The final look without --text names the texts the canary named.
+        with self.assertRaisesRegex(ValueError, "New Game"):
+            helper(step="final")
         looked = helper(step="canary", looked=[])["looked"]
         self.assertEqual(looked["status"], "Translation not shown")
         looked = helper(step="canary", looked=["New Game", "Continue"])["looked"]
