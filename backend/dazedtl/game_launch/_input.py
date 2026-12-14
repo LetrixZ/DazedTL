@@ -601,6 +601,23 @@ def _live_execute(
             resp.update(
                 _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
             )
+        elif do == "lists":
+            status = "no-probe"
+            detail = ""
+            if probe_path is not None:
+                status, detail = _probe_action(
+                    probe_path,
+                    shot_name,
+                    "lists",
+                    "",
+                    5.0,
+                    lambda: False,
+                    time.monotonic() + 20.0,
+                )
+            resp["lists"] = detail or status
+            resp.update(
+                _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+            )
         elif do == "wait":
             if cmd.get("text_contains") or cmd.get("path_contains"):
                 resp.update(_live_wait_predicate(probe_path, cmd))

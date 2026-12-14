@@ -37,6 +37,7 @@ ALLOWED_COMMANDS = (
     "wheel",
     "wait",
     "click_xy",
+    "lists",
 )
 READY_TIMEOUT_SECONDS = 90.0
 

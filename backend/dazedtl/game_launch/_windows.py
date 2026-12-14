@@ -120,6 +120,10 @@ _VK_MAP = {
     "z": 0x5A,
     "x": 0x58,
     "c": 0x43,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "end": 0x23,
+    "home": 0x24,
 }
 _COMMAND_LINE = 60
 _PER_MONITOR_V2 = -4

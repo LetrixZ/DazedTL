@@ -398,6 +398,7 @@ namespace DazedTL.VisualQa
             detail = "";
             if (verb == "set") return TrySet(arg, out detail);
             if (verb == "click_at") return TryClickAt(arg, out detail);
+            if (verb == "lists") { DumpLists(); detail = "lists.tsv"; return true; }
             if (verb == "scroll_at") return TryScrollAt(arg, out detail);
 #if HAS_UGUI
             Button[] buttons = FindObjectsOfType<Button>();
@@ -469,6 +470,41 @@ namespace DazedTL.VisualQa
             return false;
         }
 
+        private void DumpLists()
+        {
+            var sb = new StringBuilder();
+            sb.Append("index\tpath\tactive\tvertical\tposition\tcontentH\tviewportH\n");
+#if HAS_UGUI
+            ScrollRect[] all = FindObjectsOfType<ScrollRect>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                ScrollRect scroll = all[i];
+                if (scroll == null) continue;
+                RectTransform view = scroll.viewport != null
+                    ? scroll.viewport
+                    : scroll.transform as RectTransform;
+                float viewH = view != null ? view.rect.height : 0f;
+                float contentH = 0f;
+                if (scroll.content != null)
+                {
+                    contentH = scroll.content.rect.height;
+                }
+                sb.AppendFormat(
+                    CultureInfo.InvariantCulture,
+                    "{0}\t{1}\t{2}\t{3}\t{4:F2}\t{5:F0}\t{6:F0}\n",
+                    i,
+                    BuildPath(scroll.transform).Replace("\t", " "),
+                    scroll.gameObject.activeInHierarchy ? "1" : "0",
+                    scroll.vertical ? "1" : "0",
+                    scroll.verticalNormalizedPosition,
+                    contentH,
+                    viewH
+                );
+            }
+#endif
+            try { File.WriteAllText(Path.Combine(_outputDir, "lists.tsv"), sb.ToString(), new UTF8Encoding(false)); }
+            catch (IOException) { }
+        }
         private static bool TryClickAt(string arg, out string detail)
         {
             detail = "";
