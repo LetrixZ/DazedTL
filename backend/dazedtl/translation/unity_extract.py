@@ -162,9 +162,15 @@ def walk_strings(node: Any, path: str = "") -> Iterator[tuple[str, str]]:
             yield from walk_strings(value, f"{path}[{index}]")
 
 
-def tokens_of(text: str) -> list[str]:
-    """The markup/placeholder tokens *text* holds, each once, in order."""
-    return list(dict.fromkeys(_TOKEN.findall(text)))
+def tokens_of(text: str, kind: str | None = None) -> list[str]:
+    """The markup/placeholder tokens *text* holds, each once, in order.
+    A ui label's bracket span is label text, such as a save slot's,
+    not a code: bracket spans are tokens only outside ui units, while
+    markup stays protected on labels too."""
+    tokens = list(dict.fromkeys(_TOKEN.findall(text)))
+    if kind == "ui":
+        tokens = [token for token in tokens if not token.startswith("[")]
+    return tokens
 
 
 def _speaker_of(tree: dict[str, Any]) -> str | None:
@@ -213,7 +219,7 @@ def _unit(
         "kind": kind,
         "speaker": None if kind == "ui" else speaker,
     }
-    tokens = [token for token in tokens_of(text) if token in text]
+    tokens = [token for token in tokens_of(text, kind) if token in text]
     if tokens:
         unit["tokens"] = tokens
     return unit
@@ -322,15 +328,16 @@ def managed_units(
                 }
             )
             continue
+        kind = "ui" if visible and not rescued else "unknown"
         unit: dict[str, Any] = {
             "id": _tip(f"managed:{dll_rel}|{context}|{key}", 240),
             "group": _tip(dll_rel, 200),
             "scene": _tip(f"{dll_rel}#{context}", 200),
             "source": text,
-            "kind": "ui" if visible and not rescued else "unknown",
+            "kind": kind,
             "speaker": None,
         }
-        tokens = tokens_of(text)
+        tokens = tokens_of(text, kind)
         if tokens:
             unit["tokens"] = tokens
         units.append(unit)
