@@ -224,6 +224,10 @@ class RefusalTests(unittest.TestCase):
         ):
             self.display()
 
+    @unittest.skipUnless(
+        shutil.which("kwin_wayland"),
+        "Needs kwin_wayland installed to reach the Wine refusal.",
+    )
     def test_a_running_wine_session_keeps_a_windows_program_off_the_hidden_display(
         self,
     ):
