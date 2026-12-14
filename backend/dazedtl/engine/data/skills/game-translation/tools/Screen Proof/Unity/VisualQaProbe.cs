@@ -230,6 +230,44 @@ namespace DazedTL.VisualQa
 
             File.AppendAllText(labelsPath, sbLabels.ToString(), Utf8NoBom);
             File.AppendAllText(boxesPath, sbBoxes.ToString(), Utf8NoBom);
+            string controlsPath = Path.Combine(_outputDir, "controls.tsv");
+            if (!File.Exists(controlsPath))
+            {
+                File.WriteAllText(controlsPath, "screen\tkind\tpath\tvalue\tactive\n", Utf8NoBom);
+            }
+            var sbControls = new StringBuilder();
+#if HAS_TMPRO
+            TMP_InputField[] tmpFields = FindObjectsOfType<TMP_InputField>();
+            for (int i = 0; i < tmpFields.Length; i++)
+            {
+                TMP_InputField field = tmpFields[i];
+                if (field == null || !field.gameObject.activeInHierarchy) continue;
+                sbControls.AppendFormat(CultureInfo.InvariantCulture, "{0}\ttmp_input\t{1}\t{2}\t{3}\n",
+                    Escape(screenId), Escape(BuildPath(field.transform)), Escape(field.text),
+                    field.interactable ? "1" : "0");
+            }
+#endif
+#if HAS_UGUI
+            InputField[] fields = FindObjectsOfType<InputField>();
+            for (int i = 0; i < fields.Length; i++)
+            {
+                InputField field = fields[i];
+                if (field == null || !field.gameObject.activeInHierarchy) continue;
+                sbControls.AppendFormat(CultureInfo.InvariantCulture, "{0}\tinput\t{1}\t{2}\t{3}\n",
+                    Escape(screenId), Escape(BuildPath(field.transform)), Escape(field.text),
+                    field.interactable ? "1" : "0");
+            }
+            Toggle[] toggleList = FindObjectsOfType<Toggle>();
+            for (int i = 0; i < toggleList.Length; i++)
+            {
+                Toggle toggle = toggleList[i];
+                if (toggle == null || !toggle.gameObject.activeInHierarchy) continue;
+                sbControls.AppendFormat(CultureInfo.InvariantCulture, "{0}\ttoggle\t{1}\t{2}\t{3}\n",
+                    Escape(screenId), Escape(BuildPath(toggle.transform)), toggle.isOn ? "on" : "off",
+                    toggle.interactable ? "1" : "0");
+            }
+#endif
+            if (sbControls.Length > 0) File.AppendAllText(controlsPath, sbControls.ToString(), Utf8NoBom);
         }
 
         private static void ComputeScreenRect(RectTransform rt, int sh, Vector3[] corners, out float minX, out float minY, out float w, out float h)

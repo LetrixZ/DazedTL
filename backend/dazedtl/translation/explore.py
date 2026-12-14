@@ -36,6 +36,7 @@ ALLOWED_COMMANDS = (
     "key",
     "wheel",
     "wait",
+    "click_xy",
 )
 READY_TIMEOUT_SECONDS = 90.0
 
@@ -251,6 +252,29 @@ def _labels_for(probe_dir: str | Path, snapshot_id: str) -> list[dict[str, str]]
     return rows
 
 
+def _controls_for(probe_dir: str | Path, snapshot_id: str) -> list[dict[str, str]]:
+    """Settable controls (input fields, toggles) the probe saw on that screen."""
+    path = Path(probe_dir) / "controls.tsv"
+    if not snapshot_id or not path.is_file():
+        return []
+    rows: list[dict[str, str]] = []
+    for line in system.read_text(path).splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) < 5 or parts[0] != snapshot_id:
+            continue
+        rows.append(
+            {
+                "kind": parts[1],
+                "path": parts[2],
+                "value": parts[3],
+                "active": parts[4],
+            }
+        )
+        if len(rows) >= 100:
+            break
+    return rows
+
+
 def _tour_step_for(cmd: dict[str, Any], resp: dict[str, Any]) -> dict[str, Any] | None:
     do = str(cmd.get("do", ""))
     if do in ("snapshot", "shot"):
@@ -274,6 +298,13 @@ def _tour_step_for(cmd: dict[str, Any], resp: dict[str, Any]) -> dict[str, Any] 
             if key in cmd:
                 step[key] = cmd[key]
         return step
+    if do == "click_xy":
+        return {
+            "do": "click",
+            "x": cmd.get("x", 0.5),
+            "y": cmd.get("y", 0.5),
+            "unit": "ratio",
+        }
     if do == "wheel":
         return {
             "do": "wheel",
@@ -356,6 +387,7 @@ def step(
     snapshot_id = resp.get("snapshot_id")
     if isinstance(snapshot_id, str) and snapshot_id:
         resp["labels"] = _labels_for(record.get("probe_dir", ""), snapshot_id)
+        resp["controls"] = _controls_for(record.get("probe_dir", ""), snapshot_id)
     shot = resp.get("shot")
     if isinstance(shot, str) and shot:
         resp["shot_path"] = str(session_dir / shot)

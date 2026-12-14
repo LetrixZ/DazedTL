@@ -477,6 +477,15 @@ def _live_execute(
             resp.update(
                 _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
             )
+        elif do == "click_xy":
+            width, height = desktop.client_rect(window)
+            px = int(float(cmd.get("x", 0.5)) * width)
+            py = int(float(cmd.get("y", 0.5)) * height)
+            desktop.send_click(window, px, py, "left")
+            time.sleep(int(cmd.get("settle_ms", 450)) / 1000.0)
+            resp.update(
+                _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+            )
         elif do == "key":
             times = max(1, int(cmd.get("times", 1)))
             delay_s = int(cmd.get("delay_ms", 350)) / 1000.0
