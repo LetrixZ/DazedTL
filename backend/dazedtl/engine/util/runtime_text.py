@@ -523,13 +523,15 @@ def added_control_codes(source, translated):
     reads backslash codes: the source's own codes are masked first, so
     ``\\vcThat`` after a source's ``\\vc`` adds nothing. A typed ``\\n``
     before a word, as in ``\\nWhat``, is such a code, which the game reads
-    as a code and leaves out with its word. Another copy of a code the
+    as a code and leaves out with its word. A text code's argument is
+    translated, so its shell is the code, as in
+    validate_unmasked_control_codes. Another copy of a code the
     source holds, such as a row-start ``\\>`` repeated on a wrapped row, is
     no added code."""
     source, translated = str(source), str(translated)
-    held = split_protected_codes(source)[1::2]
+    held = split_protected_codes(text_code_shells(source))[1::2]
     masked, _missing = _mask_mapped_control_codes(
-        translated, dict(enumerate(held)), True
+        text_code_shells(translated), dict(enumerate(held)), True
     )
     return [code for code in _CHECKED_CODE_RE.findall(masked) if code not in held]
 

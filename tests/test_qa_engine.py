@@ -1110,6 +1110,15 @@ class QAEngineTests(unittest.TestCase):
             [],
         )
 
+        # A text code's argument is translated: its shell is the source's
+        # code, never an added one, in the checker this refusal reads.
+        from util.runtime_text import added_control_codes
+
+        self.assertEqual(
+            added_control_codes("\\EC[hello] world", "\\EC[bonjour] monde"), []
+        )
+        self.assertEqual(added_control_codes("hello", "hello\\nWorld"), ["\\nWorld"])
+
     def test_header_check_flags_slips_but_not_the_games_conventions(self):
         game = header_game()
         with tempfile.TemporaryDirectory() as folder:
