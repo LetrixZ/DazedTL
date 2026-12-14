@@ -19,6 +19,7 @@ from dazedtl.compatibility.translation import (
     TranslationEngine,
     TranslationProvider,
     explained,
+    provider_fault,
 )
 from dazedtl.languages import JAPANESE, SOURCE_ENV, read_source
 from dazedtl.projects import location
@@ -210,7 +211,7 @@ def run_locked(workspace, identity, store):
             job["result"] = exc.result
         store.save(job)
     except Exception as exc:  # noqa: BLE001
-        if not explained(exc):
+        if not explained(exc) or provider_fault(exc):
             worker_failure(exc, plan.get("action") or plan["kind"])
         job = store.record(identity)
         # Provider exceptions can contain request bodies or auth details; retain only their class.
