@@ -333,6 +333,15 @@ const taskTitles: Record<UpdateTask["task"], string> = {
 const eventFile = /^(?:Map\d+|CommonEvents|Troops)\.json$/i;
 
 /**
+ * The copyable assistant task for preparing a staged update whose engine
+ * the app does not prepare itself: it names the copied folder, so the
+ * user need not hunt for what to hand an assistant.
+ */
+export function preparationTask(official: string) {
+  return `Prepare the copied game at ${official} through the same engine-specific process used for the current original, then preview the changes here.`;
+}
+
+/**
  * The Guided tasks an applied update's files belong to, in workflow order:
  * data files by the group Guided lists them in, plugins and images by folder.
  * A data file's lines to translate are the ones `left` reads in the file

@@ -14,10 +14,21 @@ import {
   finishedUpdateSummary,
   guidedUpdateTasks,
   interruptedUpdate,
+  preparationTask,
   textSummary,
   versionSession,
   updateCounts,
 } from "../app/src/features/translation/versionState.ts";
+
+test("the preparation task names the copied folder an assistant must prepare", () => {
+  const task = preparationTask("/games/incoming/stage-1");
+  assert.match(task, /\/games\/incoming\/stage-1/);
+  assert.match(
+    task,
+    /same engine-specific process used for the current original/,
+  );
+  assert.match(task, /preview the changes/);
+});
 
 test("an applied update counts as done only while the repository is at that version", () => {
   const apply = {

@@ -45,6 +45,7 @@
 - **Translate:** OpenRouter Batches can now be cancelled, ending their billing sooner.
 - **Translate:** a launch check without `--text` now names the texts an earlier step named.
 - **Translate (Unity):** a label's bracket span, such as a save slot's, is no longer a protected token.
+- **Versions:** an update now says preparation is needed only if the first version was converted, with a copyable task.
 - **Translate:** an OpenRouter Batch on a Google model no longer fails every request with "Invalid response_json_schema".
 - **Translate:** a Batch run no longer stops with "status failed (HTTP 404)" over a batch OpenRouter had just accepted.
 - **Translate:** a Batch run no longer fails with its sent requests unread when the glossary or guidance is edited while it waits.
