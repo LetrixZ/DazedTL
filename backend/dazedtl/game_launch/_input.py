@@ -20,6 +20,8 @@ STEP_ACTIONS = (
     "probe_click",
     "probe_advance",
     "probe_set",
+    "probe_click_at",
+    "probe_scroll",
 )
 DEFAULT_TIMEOUT_SECONDS = 180.0
 POLL_STEP = 0.1
@@ -92,7 +94,32 @@ def validate_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if "value" not in step:
                 raise ValueError(f"Tour step #{idx} probe_set requires a 'value'.")
             _validate_probe_timeout(step, idx)
-        elif do == "cdp":
+        elif do == "probe_click_at":
+            try:
+                rx, ry = float(step.get("x", 0)), float(step.get("y", 0))
+            except TypeError, ValueError:
+                raise ValueError(
+                    f"Tour step #{idx} probe_click_at needs numeric x and y."
+                ) from None
+            if not (0 <= rx <= 1 and 0 <= ry <= 1):
+                raise ValueError(
+                    f"Tour step #{idx} probe_click_at x and y must be ratios 0..1."
+                )
+            _validate_probe_timeout(step, idx)
+        elif do == "probe_scroll":
+            try:
+                rx, ry = float(step.get("x", 0)), float(step.get("y", 0))
+                notches = float(step.get("notches", 0))
+            except TypeError, ValueError:
+                raise ValueError(
+                    f"Tour step #{idx} probe_scroll needs numeric x, y and notches."
+                ) from None
+            if not (0 <= rx <= 1 and 0 <= ry <= 1) or notches == 0:
+                raise ValueError(
+                    f"Tour step #{idx} probe_scroll needs ratios 0..1 and non-zero notches."
+                )
+            _validate_probe_timeout(step, idx)
+        elif do == "probe_set":
             if not isinstance(step.get("expr"), str) or not step["expr"].strip():
                 raise ValueError(f"Tour step #{idx} cdp requires a non-empty 'expr'.")
         validated.append(dict(step))
@@ -252,13 +279,28 @@ def run_tour(
                 _sleep_checked(
                     int(step.get("settle_ms", 500)) / 1000.0, stopped, deadline
                 )
-            elif do in ("probe_click", "probe_advance", "probe_set"):
+            elif do in (
+                "probe_click",
+                "probe_advance",
+                "probe_set",
+                "probe_click_at",
+                "probe_scroll",
+            ):
                 if do == "probe_click":
                     verb = "click_path" if step.get("path") else "click_text"
                     arg = str(step.get("path") or step.get("text") or "")
                 elif do == "probe_set":
                     verb = "set"
                     arg = f"{step.get('path', '')}|{step.get('value', '')}"
+                elif do == "probe_click_at":
+                    verb = "click_at"
+                    arg = f"{float(step.get('x', 0))},{float(step.get('y', 0))}"
+                elif do == "probe_scroll":
+                    verb = "scroll_at"
+                    arg = (
+                        f"{float(step.get('x', 0))},{float(step.get('y', 0))},"
+                        f"{float(step.get('notches', 0))}"
+                    )
                 else:
                     verb, arg = "advance", ""
                 action_id = f"step{idx}-{int(time.monotonic() * 1000) % 100000000}"
@@ -478,10 +520,36 @@ def _live_execute(
                 _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
             )
         elif do == "click_xy":
-            width, height = desktop.client_rect(window)
-            px = int(float(cmd.get("x", 0.5)) * width)
-            py = int(float(cmd.get("y", 0.5)) * height)
-            desktop.send_click(window, px, py, "left")
+            rx = float(cmd.get("x", 0.5))
+            ry = float(cmd.get("y", 0.5))
+            status = "no-probe"
+            detail = ""
+            if probe_path is not None:
+                status, detail = _probe_action(
+                    probe_path,
+                    shot_name,
+                    "click_at",
+                    f"{rx},{ry}",
+                    8.0,
+                    lambda: False,
+                    time.monotonic() + 40.0,
+                )
+            if status == "ok":
+                resp["action"] = {
+                    "verb": "click_at",
+                    "arg": f"{rx},{ry}",
+                    "status": status,
+                    "detail": detail,
+                }
+            else:
+                width, height = desktop.client_rect(window)
+                desktop.send_click(window, int(rx * width), int(ry * height), "left")
+                resp["action"] = {
+                    "verb": "click_xy",
+                    "arg": f"{rx},{ry}",
+                    "status": "desktop",
+                    "detail": detail,
+                }
             time.sleep(int(cmd.get("settle_ms", 450)) / 1000.0)
             resp.update(
                 _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
@@ -496,10 +564,39 @@ def _live_execute(
                 _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
             )
         elif do == "wheel":
-            width, height = desktop.client_rect(window)
-            px = int(float(cmd.get("x", 0.5)) * width)
-            py = int(float(cmd.get("y", 0.5)) * height)
-            desktop.send_wheel(window, px, py, int(cmd.get("notches", 1)))
+            rx = float(cmd.get("x", 0.5))
+            ry = float(cmd.get("y", 0.5))
+            notches = float(cmd.get("notches", 1))
+            status = "no-probe"
+            detail = ""
+            if probe_path is not None:
+                status, detail = _probe_action(
+                    probe_path,
+                    shot_name,
+                    "scroll_at",
+                    f"{rx},{ry},{notches}",
+                    8.0,
+                    lambda: False,
+                    time.monotonic() + 40.0,
+                )
+            if status == "ok":
+                resp["action"] = {
+                    "verb": "scroll_at",
+                    "arg": f"{rx},{ry},{notches}",
+                    "status": status,
+                    "detail": detail,
+                }
+            else:
+                width, height = desktop.client_rect(window)
+                desktop.send_wheel(
+                    window, int(rx * width), int(ry * height), int(notches)
+                )
+                resp["action"] = {
+                    "verb": "wheel",
+                    "arg": f"{rx},{ry},{notches}",
+                    "status": "desktop",
+                    "detail": detail,
+                }
             time.sleep(int(cmd.get("settle_ms", 450)) / 1000.0)
             resp.update(
                 _live_snapshot(desktop, window, probe_path, session_dir, shot_name)

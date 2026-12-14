@@ -300,14 +300,13 @@ def _tour_step_for(cmd: dict[str, Any], resp: dict[str, Any]) -> dict[str, Any] 
         return step
     if do == "click_xy":
         return {
-            "do": "click",
+            "do": "probe_click_at",
             "x": cmd.get("x", 0.5),
             "y": cmd.get("y", 0.5),
-            "unit": "ratio",
         }
     if do == "wheel":
         return {
-            "do": "wheel",
+            "do": "probe_scroll",
             "x": cmd.get("x", 0.5),
             "y": cmd.get("y", 0.5),
             "notches": cmd.get("notches", 1),

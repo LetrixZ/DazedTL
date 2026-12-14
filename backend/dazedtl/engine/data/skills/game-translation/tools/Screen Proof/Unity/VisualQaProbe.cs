@@ -349,7 +349,17 @@ namespace DazedTL.VisualQa
             string verb = parts[1].Trim();
             string arg = parts.Length > 2 ? parts[2].Trim() : "";
             string detail;
-            bool ok = TryExecute(verb, arg, out detail);
+            bool ok;
+            try
+            {
+                ok = TryExecute(verb, arg, out detail);
+            }
+            catch (Exception error)
+            {
+                detail = error.GetType().Name + ": " + error.Message;
+                ok = false;
+                _pendingTries = 100000;
+            }
             _pendingTries++;
             if (ok)
             {
@@ -387,6 +397,8 @@ namespace DazedTL.VisualQa
         {
             detail = "";
             if (verb == "set") return TrySet(arg, out detail);
+            if (verb == "click_at") return TryClickAt(arg, out detail);
+            if (verb == "scroll_at") return TryScrollAt(arg, out detail);
 #if HAS_UGUI
             Button[] buttons = FindObjectsOfType<Button>();
             for (int i = 0; i < buttons.Length; i++)
@@ -455,6 +467,94 @@ namespace DazedTL.VisualQa
             }
 #endif
             return false;
+        }
+
+        private static bool TryClickAt(string arg, out string detail)
+        {
+            detail = "";
+            string[] parts = arg.Split(',');
+            float rx;
+            float ry;
+            if (parts.Length != 2) return false;
+            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out rx)) return false;
+            if (!float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ry)) return false;
+            var events = UnityEngine.EventSystems.EventSystem.current;
+            if (events == null) return false;
+            var pointer = new UnityEngine.EventSystems.PointerEventData(events)
+            {
+                position = new Vector2(rx * Screen.width, ry * Screen.height),
+                button = UnityEngine.EventSystems.PointerEventData.InputButton.Left,
+            };
+            pointer.pressPosition = pointer.position;
+            var results = new List<UnityEngine.EventSystems.RaycastResult>();
+            events.RaycastAll(pointer, results);
+            for (int i = 0; i < results.Count; i++)
+            {
+                GameObject hit = results[i].gameObject;
+                GameObject handler = UnityEngine.EventSystems.ExecuteEvents.GetEventHandler<UnityEngine.EventSystems.IPointerClickHandler>(hit);
+                if (handler == null) continue;
+                UnityEngine.EventSystems.ExecuteEvents.Execute(handler, pointer, UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
+                detail = BuildPath(handler.transform);
+                return true;
+            }
+            return false;
+        }
+
+        private static bool TryScrollAt(string arg, out string detail)
+        {
+            detail = "";
+            string[] parts = arg.Split(',');
+            float rx;
+            float ry;
+            float notches;
+            if (parts.Length != 3) return false;
+            if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out rx)) return false;
+            if (!float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ry)) return false;
+            if (!float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out notches)) return false;
+#if HAS_UGUI
+            var pointerPos = new Vector2(rx * Screen.width, ry * Screen.height);
+            var events = UnityEngine.EventSystems.EventSystem.current;
+            if (events != null)
+            {
+                var pointer = new UnityEngine.EventSystems.PointerEventData(events)
+                {
+                    position = pointerPos,
+                };
+                var results = new List<UnityEngine.EventSystems.RaycastResult>();
+                events.RaycastAll(pointer, results);
+                for (int i = 0; i < results.Count; i++)
+                {
+                    ScrollRect scroll = results[i].gameObject.GetComponentInParent<ScrollRect>();
+                    if (scroll == null) continue;
+                    ScrollIt(scroll, notches);
+                    detail = BuildPath(scroll.transform) + ":" + scroll.verticalNormalizedPosition.ToString("F2", CultureInfo.InvariantCulture);
+                    return true;
+                }
+            }
+            ScrollRect[] all = FindObjectsOfType<ScrollRect>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                ScrollRect scroll = all[i];
+                if (scroll == null || !scroll.gameObject.activeInHierarchy) continue;
+                RectTransform rect = scroll.transform as RectTransform;
+                if (rect == null) continue;
+                Canvas canvas = rect.GetComponentInParent<Canvas>();
+                Camera camera = null;
+                if (canvas != null && canvas.renderMode != RenderMode.ScreenSpaceOverlay) camera = canvas.worldCamera;
+                if (!RectTransformUtility.RectangleContainsScreenPoint(rect, pointerPos, camera)) continue;
+                ScrollIt(scroll, notches);
+                detail = BuildPath(scroll.transform) + ":" + scroll.verticalNormalizedPosition.ToString("F2", CultureInfo.InvariantCulture);
+                return true;
+            }
+#endif
+            return false;
+        }
+
+        private static void ScrollIt(ScrollRect scroll, float notches)
+        {
+            float step = Mathf.Clamp01(Mathf.Abs(notches) * 0.1f);
+            float next = scroll.verticalNormalizedPosition + (notches > 0f ? step : -step);
+            scroll.verticalNormalizedPosition = Mathf.Clamp01(next);
         }
         private static void ClickButton(Button b)
         {
