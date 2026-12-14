@@ -129,20 +129,20 @@ def begin(
     source_path = Path(source)
     prog_rel = launch_check.choose(source_path, executable)
     detected = screen_proof_drivers.detect_copy_engine(source_path, prog_rel)
-    if detected != "unity-mono":
+    if detected not in ("unity-mono", "unity-il2cpp"):
         raise ValueError(
-            f"explore sessions support Unity Mono copies only (detected: {detected!r})."
+            f"explore sessions support Unity Mono or IL2CPP copies only (detected: {detected!r})."
         )
     info = screen_proof.begin(
         workspace, project_id, source_path, "build", prog_rel, paths
     )
     copy_root = Path(info["path"])
     inst = screen_proof_drivers.install_copy_driver(
-        copy_root, prog_rel, engine="unity-mono"
+        copy_root, prog_rel, engine=detected
     )
     if not inst["installed"]:
         raise RuntimeError(f"explore probe install failed: {inst['why']}")
-    saves = screen_proof_drivers.detect_save_targets(copy_root, "unity-mono", prog_rel)
+    saves = screen_proof_drivers.detect_save_targets(copy_root, detected, prog_rel)
     run_id = secrets.token_hex(6)
     backup_dir = SaveGuard.snapshot(
         workspace,

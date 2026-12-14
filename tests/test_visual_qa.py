@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import struct
 import tempfile
 import threading
 import unittest
@@ -24,6 +26,23 @@ def _write_tsv(
     for row in rows:
         lines.append("\t".join(screen_proof.escape(row.get(c, "")) for c in columns))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _il2cpp_game(root: Path, *, machine: int = 0x8664, version: int = 31) -> Path:
+    """Create a minimal Unity IL2CPP game dir drivers can classify."""
+    data = root / "MyGame_Data"
+    (data / "il2cpp_data" / "Metadata").mkdir(parents=True)
+    (data / "app.info").write_text("StudioCo\nCoolGame\n", encoding="utf-8")
+    (data / "il2cpp_data" / "Metadata" / "global-metadata.dat").write_bytes(
+        struct.pack("<II", 0xFAB11BAF, version) + b"\x00" * 64
+    )
+    pe = bytearray(0x100)
+    pe[:2] = b"MZ"
+    struct.pack_into("<I", pe, 0x3C, 0x80)
+    pe[0x80:0x84] = b"PE\x00\x00"
+    struct.pack_into("<H", pe, 0x84, machine)
+    (root / "GameAssembly.dll").write_bytes(bytes(pe))
+    return root
 
 
 class FakeWindow:
@@ -375,10 +394,7 @@ class VisualQaTourIntegrationTests(unittest.TestCase):
             (game / "GameAssembly.dll").write_bytes(b"MZ")
             st = run(game, blank=False, original=False)
             self.assertTrue(
-                any(
-                    "Unity IL2CPP has no copy-only screen probe" in g
-                    for g in st["gaps"]
-                )
+                any("Unity IL2CPP copy-only probe unavailable" in g for g in st["gaps"])
             )
             self.assertTrue(screen_proof_drivers.is_il2cpp_unity(game))
 
@@ -415,6 +431,86 @@ class VisualQaTourIntegrationTests(unittest.TestCase):
             )
             self.assertFalse(inst_il2["installed"])
             self.assertIn("IL2CPP", inst_il2["why"])
+
+    def test_il2cpp_detection_gate_and_install(self) -> None:
+        # The pinned BepInEx 6 probe drives x64 IL2CPP builds whose metadata
+        # version is within the proven range; x86 and newer metadata fall
+        # down to captures with a named reason, never a half-install.
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            supported = _il2cpp_game(tmp / "supported")
+            self.assertEqual(
+                screen_proof_drivers.detect_copy_engine(supported, "MyGame.exe"),
+                "unity-il2cpp",
+            )
+            self.assertIsNone(screen_proof_drivers.il2cpp_probe_reason(supported))
+            saves = screen_proof_drivers.detect_save_targets(supported, "unity-il2cpp")
+            self.assertTrue(any("CoolGame" in p for p in saves["paths"]))
+
+            x86 = _il2cpp_game(tmp / "x86", machine=0x014C)
+            self.assertIsNone(
+                screen_proof_drivers.detect_copy_engine(x86, "MyGame.exe")
+            )
+            self.assertIn("x86", screen_proof_drivers.il2cpp_probe_reason(x86) or "")
+
+            newer = _il2cpp_game(tmp / "newer", version=40)
+            self.assertIsNone(
+                screen_proof_drivers.detect_copy_engine(newer, "MyGame.exe")
+            )
+            self.assertIn("40", screen_proof_drivers.il2cpp_probe_reason(newer) or "")
+
+            elf_x86 = _il2cpp_game(tmp / "elfx86")
+            (elf_x86 / "GameAssembly.dll").unlink()
+            elf_head = bytearray(64)
+            elf_head[:4] = b"\x7fELF"
+            elf_head[4] = 2
+            elf_head[5] = 1
+            struct.pack_into("<H", elf_head, 18, 3)
+            (elf_x86 / "GameAssembly.so").write_bytes(bytes(elf_head))
+            self.assertIsNone(
+                screen_proof_drivers.detect_copy_engine(elf_x86, "MyGame.exe")
+            )
+            self.assertIn(
+                "x86", screen_proof_drivers.il2cpp_probe_reason(elf_x86) or ""
+            )
+
+            # Install copies the (fake) pinned runtime and the shipped probe
+            # DLL without touching the game's own files.
+            runtime = tmp / "fake-runtime"
+            (runtime / "BepInEx" / "core").mkdir(parents=True)
+            (runtime / "BepInEx" / "core" / "BepInEx.Core.dll").write_bytes(b"MZ")
+            (runtime / "winhttp.dll").write_bytes(b"MZ")
+            proof_mod = screen_proof_drivers._unity_proof_module()
+            with mock.patch.object(proof_mod, "ensure_bepinex6", return_value=runtime):
+                inst = screen_proof_drivers.install_copy_driver(
+                    supported, "MyGame.exe", engine="unity-il2cpp"
+                )
+            self.assertTrue(inst["installed"], inst["why"])
+            self.assertEqual(inst["info"]["metadata_version"], 31)
+            self.assertEqual(inst["info"]["engine"], "unity-il2cpp")
+            self.assertTrue((supported / "winhttp.dll").is_file())
+            self.assertTrue(
+                (
+                    supported / "BepInEx" / "plugins" / "DazedTLVisualQaIl2CppProbe.dll"
+                ).is_file()
+            )
+
+    def test_il2cpp_probe_headers_match_screen_proof(self) -> None:
+        # The IL2CPP probe ships prebuilt, so its TSV headers are literals in
+        # C# instead of rendered from screen_proof at install like Mono's.
+        # Pin them to the one definition so a column change fails here first.
+        src = (
+            Path(screen_proof_drivers._UNITY_PROOF)
+            .with_name("VisualQaProbeIl2Cpp.cs")
+            .read_text(encoding="utf-8")
+        )
+        for const, expected in (
+            ("LabelsHeader", "\t".join(screen_proof.label_columns(metrics=True))),
+            ("BoxesHeader", "\t".join(screen_proof.FILES["boxes.tsv"])),
+        ):
+            match = re.search(rf'{const} = "([^"]*)"', src)
+            self.assertIsNotNone(match, const)
+            self.assertEqual(match.group(1).replace("\\t", "\t"), expected, const)
 
     def test_probe_action_steps_ack_timeout_and_validation(self) -> None:
         with self.assertRaises(ValueError):
