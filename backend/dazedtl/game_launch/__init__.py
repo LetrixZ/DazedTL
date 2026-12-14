@@ -925,3 +925,63 @@ def tour(
             _close(desktop, hurried, stopped)
     finally:
         desktop.close()
+
+
+def live_tour(
+    executable,
+    root,
+    session_dir,
+    *,
+    home=None,
+    probe_dir=None,
+    stopped=lambda: False,
+    progress=lambda _message: None,
+):
+    """Launch on a hidden way and execute explore session commands until stop.
+
+    The explore keeper's entry: same launch and close discipline as tour(),
+    but steps arrive one at a time as commands in *session_dir* while the
+    game stays open (see _input.run_live_tour).
+    """
+    from ._input import run_live_tour
+
+    selected = tuple(way for way in _ways() if way in HIDDEN_WAYS)
+    if not selected:
+        return {
+            "outcome": "cannot-look",
+            "summary": f"{CANNOT}no hidden display or desktop is available here.",
+        }
+    root_real = Path(os.path.realpath(root))
+    exe_real = Path(os.path.realpath(executable))
+    way = selected[0]
+    desktop = _desktop(root_real, way, stopped, progress, home)
+    try:
+        if desktop.running():
+            return {
+                "outcome": "running",
+                "summary": f"{root_real.name} is already running. Close the game first.",
+            }
+        desktop.begin(exe_real)
+        hurried = False
+        try:
+            window = _wait_for_window(desktop, stopped, progress)
+            if window is None:
+                return {
+                    "outcome": "no-window",
+                    "summary": f"{exe_real.name} showed no usable window for the explore session.",
+                }
+            result = run_live_tour(
+                desktop,
+                window,
+                session_dir,
+                probe_dir or root_real / "screen-proof",
+                progress=progress,
+            )
+            return {"outcome": "seen", "screen": way, **result}
+        except InterruptedError:
+            hurried = True
+            raise
+        finally:
+            _close(desktop, hurried, stopped)
+    finally:
+        desktop.close()

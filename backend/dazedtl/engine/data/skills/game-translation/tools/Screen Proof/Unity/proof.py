@@ -90,6 +90,22 @@ def render_probe_cs() -> str:
     return text.replace("__LABELS_HEADER__", labels_hdr).replace("__BOXES_HEADER__", boxes_hdr)
 
 
+def _clear_stale_probe_files(copy_root: Path) -> None:
+    """Remove protocol files a copied game may carry from an earlier probe run."""
+    folder = copy_root / "screen-proof"
+    for name in (
+        "action.txt",
+        "action-ack.txt",
+        "action-ack.txt.tmp",
+        "probe-req.txt",
+        "probe-ack.txt",
+        "probe-once.txt",
+        "done.txt",
+        "labels.tsv",
+        "boxes.tsv",
+    ):
+        (folder / name).unlink(missing_ok=True)
+
 def _write_probe_csproj(build_dir: Path, managed_dir: Path, target_dll_name: str) -> list[str]:
     defines: list[str] = []
     if (managed_dir / "Unity.TextMeshPro.dll").is_file():
@@ -253,6 +269,7 @@ def bepinex_install(copy_root: Path) -> dict[str, Any]:
             "BepInEx probe install is Windows-only for now; use the merged probe."
         )
     data_dir = _ensure_mono(copy_root)
+    _clear_stale_probe_files(copy_root)
     managed_dir = data_dir / "Managed"
     managed_patch = _load_managed_patch()
     cache_root = managed_patch.default_cache_dir()
@@ -315,6 +332,7 @@ def install(
 ) -> dict[str, Any]:
     """Compile ``VisualQaProbe.cs`` against *copy_root* Managed DLLs and merge it into the copy."""
     data_dir = _ensure_mono(copy_root)
+    _clear_stale_probe_files(copy_root)
     managed_dir = data_dir / "Managed"
     managed_patch = _load_managed_patch()
     target_dll, _game_root, rel_path = managed_patch.resolve_managed_dll(copy_root, dll_key)

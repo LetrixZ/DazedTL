@@ -1210,6 +1210,55 @@ def _build_parser():
     )
     visual_qa_cmd.add_argument("--note", help="With resolve: resolution note")
     visual_qa_cmd.add_argument("--wait", type=float, default=0, metavar="MINUTES")
+    explore_cmd = commands.add_parser(
+        "explore",
+        help="Persistent Unity Mono exploration: begin, step, note, status, end",
+    )
+    explore_cmd.add_argument(
+        "explore_action", choices=("begin", "step", "note", "status", "end")
+    )
+    explore_cmd.add_argument(
+        "--exe", default=None, help="With begin: executable path inside game folder"
+    )
+    explore_cmd.add_argument(
+        "--session", default=None, help="With step/note/status/end: explore session id"
+    )
+    explore_cmd.add_argument(
+        "--do",
+        dest="explore_do",
+        default=None,
+        help="With step: snapshot, click, choose, advance, set, key, wheel, or wait",
+    )
+    explore_cmd.add_argument(
+        "--path", default=None, help="With step: hierarchy path target"
+    )
+    explore_cmd.add_argument(
+        "--text",
+        default=None,
+        help="With step: visible-text target, or wait text_contains",
+    )
+    explore_cmd.add_argument("--key", default=None, help="With step key: key name")
+    explore_cmd.add_argument("--value", default=None, help="With step set: value")
+    explore_cmd.add_argument(
+        "--ms", type=int, default=None, help="With step wait: milliseconds"
+    )
+    explore_cmd.add_argument(
+        "--timeout-ms", type=int, default=None, help="With step: action timeout"
+    )
+    explore_cmd.add_argument(
+        "--times", type=int, default=None, help="With step key: repetitions"
+    )
+    explore_cmd.add_argument(
+        "--note-text",
+        dest="explore_note",
+        default=None,
+        help="With note: text to append",
+    )
+    explore_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="With end: stop the keeper by force if asked",
+    )
     speakers = commands.add_parser(
         "speakers",
         help="Read speaker discovery results; --scan applies evidenced rules and runs the local parser without API calls",
@@ -1502,6 +1551,52 @@ def _dispatch_local(args, parser):
     return handler(args) if handler is not None else None
 
 
+def _explore_command(args, parser):
+    from dazedtl.translation import explore as explore_mod
+
+    source = project_location.registered(args.workspace, args.project)
+    if args.explore_action == "begin":
+        return explore_mod.begin(
+            args.workspace, args.project, source, executable=args.exe
+        )
+    if args.explore_action == "step":
+        if not args.session or not args.explore_do:
+            parser.error("explore step needs --session and --do")
+        cmd = {"do": args.explore_do}
+        if args.explore_do == "wait":
+            if args.text is not None:
+                cmd["text_contains"] = args.text
+            if args.path is not None:
+                cmd["path_contains"] = args.path
+        else:
+            if args.path is not None:
+                cmd["path"] = args.path
+            if args.text is not None:
+                cmd["text"] = args.text
+        if args.key is not None:
+            cmd["key"] = args.key
+        if args.value is not None:
+            cmd["value"] = args.value
+        if args.ms is not None:
+            cmd["ms"] = args.ms
+        if args.timeout_ms is not None:
+            cmd["timeout_ms"] = args.timeout_ms
+        if args.times is not None:
+            cmd["times"] = args.times
+        return explore_mod.step(args.workspace, args.session, cmd)
+    if args.explore_action == "note":
+        if not args.session or not args.explore_note:
+            parser.error("explore note needs --session and --note-text")
+        return explore_mod.note(args.workspace, args.session, args.explore_note)
+    if args.explore_action == "status":
+        if not args.session:
+            parser.error("explore status needs --session")
+        return explore_mod.status(args.workspace, args.session)
+    if not args.session:
+        parser.error("explore end needs --session")
+    return explore_mod.end(args.workspace, args.session, force=args.force)
+
+
 def main():
     # Assistants read this through a pipe, which Windows encodes in the ANSI
     # code page; game names and text need UTF-8 however the helper is started.
@@ -1595,6 +1690,10 @@ def main():
                     ):
                         if value is not None:
                             params[key] = value
+            if args.command == "explore":
+                result = _explore_command(args, parser)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0
             if args.command == "visual-qa" and args.vqa_action == "measure":
                 if not args.target:
                     parser.error("visual-qa measure needs a PNG path")

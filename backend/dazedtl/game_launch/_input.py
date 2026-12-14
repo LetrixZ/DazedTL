@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ STEP_ACTIONS = (
     "cdp",
     "probe_click",
     "probe_advance",
+    "probe_set",
 )
 DEFAULT_TIMEOUT_SECONDS = 180.0
 POLL_STEP = 0.1
@@ -81,6 +83,14 @@ def validate_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 )
             _validate_probe_timeout(step, idx)
         elif do == "probe_advance":
+            _validate_probe_timeout(step, idx)
+        elif do == "probe_set":
+            if not (isinstance(step.get("path"), str) and step["path"].strip()):
+                raise ValueError(
+                    f"Tour step #{idx} probe_set requires a non-empty 'path'."
+                )
+            if "value" not in step:
+                raise ValueError(f"Tour step #{idx} probe_set requires a 'value'.")
             _validate_probe_timeout(step, idx)
         elif do == "cdp":
             if not isinstance(step.get("expr"), str) or not step["expr"].strip():
@@ -242,10 +252,13 @@ def run_tour(
                 _sleep_checked(
                     int(step.get("settle_ms", 500)) / 1000.0, stopped, deadline
                 )
-            elif do in ("probe_click", "probe_advance"):
+            elif do in ("probe_click", "probe_advance", "probe_set"):
                 if do == "probe_click":
                     verb = "click_path" if step.get("path") else "click_text"
                     arg = str(step.get("path") or step.get("text") or "")
+                elif do == "probe_set":
+                    verb = "set"
+                    arg = f"{step.get('path', '')}|{step.get('value', '')}"
                 else:
                     verb, arg = "advance", ""
                 action_id = f"step{idx}-{int(time.monotonic() * 1000) % 100000000}"
@@ -345,3 +358,219 @@ def run_tour(
         out / "tour-log.json", json.dumps(log_payload, indent=2, ensure_ascii=False)
     )
     return log_payload
+
+
+def _append_line(path: Path, line: str) -> None:
+    text = system.read_text(path) if path.is_file() else ""
+    system.write_text(path, text + line + "\n")
+
+
+def _live_snapshot(
+    desktop: Any,
+    window: Any,
+    probe_path: Path | None,
+    session_dir: Path,
+    shot_name: str,
+) -> dict[str, Any]:
+    acked = False
+    if probe_path is not None:
+        acked = _trigger_probe(
+            probe_path,
+            shot_name,
+            timeout=5.0,
+            stopped=lambda: False,
+            deadline=time.monotonic() + 10.0,
+        )
+    shot_rel = None
+    img = desktop.capture_client(window)
+    if img is not None:
+        shots = session_dir / "shots"
+        shots.mkdir(parents=True, exist_ok=True)
+        img.save(shots / f"{shot_name}.png", "PNG")
+        shot_rel = f"shots/{shot_name}.png"
+    return {"snapshot_id": shot_name, "probe_ok": acked, "shot": shot_rel}
+
+
+def _live_wait_predicate(
+    probe_path: Path | None, cmd: dict[str, Any]
+) -> dict[str, Any]:
+    timeout_s = int(cmd.get("timeout_ms", 30000)) / 1000.0
+    text_need = str(cmd.get("text_contains") or "")
+    path_need = str(cmd.get("path_contains") or "")
+    deadline = time.monotonic() + timeout_s
+    tries = 0
+    acked = False
+    sid = ""
+    while time.monotonic() < deadline:
+        tries += 1
+        sid = f"wait{tries}-{int(time.monotonic() * 1000) % 100000000}"
+        if probe_path is not None:
+            acked = _trigger_probe(
+                probe_path,
+                sid,
+                timeout=2.0,
+                stopped=lambda: False,
+                deadline=min(deadline, time.monotonic() + 2.0),
+            )
+            labels = probe_path / "labels.tsv"
+            if labels.is_file():
+                found = False
+                for line in system.read_text(labels).splitlines():
+                    if not line.startswith(sid + "\t"):
+                        continue
+                    if text_need and text_need not in line:
+                        continue
+                    if path_need and path_need not in line:
+                        continue
+                    found = True
+                    break
+                if found:
+                    return {"wait_ok": True, "snapshot_id": sid, "probe_ok": acked}
+        time.sleep(0.5)
+    return {"wait_ok": False, "snapshot_id": sid, "probe_ok": acked}
+
+
+def _live_execute(
+    desktop: Any,
+    window: Any,
+    cmd: dict[str, Any],
+    probe_path: Path | None,
+    session_dir: Path,
+) -> dict[str, Any]:
+    seq = int(cmd.get("seq", 0))
+    do = str(cmd.get("do", ""))
+    resp: dict[str, Any] = {"seq": seq, "do": do}
+    shot_name = f"exp{seq}"
+    try:
+        if do in ("snapshot", "shot"):
+            resp.update(
+                _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+            )
+        elif do in ("click", "choose", "advance", "set"):
+            if do == "advance":
+                verb, arg = "advance", ""
+            elif do == "set":
+                verb = "set"
+                arg = f"{cmd.get('path', '')}|{cmd.get('value', '')}"
+            else:
+                verb = "click_path" if cmd.get("path") else "click_text"
+                arg = str(cmd.get("path") or cmd.get("text") or "")
+            timeout_s = int(cmd.get("timeout_ms", 30000)) / 1000.0
+            if probe_path is None:
+                status, detail = "no-probe", ""
+            else:
+                status, detail = _probe_action(
+                    probe_path,
+                    shot_name,
+                    verb,
+                    arg,
+                    timeout_s,
+                    lambda: False,
+                    time.monotonic() + timeout_s + 30.0,
+                )
+            resp["action"] = {
+                "verb": verb,
+                "arg": arg,
+                "status": status,
+                "detail": detail,
+            }
+            resp.update(
+                _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+            )
+        elif do == "key":
+            times = max(1, int(cmd.get("times", 1)))
+            delay_s = int(cmd.get("delay_ms", 350)) / 1000.0
+            for _ in range(times):
+                desktop.send_key(window, str(cmd["key"]))
+                time.sleep(delay_s)
+            resp.update(
+                _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+            )
+        elif do == "wheel":
+            width, height = desktop.client_rect(window)
+            px = int(float(cmd.get("x", 0.5)) * width)
+            py = int(float(cmd.get("y", 0.5)) * height)
+            desktop.send_wheel(window, px, py, int(cmd.get("notches", 1)))
+            time.sleep(int(cmd.get("settle_ms", 450)) / 1000.0)
+            resp.update(
+                _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+            )
+        elif do == "wait":
+            if cmd.get("text_contains") or cmd.get("path_contains"):
+                resp.update(_live_wait_predicate(probe_path, cmd))
+            else:
+                time.sleep(int(cmd.get("ms", 0)) / 1000.0)
+                resp["wait_ok"] = True
+                resp.update(
+                    _live_snapshot(desktop, window, probe_path, session_dir, shot_name)
+                )
+        elif do == "stop":
+            resp["stopped"] = True
+        else:
+            resp["error"] = f"unknown explore command {do!r}"
+    except (OSError, ValueError, RuntimeError, ConnectionError, KeyError) as exc:
+        resp["error"] = str(exc)
+    return resp
+
+
+def run_live_tour(
+    desktop: Any,
+    window: Any,
+    session_dir: str | Path,
+    probe_dir: str | Path | None = None,
+    *,
+    progress=lambda _msg: None,
+) -> dict[str, Any]:
+    """Execute explore commands from session_dir until stop (keeper loop)."""
+    session = Path(session_dir)
+    session.mkdir(parents=True, exist_ok=True)
+    probe_path = Path(probe_dir) if probe_dir else None
+    commands_file = session / "commands.jsonl"
+    responses_file = session / "responses.jsonl"
+    processed = 0
+
+    def heartbeat(state: str) -> None:
+        system.write_json(
+            session / "heartbeat.json",
+            {
+                "pid": os.getpid(),
+                "state": state,
+                "processed": processed,
+                "at": time.time(),
+            },
+        )
+
+    heartbeat("running")
+    while True:
+        if (session / "stop").is_file():
+            heartbeat("stopped")
+            break
+        try:
+            lines = (
+                system.read_text(commands_file).splitlines()
+                if commands_file.is_file()
+                else []
+            )
+        except OSError:
+            lines = []
+        while processed < len(lines):
+            raw = lines[processed]
+            processed += 1
+            if not raw.strip():
+                continue
+            try:
+                cmd = json.loads(raw)
+            except ValueError:
+                cmd = {}
+            if not isinstance(cmd, dict):
+                cmd = {}
+            progress(f"Explore step {cmd.get('seq')}: {cmd.get('do')}")
+            resp = _live_execute(desktop, window, cmd, probe_path, session)
+            _append_line(responses_file, json.dumps(resp, ensure_ascii=False))
+            heartbeat("running")
+            if cmd.get("do") == "stop":
+                heartbeat("stopped")
+                return {"outcome": "stopped", "processed": processed}
+        heartbeat("running")
+        time.sleep(0.1)
+    return {"outcome": "stopped", "processed": processed}

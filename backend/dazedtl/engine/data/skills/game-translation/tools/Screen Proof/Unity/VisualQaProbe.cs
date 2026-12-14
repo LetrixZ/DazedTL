@@ -276,6 +276,7 @@ namespace DazedTL.VisualQa
         private float _nextPoll;
         private string _pendingRaw = "";
         private int _pendingTries;
+        private string _ackLine = "";
 
         private void Awake()
         {
@@ -289,6 +290,11 @@ namespace DazedTL.VisualQa
         {
             if (Time.unscaledTime < _nextPoll) return;
             _nextPoll = Time.unscaledTime + 0.1f;
+            if (_ackLine.Length > 0)
+            {
+                if (!TryWriteAck(_ackLine)) return;
+                _ackLine = "";
+            }
             string raw = "";
             try
             {
@@ -310,24 +316,39 @@ namespace DazedTL.VisualQa
             if (ok)
             {
                 _doneId = id; _pendingRaw = ""; _pendingTries = 0;
-                WriteAck(id + "\tok\t" + detail);
+                _ackLine = id + "\tok\t" + detail;
+                if (TryWriteAck(_ackLine)) _ackLine = "";
             }
-            else if (_pendingTries > 600)
+            else if (_pendingTries > 280)
             {
                 _doneId = id; _pendingRaw = ""; _pendingTries = 0;
-                WriteAck(id + "\terr\tnot-found\t" + verb + "\t" + arg);
+                _ackLine = id + "\terr\tnot-found\t" + verb + "\t" + arg;
+                if (TryWriteAck(_ackLine)) _ackLine = "";
             }
         }
 
-        private void WriteAck(string line)
+        private bool TryWriteAck(string line)
         {
-            try { File.WriteAllText(Path.Combine(_outputDir, "action-ack.txt"), line, new UTF8Encoding(false)); }
-            catch (IOException) { }
+            // Atomic via a temp file: the keeper polls this ack every 50ms,
+            // and a direct truncate-write can lose the line to a sharing
+            // race on Windows. A failed flush stays queued (_ackLine) and
+            // is retried next poll instead of dropping the ack.
+            try
+            {
+                string dest = Path.Combine(_outputDir, "action-ack.txt");
+                string tmp = dest + ".tmp";
+                File.WriteAllText(tmp, line, new UTF8Encoding(false));
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(tmp, dest);
+                return true;
+            }
+            catch (IOException) { return false; }
         }
 
         private bool TryExecute(string verb, string arg, out string detail)
         {
             detail = "";
+            if (verb == "set") return TrySet(arg, out detail);
 #if HAS_UGUI
             Button[] buttons = FindObjectsOfType<Button>();
             for (int i = 0; i < buttons.Length; i++)
@@ -348,6 +369,55 @@ namespace DazedTL.VisualQa
             return false;
         }
 
+
+        private bool TrySet(string arg, out string detail)
+        {
+            detail = "";
+            int bar = arg.IndexOf('|');
+            if (bar < 0) return false;
+            string target = arg.Substring(0, bar).Trim();
+            string value = arg.Substring(bar + 1);
+#if HAS_TMPRO
+            TMP_InputField[] tmpInputs = FindObjectsOfType<TMP_InputField>();
+            for (int i = 0; i < tmpInputs.Length; i++)
+            {
+                TMP_InputField input = tmpInputs[i];
+                if (input == null || !input.gameObject.activeInHierarchy) continue;
+                if (BuildPath(input.transform).IndexOf(target, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                input.text = value;
+                detail = BuildPath(input.transform);
+                return true;
+            }
+#endif
+#if HAS_UGUI
+            InputField[] inputs = FindObjectsOfType<InputField>();
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                InputField input = inputs[i];
+                if (input == null || !input.gameObject.activeInHierarchy) continue;
+                if (BuildPath(input.transform).IndexOf(target, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                input.text = value;
+                detail = BuildPath(input.transform);
+                return true;
+            }
+            string lowered = value.Trim().ToLowerInvariant();
+            if (lowered == "true" || lowered == "on" || lowered == "1" || lowered == "false" || lowered == "off" || lowered == "0")
+            {
+                bool on = lowered == "true" || lowered == "on" || lowered == "1";
+                Toggle[] toggles = FindObjectsOfType<Toggle>();
+                for (int i = 0; i < toggles.Length; i++)
+                {
+                    Toggle toggle = toggles[i];
+                    if (toggle == null || !toggle.gameObject.activeInHierarchy) continue;
+                    if (BuildPath(toggle.transform).IndexOf(target, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    toggle.isOn = on;
+                    detail = BuildPath(toggle.transform);
+                    return true;
+                }
+            }
+#endif
+            return false;
+        }
         private static void ClickButton(Button b)
         {
             bool clicked = false;

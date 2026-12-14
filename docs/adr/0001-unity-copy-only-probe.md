@@ -10,7 +10,7 @@ BepInEx probe enumerated text, clicked through to gameplay, and removed
 cleanly in both — so the loader carries the default despite the merged
 probe touching no extra files. The shipped translation patch stays a
 standalone asset replacement: it must launch and play with the probe and
-loader absent, which every tour's clean-copy check re-verifies.
+loader absent, which every tour's clean-copy check re-verifies. Exploration toward those tours runs as a persistent keeper session (game_launch.live_tour): the keeper holds the hidden desktop and the game between agent decisions, steps and responses pass as files in the session directory, and external saves are snapshotted at begin and restored at end, so an interrupted session loses at most the current step.
 
 ## Considered Options
 
