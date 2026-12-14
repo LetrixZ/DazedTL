@@ -539,6 +539,73 @@ class VisualQaTourIntegrationTests(unittest.TestCase):
                 any("Probe action step 1 failed" in g for g in st["gaps"]), st["gaps"]
             )
 
+    def test_bepinex_downgrade_is_recorded_as_a_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(os.path.realpath(tmp_str))
+            ws, game, pid = self._make_project(tmp)
+            managed = game / "Game_Data" / "Managed"
+            managed.mkdir(parents=True)
+            (managed / "Assembly-CSharp.dll").write_bytes(b"MZ")
+            with (
+                mock.patch.object(game_launch, "running", lambda _r: False),
+                mock.patch.object(game_launch, "own_home", lambda _p: True),
+                mock.patch.object(game_launch, "tour", self._fake_tour(tmp)),
+                mock.patch.object(
+                    screen_proof_drivers,
+                    "detect_save_targets",
+                    lambda *_a, **_k: {"paths": [], "registry": []},
+                ),
+                mock.patch.object(
+                    screen_proof_drivers,
+                    "install_copy_driver",
+                    lambda *_a, **_k: {
+                        "engine": "unity-mono",
+                        "installed": True,
+                        "why": "",
+                        "info": {
+                            "mechanism": "merged",
+                            "bepinex_failed": "BepInEx probe install is Windows-only for now",
+                        },
+                    },
+                ),
+            ):
+                st = visual_qa.run_tour(
+                    ws,
+                    pid,
+                    game,
+                    [{"do": "shot", "id": "title"}],
+                    executable="Game.exe",
+                    paths=["game.dat"],
+                )
+            self.assertTrue(
+                any("BepInEx probe unavailable" in g for g in st["gaps"]), st["gaps"]
+            )
+
+    @staticmethod
+    def _fake_tour(tmp: Path):
+        def fake_tour(exe, root, steps, out_dir, *, probe_dir=None, **_kw):
+            out_path = Path(out_dir)
+            (out_path / "captures").mkdir(parents=True, exist_ok=True)
+            shot_png = out_path / "captures" / "title.png"
+            FakeDesktop().capture_client(FakeWindow()).save(shot_png, "PNG")
+            return {
+                "outcome": "seen",
+                "summary": "Captured 1 screen(s).",
+                "shots": [
+                    {
+                        "id": "title",
+                        "label": "Title",
+                        "file": "title.png",
+                        "path": str(shot_png),
+                        "width": 320,
+                        "height": 240,
+                    }
+                ],
+                "probe": {"requested": 1, "acked": 0, "timed_out": ["title"]},
+            }
+
+        return fake_tour
+
 
 class VisualQaTests(unittest.TestCase):
     def test_freshness_settled_rule_and_finding_reconciliation(self) -> None:

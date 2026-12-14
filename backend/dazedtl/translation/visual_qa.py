@@ -466,6 +466,12 @@ def run_tour(
                     )
                     if not inst["installed"]:
                         gaps.append(f"Original copy-only probe skipped: {inst['why']}")
+                    elif (inst.get("info") or {}).get("bepinex_failed"):
+                        gaps.append(
+                            "BepInEx probe unavailable for the original copy, so "
+                            "the merged probe ran: "
+                            + str(inst["info"]["bepinex_failed"])
+                        )
                 orig_port = allocate_loopback_port() if cdp else None
                 orig_args = (
                     (f"--remote-debugging-port={orig_port}",) if orig_port else ()
@@ -546,6 +552,11 @@ def run_tour(
             )
             if not inst["installed"]:
                 gaps.append(f"Copy-only probe setup failed: {inst['why']}")
+            elif (inst.get("info") or {}).get("bepinex_failed"):
+                gaps.append(
+                    "BepInEx probe unavailable, so the merged probe ran: "
+                    + str(inst["info"]["bepinex_failed"])
+                )
         cdp_port = allocate_loopback_port() if cdp else None
         extra_args = (f"--remote-debugging-port={cdp_port}",) if cdp_port else ()
 
