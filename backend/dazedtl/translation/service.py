@@ -3584,16 +3584,19 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
             raise ValueError(
                 "Required operation arguments: " + ", ".join(sorted(required))
             )
+        # Git setup takes an original folder path under this name, so only the
+        # visual QA tour's flags are booleans.
+        flags = {
+            "untranslated",
+            "patch",
+            "patch_overlay",
+            "keep_context",
+            "everything",
+        }
+        if action == visual_qa.ACTION:
+            flags |= {"original", "cdp"}
         for key, value in arguments.items():
-            if key in {
-                "untranslated",
-                "patch",
-                "patch_overlay",
-                "keep_context",
-                "everything",
-                "original",
-                "cdp",
-            }:
+            if key in flags:
                 if type(value) is not bool:
                     raise ValueError(f"Operation flag '{key}' must be true or false.")
             elif action == visual_qa.ACTION and key == "steps":

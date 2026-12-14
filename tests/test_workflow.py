@@ -3850,7 +3850,11 @@ class WorkflowTests(unittest.TestCase):
         # Guided setup gives the version in its own form and is not refused.
         self.projects.choose_method(self.identity, "guided")
         self.assertTrue(
-            self.service.operation(self.identity, "git_setup", {"version": "1.0"})
+            self.service.operation(
+                self.identity,
+                "git_setup",
+                {"version": "1.0", "original": "", "untranslated": True},
+            )
         )
         self.projects.choose_method(self.identity, "len")
         with self.assertRaisesRegex(ValueError, "Set the game version on Options"):
@@ -5681,6 +5685,19 @@ class WorkflowTests(unittest.TestCase):
                     "steps": [{"do": "shot", "id": "title"}],
                     "executable": 123,
                     "original": False,
+                    "cdp": False,
+                    "save_paths": [],
+                    "save_registry": [],
+                },
+                service_module.LAUNCH_OPERATIONS[visual_qa.ACTION],
+            )
+        with self.assertRaisesRegex(ValueError, "original"):
+            self.service._operation(
+                self.identity,
+                visual_qa.ACTION,
+                {
+                    "steps": [{"do": "shot", "id": "title"}],
+                    "original": "an/original/folder",
                     "cdp": False,
                     "save_paths": [],
                     "save_registry": [],
