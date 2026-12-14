@@ -73,3 +73,4 @@
 - **Assistant-led Progress:** reporting a phase change without naming the text export now inherits the saved export instead of failing over an unknown text total.
 - **Assistant-led patch:** packaging now lists every unmet check and the GameUpdate repository gate in one refusal instead of one at a time.
 - **Visual QA:** a tour whose captures are all blank now reports a coverage gap instead of game faults, and names the missing IL2CPP probe.
+- **GameUpdate:** players without PowerShell 7 can update from GitGud again, including on Windows 10; recreate the game's GameUpdate files and push to pass it on.

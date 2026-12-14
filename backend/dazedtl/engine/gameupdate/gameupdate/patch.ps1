@@ -447,15 +447,20 @@ function Get-AdvertisedSha {
     <#
     The branch's commit from Git's ref advertisement, a plain GET that needs no
     Git, read as pkt-lines: four hex digits of length, then "<sha> <ref>".
-    Throws when the answer is definite (offline, no such public repository or
-    branch); returns '' when the forge gave no usable answer, such as a
-    challenge page, so Git itself has to ask.
+    Throws when the answer is definite (a missing or non-public repository,
+    a branch the forge does not have, or the forge down); returns '' when
+    the forge gave no usable answer, such as a challenge page or no answer
+    at all, so Git itself has to ask.
     #>
     param([Parameter(Mandatory = $true)][hashtable]$Resolved)
     $web = "$($Resolved.webBase)/$($Resolved.username)/$($Resolved.repo)"
     $answer = Invoke-PatchHttpGet -Uri ((Get-PatchGitUrl -Resolved $Resolved) + '/info/refs?service=git-upload-pack')
     switch ($answer.Status) {
-        0 { throw ('PATCH_ERR:NETWORK:Could not reach {0}. Check your internet connection, then run GameUpdate again.' -f $Resolved.host) }
+        # No answer at all settles nothing: Git asks next, and may still
+        # reach the forge where this GET could not (see the TLS note in
+        # Invoke-PatchDownloadExtract). If Git cannot reach it either, its
+        # error is the final one.
+        0 { return '' }
         { $_ -in 401, 404 } { throw ('PATCH_ERR:REPO:{0} was not found or is not public. GameUpdate needs no account; ask the translator to check the repository.' -f $web) }
         { $_ -ge 500 } { throw ('PATCH_ERR:NETWORK:{0} is having problems (HTTP {1}). Try GameUpdate again later.' -f $Resolved.host, $answer.Status) }
         200 { }
@@ -1535,11 +1540,15 @@ function Invoke-PatchDownloadExtract {
 
     if ($PSVersionTable.PSEdition -ne 'Core') {
         # Windows PowerShell offers a server only the TLS versions named
-        # here, and GitGud takes nothing below 1.3. .NET Framework knows 1.3
-        # by name from 4.8 and Windows speaks it from Windows 11; elsewhere
-        # 1.2 stays the newest on offer.
+        # here, and GitGud takes nothing below 1.3. The numeric values
+        # (Tls12 3072, Tls13 12288) also set on .NET Framework builds with
+        # no Tls13 name to convert from, where naming it threw and the 1.2
+        # fallback below could never reach GitGud. Where Windows PowerShell
+        # cannot speak 1.3 at all (.NET Framework on Windows 10 tops out at
+        # 1.2), no value helps: Git asks instead, through Get-AdvertisedSha
+        # and Invoke-WithPatchGit below.
         try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]'Tls12, Tls13'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072 -bor [Net.SecurityProtocolType]12288
         }
         catch {
             try {

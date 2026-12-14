@@ -878,6 +878,10 @@ class PatchPs1Tests(unittest.TestCase):
             # The API refused, and the ref advertisement answered a challenge.
             "api": "function Get-PatchLatestSha { throw '403' }; "
             "function Invoke-PatchHttpGet { @{ Status = 403 } }; ",
+            # No answer at all, as when Windows PowerShell cannot negotiate
+            # the TLS 1.3 GitGud requires: Git still reaches the forge.
+            "noanswer": "function Get-PatchLatestSha { throw 'The request was aborted: Could not create SSL/TLS secure channel.' }; "
+            "function Invoke-PatchHttpGet { @{ Status = 0 } }; ",
             "archive": api + "function Invoke-PatchArchiveDownload { "
             "throw 'The remote server returned an error: (403) Forbidden.' }; ",
             "corrupt": api
@@ -914,10 +918,12 @@ class PatchPs1Tests(unittest.TestCase):
                 "function Invoke-PatchHttpGet { @{ Status = 401 } }; ",
                 "was not found or is not public",
             ),
+            # No answer settles nothing: Git is asked, and its error is
+            # final when it cannot reach the forge either.
             (
                 "offline",
                 "function Invoke-PatchHttpGet { @{ Status = 0 } }; ",
-                "Could not reach gitgud.io",
+                "Git was asked for",
             ),
             (
                 "down",
@@ -933,7 +939,8 @@ class PatchPs1Tests(unittest.TestCase):
                 )
                 output = self.update(game, no_git + stand_ins, {})
                 self.assertIn(said, output)
-                self.assertNotIn("Git was asked for", output)
+                if said != "Git was asked for":
+                    self.assertNotIn("Git was asked for", output)
 
     def test_patch_ps1_refuses_a_patch_kept_in_git_lfs(self):
         # Git, and a forge's archive that leaves LFS out, bring only LFS's
