@@ -94,12 +94,15 @@ The worker prompt, with the worker's kind, `screening` or `review`, in place of 
 6. Record a choice every reviewer must follow, such as narration tense or a quoted label, with
    `{{CLI}} decide --task {{TASK}} --worker <name> --key <topic> --choice <choice>`; add
    `--source <Japanese> --translation <English>` when every correction of that text must use
-   that wording. Workers' briefs list them, and `next` prints those recorded since a worker's
-   last bundle.
+   that wording. When the text holds quotes, write it to a JSON file
+   `{"key":"...","choice":"...","source":"...","translation":"..."}` and give `--file <file>`
+   instead, since Windows PowerShell drops quotes inside arguments. Workers' briefs list them,
+   and `next` prints those recorded since a worker's last bundle.
 7. When a worker reports a defect outside its items in prose instead of an observation, record it with `{{CLI}} observe --task {{TASK}} --worker <name> --identity <line> --category <category> --note <reason>`; QA returns to deep review for it by itself.
 8. When `status` reports `complete`, apply with the project helper's `qa --apply --wait 60`
    from your handoff. It applies every finding, and each question's proposal the user chose, as
-   one reviewed text batch and saves a checkpoint commit. Open playtest or context questions
+   one reviewed text batch and saves a checkpoint commit, or waits for the apply the user
+   started in DazedTL and reports it. Open playtest or context questions
    wait for the user, who answers them in DazedTL's Text QA task; apply follows once every one
    has an answer, so tell the user once and keep waiting. `qa --undo <finding>` puts back one
    applied correction, and `qa --apply-again <finding>` applies an undone one again. Report a
@@ -153,6 +156,8 @@ Review a check bundle like any other, without reading the result it repeats.
 - `risk` values are attention hints, not defects. Compare `same_source_alternatives` for genuine
   inconsistency and `reference_translations` for established wording.
 - A line's `lint` already proposes its mechanical fixes; do not report those again.
+  Each fix reviewers judge shows its proposal ID after its family.
+  Reject one that would harm the line, as a group reviewer would, in the result's `lint_rejections` as `{"id": "lint-...", "note": "<one line: why>"}`, wherever its family is reviewed.
 - A line's `glossary` names the glossary terms its source holds and its English lacks. Report it
   when the line names that character, place or thing another way; an ordinary word written like
   a term, or a name said as "you", is clean.
@@ -177,7 +182,10 @@ deep bundle prints each scene once after its items, numbering each line by its e
 and marking the lines each item's screen evidence names, and lists at most twelve of an item's
 occurrences. Deep bundles open while
 screening continues; an item whose screen evidence grew after its deep review comes back with
-that `prior_review`, and your review replaces it.
+that `prior_review`, and your review replaces it. When that review fixed the Show Text header,
+give its `source_fix` again, beside any correction, or withdraw it with
+`"withdraw_source_fix":"<one line: why the header is right>"`; a review that drops it unsaid is
+refused.
 
 - `checks` are deterministic findings that escalated the item, each with its evidence:
   `name-collision` (another entry of the same database shows the same English name) and
@@ -263,6 +271,7 @@ that `prior_review`, and your review replaces it.
   battle message missing the `%1` that shows its battler's name.
 - A deep item's `lint` names mechanical fixes already accepted for the line; DazedTL applies
   them to your correction too, so write it for meaning and voice.
+  Drop one that would harm your correction or the line by the proposal ID after its family, in the review's `lint_rejections` as `{"id": "lint-...", "note": "<one line: why>"}`; DazedTL then applies it nowhere on the line.
 
 ## Group reviewer
 
@@ -270,7 +279,7 @@ A `lint-family` item lists one mechanical family's exact fixes, and a `sweep-fam
 Check them as a group and reject only the proposals that would harm their line, such as a sentence start, a system label or a style this game deliberately keeps, with a note.
 A `lint:glossary-term` proposal writes the glossary's English over another rendering of a term, and its `WHY` names the term.
 The glossary is authoritative, so accept it where the line names the glossary's character, place or thing; reject it where the Japanese there is an ordinary word, or the proposal replaced other words or reads wrong, and add an observation when the line still names the term another way.
-Every proposal you neither reject nor decline becomes a finding.
+Every proposal you neither reject nor decline becomes a finding, unless a reviewer of its line rejects it.
 
 ## Editorial reviewer
 
@@ -329,22 +338,24 @@ listed occurrences, a sweep candidate or a finding's targets.
 Screen:
 
 ```json
-{"schema":"{{SCREEN_SCHEMA}}","bundle_id":"screen-0001","bundle_sha256":"...","reviewed_all":true,"exceptions":[{"id":"scene-target-...","verdict":"suspect","categories":["meaning"],"note":"short concrete reason"}],"motif_reviews":[{"id":"motif-...","disposition":"preserved","note":"The joke mechanism and why every variant keeps it.","suspect_ids":[]}],"lint_reviews":[{"id":"lint-family-...","rejected":[],"note":""}],"declined":[],"observations":[]}
+{"schema":"{{SCREEN_SCHEMA}}","bundle_id":"screen-0001","bundle_sha256":"...","reviewed_all":true,"exceptions":[{"id":"scene-target-...","verdict":"suspect","categories":["meaning"],"note":"short concrete reason"}],"motif_reviews":[{"id":"motif-...","disposition":"preserved","note":"The joke mechanism and why every variant keeps it.","suspect_ids":[]}],"lint_reviews":[{"id":"lint-family-...","rejected":[],"note":""}],"lint_rejections":[],"declined":[],"observations":[]}
 ```
 
 Deep:
 
 ```json
-{"schema":"{{DEEP_SCHEMA}}","bundle_id":"deep-0001","bundle_sha256":"...","reviews":[{"id":"...","disposition":"actionable","severity":"medium","category":"voice","family_key":"term:...","motif_ids":[],"summary":"One plain sentence for the user.","evidence":"concrete reason","correction":"Corrected text.","apply_identities":[],"editorial_basis":{"defect":"...","source_support":"...","not_preference":true},"sweep":{"find":"exact current text","replace":"exact corrected text","source_has":"optional Japanese"}}],"observations":[]}
+{"schema":"{{DEEP_SCHEMA}}","bundle_id":"deep-0001","bundle_sha256":"...","reviews":[{"id":"...","disposition":"actionable","severity":"medium","category":"voice","family_key":"term:...","motif_ids":[],"summary":"One plain sentence for the user.","evidence":"concrete reason","correction":"Corrected text.","apply_identities":[],"editorial_basis":{"defect":"...","source_support":"...","not_preference":true},"sweep":{"find":"exact current text","replace":"exact corrected text","source_has":"optional Japanese"},"lint_rejections":[]}],"observations":[]}
 ```
 
 A clean review keeps `severity` null, `category` and `family_key` empty and `correction` null.
 A scene correction keeps `correction` null and `apply_identities` empty, and names lines of one of
 the item's scenes by the command numbers the bundle prints:
 `"scene_correction":{"scene":"S1","lines":[{"command":197,"current":"exact current text","correction":"Corrected text."},{"command":210,"current":"exact current text","correction":"Corrected text."}]}`.
-Source fixes are `"source_fix":{"kind":"show-text","face_name":"<a face the game shows>","face_index":0,"name":"<nameplate, empty for narration>"}`
+Source fixes are `"source_fix":{"kind":"show-text","face_name":"<a face the game shows>","face_index":0,"name":"<nameplate, empty for narration>","identity":"<the one message occurrence whose header it fixes>"}`
 (write the nameplate as the game shows it: the header's translation, never its source),
-with category `speaker`, `correction` null and exactly one `apply_identities` entry, or
+beside a `correction` of the line's text when it needs one too, its targets in
+`apply_identities` and one `summary` for both, or with `correction` null, category `speaker` and
+`apply_identities` empty, or
 `"source_fix":{"kind":"database-numbers"}` on a correction that changes a number only to one of
 its locator's `database_values`, or `"source_fix":{"kind":"battler-name"}` on a correction that
 adds only the `%1` an MZ battle message's source lacks.

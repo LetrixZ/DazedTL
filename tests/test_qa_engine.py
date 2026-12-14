@@ -29,6 +29,7 @@ checks = engine_module("util/rpgmaker_qa_checks.py")
 headers = engine_module("util/rpgmaker_header_check.py")
 pronouns = engine_module("util/qa/pronouns.py")
 pace = engine_module("util/qa/pace.py")
+apply = engine_module("util/qa/apply.py")
 
 WORDS = (
     "りんご",
@@ -867,6 +868,51 @@ class QAEngineTests(unittest.TestCase):
         )
         self.assertEqual(evidence["source_visible_numbers"], ["30"])
 
+    def test_a_circled_number_is_a_number_of_its_own(self):
+        # Choices from a report: a space before ① was refused beside Latin
+        # letters only, and a correct Lesson① was flagged.
+        for source, live in (
+            ("SEX①", "Sex ①"),
+            ("SEX①", "Sex①"),
+            ("フェラ①", "Blowjob ①"),
+            ("レッスン①", "Lesson①"),
+        ):
+            evidence = manifest.mechanical.evidence(source, live, 102)
+            self.assertEqual(evidence["live_visible_numbers"], ["1"], live)
+            self.assertNotIn("visible-number-mismatch", evidence["flags"], live)
+        dropped = manifest.mechanical.evidence("SEX①", "Sex", 102)
+        self.assertIn("visible-number-mismatch", dropped["flags"])
+        # The glossary fix read Lesson① as one word and wrote "Lesson" over
+        # it, dropping the ①.
+        source = "今日はレッスン①の時間。"
+        records = [
+            {"file": "Map001.json", "source": source, "live": live, "event_code": 401}
+            for source, live in (
+                (source, "Today is Lesson① time."),
+                ("レッスンを始めよう。", "Let's start the Lesson."),
+            )
+        ]
+        game = lint.game(
+            {"clusters": [], "records": records}, "レッスン (Lesson)\n", "English"
+        )
+        self.assertEqual(lint.proposals(source, "Today is Lesson① time.", game), {})
+        self.assertEqual(
+            lint.proposals(source, "Today is Lessen① time.", game),
+            {"lint:glossary-term": "Today is Lesson① time."},
+        )
+
+    def test_a_decision_file_keeps_its_quotes(self):
+        # Windows PowerShell 5.1 drops the double quotes inside an argument,
+        # so decide reads a file, written as its `>` writes one.
+        decision = {"key": "labels", "choice": 'Quote "Recover"', "source": "「回復」"}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "decision.json"
+            path.write_bytes(json.dumps(decision, ensure_ascii=False).encode("utf-16"))
+            self.assertEqual(apply.read_decision(path), decision)
+            path.write_text('{"key": "labels"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "decision file holds"):
+                apply.read_decision(path)
+
     def test_a_code_argument_is_not_japanese_left_to_translate(self):
         # A plugin code's argument names an asset, never text, so the line
         # counts read such a line done (engine util/source_text); Text QA
@@ -1018,6 +1064,51 @@ class QAEngineTests(unittest.TestCase):
             self.assertEqual(
                 "runtime-token-mismatch" in evidence["flags"], flagged, live
             )
+
+    def test_a_typed_line_break_before_a_word_is_refused(self):
+        # A reviewer typed "\n" for a line break in a Show Text correction;
+        # Text QA wrote it, and the game read "\nWhat" as a code, hiding the
+        # word and joining the rows. A real break, a code the source holds
+        # and a repeated row-start code still pass.
+        from util.qa.fitting import correction_problems
+
+        def problems(source, live, correction):
+            return correction_problems(
+                source,
+                live,
+                correction,
+                401,
+                ["/list/1/parameters/0"],
+                "identity",
+                box={"wraps": True, "rows": 4, "width": 54},
+            )
+
+        source, live = "誰だ？\n何をしている？", "Who's there?\nWhat are you doing?"
+        self.assertEqual(
+            problems(source, live, "Who are you?\\nWhat are you doing here?"),
+            [
+                (
+                    "holds \\nWhat, which the game reads as a code and does not "
+                    "show; start a new line with a line break, not a typed \\n"
+                )
+            ],
+        )
+        self.assertEqual(
+            problems(source, live, "Who are you?\nWhat are you doing here?"), []
+        )
+        # A name window code is the source's; a typed break after it is not.
+        named = "\\n<アリス>誰だ？", "\\n<Alice>Who's there?"
+        self.assertEqual(problems(*named, "\\n<Alice>Who are you?"), [])
+        self.assertEqual(len(problems(*named, "\\n<Alice>Who are you?\\nWhat?")), 1)
+        banner = "\\>\\C[27]解放条件:\\C[0]イベント2を見る。"
+        self.assertEqual(
+            problems(
+                banner,
+                "\\>\\C[27]Unlock:\\C[0]See Event 2.",
+                "\\>\\C[27]Unlock Condition:\\C[0] See\n\\>the Generic Event 2.",
+            ),
+            [],
+        )
 
     def test_header_check_flags_slips_but_not_the_games_conventions(self):
         game = header_game()

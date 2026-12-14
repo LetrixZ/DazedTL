@@ -107,6 +107,16 @@ HAND_EDITED_STEP = (
 )
 
 
+# What an assistant does about the translated images that draw a line Text
+# QA corrected, in its old wording (images/service `pictures_drawing`).
+PICTURES_STEP = (
+    "pictures lists translated images whose editing report says they draw "
+    "text Text QA has since corrected, in the old wording: have each rendered "
+    "again with the correction through Images, by its steps in Assistant-led "
+    "or by telling the user in Guided steps, its report listing the new texts."
+)
+
+
 # What an Assistant-led assistant does about the units its run translated
 # that Text QA's review of an RPG Maker game leaves out (outside).
 OUTSIDE_STEP = (
@@ -392,6 +402,26 @@ class TextQA:
         # is read from (kept), and how many qa --check hits of it wait.
         self.reads: dict[str, tuple[Any, Any]] = {}
         self.hits_read: tuple[Any, Any] | None = None
+        # The image service's pictures_drawing, which the server sets.
+        self.pictures: Callable[[str, list[tuple[str, str]]], list[str]] | None = None
+
+    def redrawn(self, project_id, qa) -> list[str]:
+        """The translated images that draw a line the applied corrections
+        changed, in its old wording; a Show Text or other source fix
+        changes no text an image draws."""
+        if not self.pictures:
+            return []
+        lines = [
+            (line["source"], line["correction"])
+            for row in qa["findings"]
+            if row.get("state") == "applied" and row.get("kind") != "source"
+            for line in row.get("lines") or [row]
+        ] + [
+            (row["source"], row["proposal"])
+            for row in qa["questions"]
+            if row.get("state") == "applied"
+        ]
+        return self.pictures(project_id, lines) if lines else []
 
     def untranslated_texts(self, project_id, native, task) -> list[dict[str, str]]:
         """The never-translated text of an Assistant-led project's current QA
@@ -894,7 +924,15 @@ class TextQA:
         """Every finding, and each proposal the user chose, as one reviewed
         text batch, once no question waits for the user. After an earlier
         apply, only what QA made since, such as a follow-up round's findings;
-        undone corrections wait for Apply again."""
+        undone corrections wait for Apply again. An apply asked for while
+        one runs, such as the assistant's after the user's in the app, joins
+        it, so its caller waits for that one's result."""
+        operation = self.operation(project_id)
+        if operation and (operation["kind"], operation["status"]) == (
+            "apply",
+            "running",
+        ):
+            return
         qa = self.qa(project_id, native)
         if qa.get("unreadable"):
             raise ValueError(_unreadable_step(qa))
@@ -1222,6 +1260,9 @@ class TextQA:
         missed = self.untranslated_texts(project_id, native, task) if assistant else []
         if missed:
             following = UNTRANSLATED_STEP + " " + following
+        pictures = self.redrawn(project_id, qa) if step == "applied" else []
+        if pictures:
+            following = PICTURES_STEP + " " + following
         state = {
             "focus": focus or CHECKS,
             "task": qa.get("task", ""),
@@ -1240,6 +1281,7 @@ class TextQA:
             "progress": qa["status"],
             **({"labels": labels} if labels else {}),
             **({"untranslated": len(missed)} if missed else {}),
+            **({"pictures": pictures} if pictures else {}),
             **({"outside": beyond} if beyond else {}),
             **({"left_out": qa["left_out"]} if qa.get("left_out") else {}),
             **({"operation": operation} if operation else {}),

@@ -48,6 +48,13 @@ def fake_guided(folder, qa, method="guided"):
         jobs[token + "-job"] = {"status": "complete", "message": ""}
         return {"id": token + "-job"}
 
+    def busy():
+        # Guided refuses a game action while another runs (guided.idle).
+        if guided.backend.operations.active:
+            raise ValueError(
+                "Finish or stop the current run before starting another action."
+            )
+
     guided = SimpleNamespace(
         projects=SimpleNamespace(get=lambda _id: {"backend_id": "native"}),
         record=lambda _id: (
@@ -62,7 +69,7 @@ def fake_guided(folder, qa, method="guided"):
             workflows=SimpleNamespace(folder=lambda _id: Path(folder)),
         ),
         preview=lambda _id, action, _files, options: (
-            calls.append(("preview", action, options)) or {"token": action}
+            busy() or calls.append(("preview", action, options)) or {"token": action}
         ),
         execute=execute,
         # The project's records, where no game file is.
@@ -116,6 +123,68 @@ class TextQATests(unittest.TestCase):
                     "look at the finished build: LAUNCH --step final", closing[0]
                 )
                 self.assertIn('LAUNCH --step final --problem "<sentence>"', closing[0])
+
+    def test_status_after_apply_names_images_drawing_a_corrected_line(self):
+        # Corrections to lines an image also drew gave the assistant no hint
+        # that the image needed rendering again.
+        with TemporaryDirectory() as folder:
+            qa = {
+                "task": str(Path(folder) / "task"),
+                "current": True,
+                "applied": True,
+                "message": "",
+                "findings": [
+                    {
+                        "id": "QA-0001",
+                        "source": "レッスン①の時間",
+                        "correction": "Lesson① hour",
+                        "state": "applied",
+                    },
+                    # A header fix changes no text an image draws.
+                    {
+                        "id": "QA-0002",
+                        "kind": "source",
+                        "source": "いらっしゃい",
+                        "correction": "Owner · owner 0",
+                        "state": "applied",
+                    },
+                    {
+                        "id": "QA-0003",
+                        "source": "a\nb",
+                        "correction": "A\nB",
+                        "lines": [
+                            {"source": "a", "current": "", "correction": "A"},
+                            {"source": "b", "current": "", "correction": "B"},
+                        ],
+                        "state": "applied",
+                    },
+                    {"id": "QA-0004", "source": "未", "correction": "Not yet"},
+                ],
+                "questions": [
+                    {"id": "Q", "source": "問", "proposal": "Asked", "state": "applied"}
+                ],
+                "status": {"stage": "complete"},
+            }
+            guided, _calls = fake_guided(folder, qa)
+            service = TextQA(guided)  # type: ignore[arg-type]
+            asked = []
+            service.pictures = lambda _id, lines: (
+                asked.append(lines) or ["img/Title.png"]
+            )
+            state = service.run("project", "status")
+            self.assertEqual(state["pictures"], ["img/Title.png"])
+            self.assertTrue(state["next"].startswith("pictures lists"), state["next"])
+            self.assertEqual(
+                asked,
+                [
+                    [
+                        ("レッスン①の時間", "Lesson① hour"),
+                        ("a", "A"),
+                        ("b", "B"),
+                        ("問", "Asked"),
+                    ]
+                ],
+            )
 
     def test_apply_publishes_every_finding_as_one_batch(self):
         # The assistant once applied corrections with engine commands that
@@ -176,6 +245,11 @@ class TextQATests(unittest.TestCase):
             self.assertEqual(
                 service.run("project", "status")["operation"]["status"], "running"
             )
+            # The assistant's apply while the user's from the app still runs
+            # joins it, and its caller waits for that one's result.
+            joined = service.run("project", "apply")
+            self.assertEqual(joined["operation"]["id"], applied["operation"]["id"])
+            self.assertEqual(joined["operation"]["status"], "running")
             guided.backend.operations.active = ""
             # The apply is its own checkpoint; an assistant started before
             # then still saves one, which changes nothing.
@@ -1119,6 +1193,109 @@ class TextQATests(unittest.TestCase):
                         break
                     threading.Event().wait(0.01)
             self.assertEqual(size["focuses"]["dialogue"], {"lines": 1, "scenes": 1})
+
+    def test_apply_leaves_out_every_finding_that_writes_a_hand_edited_line(self):
+        # Findings that agree on a place share one operation, the first's
+        # (correction_map): an apply that left only that one out, for the
+        # user's edit of a header's name, would make the second's operation
+        # and write over the edit.
+        import shutil
+        from types import ModuleType
+        from unittest.mock import patch
+
+        from dazedtl.compatibility import text
+        from dazedtl.translation import hand_edits, publication
+        from util.qa import schema
+        from util.rpgmaker_qa_manifest import build_manifest
+
+        from tests.engine import replaced_modules
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            game = root / "game"
+            shutil.copytree(Path(__file__).parent / "fixtures/mz-game", game)
+            folder = root / "workspace"
+            task = folder / "task"
+            inventory = build_manifest(game / "data", "release")
+            held = ["", 0, 0, 2, "村長"]
+            twins = [
+                {
+                    "id": identity,
+                    "kind": "show-text",
+                    "file": "Map001.json",
+                    "pointer": "/events/1/pages/0/list/0/parameters",
+                    "current_parameters": held,
+                    "parameters": [*held[:4], "Chief"],
+                    "nameplate_identity": "",
+                }
+                for identity in ("QA-0001", "QA-0002")
+            ]
+            for name, value in (
+                ("inventory.json", inventory),
+                (
+                    "task.json",
+                    {
+                        "schema": schema.TASK_SCHEMA,
+                        "rules_version": schema.QA_RULES_VERSION,
+                        "manifest_sha256": inventory["content_sha256"],
+                        "focus": "release",
+                        "game_root": str(game),
+                        "data_root": str(game / "data"),
+                    },
+                ),
+                (
+                    "checkpoint.json",
+                    {"schema": schema.CHECKPOINT_SCHEMA, "stage": "complete"},
+                ),
+                ("findings.json", {"findings": twins}),
+            ):
+                path = task / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+            plan = {
+                "project": {
+                    "source": str(game),
+                    "data": str(game / "data"),
+                    "engine": "MVMZ",
+                },
+                "folder": str(folder),
+                "action": "qa_apply",
+                "options": {
+                    "task": str(task),
+                    "findings": [row["id"] for row in twins],
+                },
+            }
+            # Both were undone, so they apply again whatever else changed.
+            state = {
+                "task": str(task),
+                "current": False,
+                "message": "",
+                "findings": [{"id": row["id"], "state": "undone"} for row in twins],
+                "questions": [],
+            }
+            actions = ModuleType("desktop.backend.workflow_actions")
+            actions.validate_plan = lambda _plan: None
+            with (
+                replaced_modules({actions.__name__: actions}),
+                patch.object(text, "qa_state", return_value=state),
+                # The user edited the header's name on Lines.
+                patch.object(
+                    hand_edits,
+                    "kept_from",
+                    side_effect=lambda _plan, operations, _inventory: {
+                        row["finding_id"]: "Elder" for row in operations
+                    },
+                ),
+            ):
+                rows = text.prepare_publication(plan)["publication"]
+            [batch] = publication.records(folder)
+            self.assertEqual(
+                [row["id"] for row in batch["left_out"]], ["QA-0001", "QA-0002"]
+            )
+            self.assertEqual(
+                [(row["path"], row["before"] == row["after"]) for row in rows],
+                [("data/Map001.json", True)],
+            )
 
     def test_writes_after_qa_keep_the_corrections_the_game_holds(self):
         # Text QA's apply writes its corrections into the game's files alone,

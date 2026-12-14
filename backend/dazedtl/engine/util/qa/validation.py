@@ -32,6 +32,9 @@ from util.qa.records import (
     _decode_pointer,
     _record_maps,
     _show_text_header,
+    header_label,
+    show_text_fix,
+    shown_lint,
 )
 from util.qa.schema import (
     ADDED_BATTLER_NAME,
@@ -464,14 +467,43 @@ def _read_observations(
     return observations
 
 
-def _validate_screen_result(bundle: dict, result: dict) -> None:
+def _validate_lint_rejections(entries: Any, shown: set[str], where: str) -> None:
+    """A result's `lint_rejections`: each names once a reviewed lint fix its
+    lines show (shown_lint), with a one-line reason."""
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) for entry in entries
+    ):
+        raise QAResultError(f"The lint_rejections of {where} must be a list of objects")
+    named: set[str] = set()
+    for entry in entries:
+        proposal = str(entry.get("id") or "")
+        if proposal in named:
+            raise QAResultError(f"The lint_rejections of {where} name {proposal} twice")
+        if proposal not in shown:
+            raise QAResultError(
+                f"The lint_rejections of {where} name {proposal!r}, which is no lint "
+                f"fix it shows; name one by the ID after its family in a lint it shows"
+            )
+        named.add(proposal)
+        note = str(entry.get("note") or "").strip()
+        if not note or "\n" in note or len(note) > OBSERVATION_NOTE_LIMIT:
+            raise QAResultError(
+                f"A lint rejection needs a one-line reason of at most "
+                f"{OBSERVATION_NOTE_LIMIT} characters: {proposal}"
+            )
+
+
+def _validate_screen_result(
+    bundle: dict, result: dict, screen_index: dict[str, dict[str, str]]
+) -> None:
     if result.get("schema") != SCREEN_RESULT_SCHEMA:
         raise QAResultError("Screen result has the wrong schema")
     if result.get("reviewed_all") is not True:
         raise QAResultError("Screen result must confirm reviewed_all=true")
     # Declined items and units are left out of what the result must review.
     remaining = {"items": _partition(bundle, _declined_items(bundle, result))[1]}
-    allowed = set(_screen_target_map(remaining))
+    targets = _screen_target_map(remaining, screen_index)
+    allowed = set(targets)
     seen: set[str] = set()
     exceptions = result.get("exceptions")
     if not isinstance(exceptions, list):
@@ -552,18 +584,32 @@ def _validate_screen_result(bundle: dict, result: dict) -> None:
             raise QAResultError(
                 f"A lint review that rejects proposals needs a note: {review['id']}"
             )
+    # A fix any line shows may be rejected by its reviewer, beside the review
+    # of its family, which may sit in another bundle.
+    _validate_lint_rejections(
+        result.get("lint_rejections", []),
+        {
+            proposal
+            for target in targets.values()
+            for proposal in shown_lint(
+                target.get("lint"), str(target.get("cluster_id") or "")
+            ).values()
+        },
+        "the screen result",
+    )
 
 
 def _validate_show_text_fix(
     review: dict[str, Any], item: dict[str, Any], header_check: dict[str, Any]
 ) -> None:
     """A Show Text fix names one occurrence and the header it should have,
-    whose nameplate passes apply's checks."""
+    whose nameplate passes apply's checks. It may come with a correction of
+    the line's text, and then names its occurrence itself."""
     identity = review["id"]
     fix = review["source_fix"]
-    if set(fix) != {"kind", "face_name", "face_index", "name"}:
+    if set(fix) - {"identity"} != {"kind", "face_name", "face_index", "name"}:
         raise QAResultError(
-            f"A Show Text fix is {{kind, face_name, face_index, name}}: {identity}"
+            f"A Show Text fix is {{kind, face_name, face_index, name, identity}}: {identity}"
         )
     if (
         not isinstance(fix["face_name"], str)
@@ -573,23 +619,36 @@ def _validate_show_text_fix(
         or any(len(fix[key]) > 100 or "\n" in fix[key] for key in ("face_name", "name"))
     ):
         raise QAResultError(f"The Show Text fix's face or name is invalid: {identity}")
-    if review.get("correction") is not None:
-        raise QAResultError(
-            f"A Show Text fix keeps the line's text; leave correction null: {identity}"
-        )
-    if _normalize_category(review.get("category")) != "speaker":
-        raise QAResultError(f"A Show Text fix uses the speaker category: {identity}")
+    corrected = review.get("correction") is not None
     targets = review.get("apply_identities") or []
-    locators = {locator["identity"]: locator for locator in item.get("locators") or []}
-    if len(targets) != 1 or locators.get(targets[0], {}).get("event_code") not in {101, 401}:
+    if "identity" in fix:
+        if not corrected and targets:
+            raise QAResultError(
+                f"A Show Text fix without a correction leaves apply_identities empty: "
+                f"{identity}"
+            )
+    elif corrected or len(targets) != 1:
         raise QAResultError(
-            f"A Show Text fix names exactly one message occurrence in "
-            f"apply_identities: {identity}"
+            f"A Show Text fix names its message occurrence in its identity: {identity}"
+        )
+    if not corrected and _normalize_category(review.get("category")) != "speaker":
+        raise QAResultError(f"A Show Text fix uses the speaker category: {identity}")
+    occurrence = (show_text_fix(review) or {}).get("identity")
+    locators = {locator["identity"]: locator for locator in item.get("locators") or []}
+    code = locators.get(occurrence, {}).get("event_code") if isinstance(occurrence, str) else None
+    if code not in {101, 401}:
+        raise QAResultError(
+            f"A Show Text fix names one message occurrence of the item: {identity}"
+        )
+    if corrected and code == 101:
+        raise QAResultError(
+            f"A name box's Show Text fix writes its name; give the name in the fix, "
+            f"not a correction: {identity}"
         )
     records = header_check["records"]
     try:
         _pointer, parameters, nameplate = _show_text_header(
-            records[targets[0]], header_check["data_root"], records
+            records[occurrence], header_check["data_root"], records
         )
     except QAResultError as error:
         raise QAResultError(f"{error}: {identity}") from error
@@ -600,6 +659,35 @@ def _validate_show_text_fix(
             + "; ".join(problems)
             + "; write the name in the translation's language, as the game's "
             "other headers show it"
+        )
+
+
+def _validate_kept_header_fix(review: dict[str, Any], item: dict[str, Any]) -> None:
+    """A review replaces its item's earlier one whole, so one whose earlier
+    review fixed the Show Text header gives that fix again or withdraws it
+    with the reason, and never drops it unsaid."""
+    identity = review["id"]
+    earlier = (item.get("prior_review") or {}).get("source_fix")
+    withdrawn = review.get("withdraw_source_fix")
+    if earlier is None or show_text_fix(review) is not None:
+        if withdrawn is not None:
+            raise QAResultError(
+                f"withdraw_source_fix withdraws the earlier review's Show Text fix "
+                f"from a review that gives none: {identity}"
+            )
+        return
+    if (
+        not isinstance(withdrawn, str)
+        or not withdrawn.strip()
+        or "\n" in withdrawn
+        or len(withdrawn) > DECLINE_REASON_LIMIT
+    ):
+        header = header_label(earlier["face_name"], earlier["face_index"], earlier["name"])
+        raise QAResultError(
+            f"The earlier review of {identity} fixed the Show Text header of "
+            f"{earlier['identity']} to {header}, and this review replaces it: give "
+            f"that source_fix again, beside any correction, or withdraw it with "
+            f'"withdraw_source_fix": "<one line: why the header is right>"'
         )
 
 
@@ -938,13 +1026,21 @@ def _validate_deep_result(
                 review.get(key) for key in (
                     "severity", "category", "family_key", "motif_ids",
                     "evidence", "correction", "apply_identities",
-                    "editorial_basis", "scene_correction",
+                    "editorial_basis", "scene_correction", "lint_rejections",
                 )
             ):
                 raise QAResultError(
                     f"A declined item carries only its reason: {identity}"
                 )
             continue
+        _validate_kept_header_fix(review, bundle_items[identity])
+        # The fixes the item's `lint` lists apply to its correction too,
+        # unless the review rejects them.
+        _validate_lint_rejections(
+            review.get("lint_rejections", []),
+            set(shown_lint(bundle_items[identity].get("lint"), identity).values()),
+            f"the review of {identity}",
+        )
         if disposition in SUMMARY_DISPOSITIONS:
             _validate_summary(review, identity)
         if disposition == "actionable":
@@ -966,7 +1062,9 @@ def _validate_deep_result(
                 if header_check is None:
                     raise ValueError("A Show Text fix is checked against its header")
                 _validate_show_text_fix(review, item, header_check)
-                continue
+                if review.get("correction") is None:
+                    continue
+                _validate_correction(review, item, None)
             else:
                 _validate_correction(review, item, kind)
         elif review.get("scene_correction") is not None:

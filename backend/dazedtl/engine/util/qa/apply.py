@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from util import system
-from util.paths import unlink_with_retry
+from util.paths import guidance_text, unlink_with_retry
 from util.qa.fitting import (
     APPROVED_NONBLOCKING_MECHANICAL_FLAGS,
     _flag_details,
@@ -111,6 +111,28 @@ def record_decision(
     return _decisions(root)
 
 
+def read_decision(path: str | Path) -> dict[str, str]:
+    """A decision written to a JSON file, {"key", "choice"} with an optional
+    "source" and "translation", as `decide --file` takes it, so its text
+    arrives whole: Windows PowerShell 5.1 drops the double quotes inside an
+    argument it passes to a program. Its bytes read as a guidance file's do,
+    so the UTF-16 that PowerShell's `>` writes reads too."""
+    try:
+        value = json.loads(guidance_text(system.read_bytes(Path(path).expanduser())))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"The decision file can't be read: {error}") from error
+    if (
+        not isinstance(value, dict)
+        or not {"key", "choice"} <= set(value) <= {"key", "choice", "source", "translation"}
+        or not all(isinstance(text, str) for text in value.values())
+    ):
+        raise ValueError(
+            'A decision file holds {"key": "...", "choice": "..."}, and may add '
+            '"source" and "translation"'
+        )
+    return value
+
+
 def correction_map(
     task_dir: str | Path,
     approved_finding_ids: Iterable[str],
@@ -169,9 +191,32 @@ def correction_map(
     manifest = _read_json(root / "inventory.json")
     records = {record["identity"]: record for record in manifest["records"]}
     operations = []
-    targets: dict[tuple[str, tuple[str, ...]], str] = {}
+    targets: dict[tuple[str, tuple[str, ...]], Any] = {}
+
+    def first(file: str, pointers: tuple[str, ...], written: Any, name: str) -> bool:
+        """Whether no earlier finding writes this place. Findings that agree
+        on a place write it once, since the second would find what the first
+        wrote, not the value it was approved against; ones that disagree are
+        refused."""
+        if (file, pointers) not in targets:
+            targets[file, pointers] = written
+            return True
+        if targets[file, pointers] != written:
+            raise ValueError(
+                f"Approved findings propose conflicting corrections for {name}"
+            )
+        return False
+
     for finding in selected:
         if finding.get("kind") == "show-text":
+            # Reviews of two lines of one message may each fix its header.
+            if not first(
+                finding["file"],
+                (finding["pointer"],),
+                finding["parameters"],
+                f"{finding['file']}#{finding['pointer']}",
+            ):
+                continue
             operations.append({
                 "finding_id": finding["id"],
                 "kind": "show-text",
@@ -188,18 +233,13 @@ def correction_map(
             for identity in change["identities"]:
                 record = records[identity]
                 # A unit's English lives in its own result, by its ID.
-                target = (
+                if not first(
                     record["file"],
                     tuple(record["live_pointers"]) or (identity,),
-                )
-                previous = targets.get(target)
-                if previous is not None and previous != change["correction"]:
-                    raise ValueError(
-                        f"Approved findings propose conflicting corrections for {identity}"
-                    )
-                if previous is not None:
+                    change["correction"],
+                    identity,
+                ):
                     continue
-                targets[target] = change["correction"]
                 # The replacement reads as it will once written, so undoing
                 # it finds it there.
                 replacement = _written(record, change["correction"], recorded_layout(task))
