@@ -351,11 +351,15 @@ def _read_probe_hook_name(output_dir: Path, detected_engine: str | None) -> str:
             text = (
                 system.read_bytes(info_path).decode("utf-8", errors="replace").strip()
             )
-            if text in ("godot", "unity-mono", "probe"):
+            if text in ("godot", "unity-mono", "unity-il2cpp", "probe"):
                 return text
         except OSError:
             pass
-    return detected_engine if detected_engine in ("godot", "unity-mono") else "probe"
+    return (
+        detected_engine
+        if detected_engine in ("godot", "unity-mono", "unity-il2cpp")
+        else "probe"
+    )
 
 
 def run_tour(
@@ -400,12 +404,18 @@ def run_tour(
         # Named from the first tour, so nobody spends QA rounds chasing
         # what the capture way cannot show on this engine.
         gaps.append(
-            "Unity IL2CPP has no copy-only screen probe; this tour's "
-            "captures come from the hidden desktop, which may capture "
-            "blank, so on-screen fitting may not be verifiable from them."
+            "Unity IL2CPP copy-only probe unavailable ("
+            + str(screen_proof_drivers.il2cpp_probe_reason(source_path))
+            + "); this tour's captures come from the hidden desktop, "
+            "which may capture blank, so on-screen fitting may not be "
+            "verifiable from them."
         )
 
-    if not cdp and not isolated_home and detected_engine in ("godot", "unity-mono"):
+    if (
+        not cdp
+        and not isolated_home
+        and detected_engine in ("godot", "unity-mono", "unity-il2cpp")
+    ):
         try:
             detected_saves = screen_proof_drivers.detect_save_targets(
                 source_path, detected_engine, prog_rel
@@ -460,7 +470,7 @@ def run_tour(
                     if cdp
                     else screen_proof_drivers.detect_copy_engine(orig_root, prog_rel)
                 )
-                if not cdp and orig_engine in ("godot", "unity-mono"):
+                if not cdp and orig_engine in ("godot", "unity-mono", "unity-il2cpp"):
                     inst = screen_proof_drivers.install_copy_driver(
                         orig_root, prog_rel, engine=orig_engine
                     )
@@ -546,7 +556,7 @@ def run_tour(
                 or detected_engine
             )
         )
-        if not cdp and build_engine in ("godot", "unity-mono"):
+        if not cdp and build_engine in ("godot", "unity-mono", "unity-il2cpp"):
             inst = screen_proof_drivers.install_copy_driver(
                 build_root, prog_rel, engine=build_engine
             )

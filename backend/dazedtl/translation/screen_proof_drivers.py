@@ -1,7 +1,8 @@
 """Engine detection, copy-only driver installation, and external-save helpers.
 
-Bridges ``visual_qa`` and ``screen_proof`` to the copy-only Godot 4 and Unity
-Mono drivers in ``tools/Screen Proof/``. Never modifies the user's real game.
+Bridges ``visual_qa`` and ``screen_proof`` to the copy-only Godot 4, Unity
+Mono and Unity IL2CPP drivers in ``tools/Screen Proof/``. Never modifies the
+user's real game.
 """
 
 from __future__ import annotations
@@ -41,6 +42,17 @@ def _load_tool(name: str, path: Path):
     return mod
 
 
+_UNITY_PROOF_MOD = None
+
+
+def _unity_proof_module():
+    """Load (once) the Unity Screen Proof tool, which owns Unity detection."""
+    global _UNITY_PROOF_MOD
+    if _UNITY_PROOF_MOD is None:
+        _UNITY_PROOF_MOD = _load_tool("_dtl_sp_unity_proof", _UNITY_PROOF)
+    return _UNITY_PROOF_MOD
+
+
 def _godot_major_from_header(path: Path) -> int | None:
     try:
         size = path.stat().st_size
@@ -64,22 +76,35 @@ def _godot_major_from_header(path: Path) -> int | None:
 
 
 def is_il2cpp_unity(root: str | Path) -> bool:
-    """Whether *root* is a Unity IL2CPP build, which no copy-only probe
-    drives: its `GameAssembly` stands where a Mono game keeps its managed
-    assemblies."""
+    """Whether *root* is a Unity IL2CPP build: its `GameAssembly` stands
+    where a Mono game keeps its managed assemblies."""
     base = Path(root)
     return (base / "GameAssembly.dll").is_file() or (base / "GameAssembly.so").is_file()
 
 
+def il2cpp_probe_reason(root: str | Path) -> str | None:
+    """Why the pinned IL2CPP copy-only probe cannot drive *root*, or None.
+
+    The one support rule (x64 build, proven metadata range) lives in the
+    Unity proof tool's ``il2cpp_support_reason``; detection here and install
+    there both read it, so they can never disagree.
+    """
+    try:
+        return _unity_proof_module().il2cpp_support_reason(Path(root))
+    except (OSError, ValueError, RuntimeError, ImportError) as exc:
+        return f"could not check IL2CPP probe support: {exc}"
+
+
 def detect_copy_engine(root: str | Path, program_rel: str = "") -> str | None:
-    """Detect whether *root* is a supported copy-only probe engine (``godot`` or ``unity-mono``)."""
+    """Detect whether *root* is a supported copy-only probe engine."""
     base = Path(root)
     if not base.is_dir():
         return None
 
-    # Unity: refuse IL2CPP (GameAssembly), accept Unity Mono (*_Data/Managed/Assembly-CSharp.dll).
+    # Unity IL2CPP (GameAssembly): supported only within the pinned probe's
+    # proven range (x64, metadata up to the proven maximum).
     if is_il2cpp_unity(base):
-        return None
+        return "unity-il2cpp" if il2cpp_probe_reason(base) is None else None
     if list(base.glob("*_Data/Managed/Assembly-CSharp.dll")):
         return "unity-mono"
 
@@ -107,9 +132,8 @@ def detect_save_targets(
     if engine == "godot":
         mod = _load_tool("_dtl_sp_godot_proof", _GODOT_PROOF)
         return mod.detect_saves(base, exe_rel=program_rel or None)
-    if engine == "unity-mono":
-        mod = _load_tool("_dtl_sp_unity_proof", _UNITY_PROOF)
-        return mod.detect_saves(base)
+    if engine in ("unity-mono", "unity-il2cpp"):
+        return _unity_proof_module().detect_saves(base)
     return {"engine": engine, "paths": [], "registry": [], "statement": ""}
 
 
@@ -123,7 +147,7 @@ def install_copy_driver(
     """Install the copy-only Visual QA probe into *copy_root*; never raises."""
     copy_path = Path(copy_root)
     detected = engine or detect_copy_engine(copy_path, program_rel)
-    if detected not in ("godot", "unity-mono"):
+    if detected not in ("godot", "unity-mono", "unity-il2cpp"):
         return {
             "engine": detected,
             "installed": False,
@@ -133,8 +157,10 @@ def install_copy_driver(
         if detected == "godot":
             mod = _load_tool("_dtl_sp_godot_proof", _GODOT_PROOF)
             info = mod.install(copy_path, exe_rel=program_rel or None)
+        elif detected == "unity-il2cpp":
+            info = _unity_proof_module().il2cpp_install(copy_path)
         else:
-            mod = _load_tool("_dtl_sp_unity_proof", _UNITY_PROOF)
+            mod = _unity_proof_module()
             try:
                 info = mod.bepinex_install(copy_path)
             except (OSError, ValueError, RuntimeError, ImportError) as bex:
