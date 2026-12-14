@@ -388,9 +388,10 @@ def run_progress(args):
         raise ValueError("--status is required with --phase.")
     state = call(args.workspace, "translation_state", {"project_id": args.project})
     prev = state.get("progress") or {}
-    prev_phases = prev.get("phases") or {}
-    phases_map = {name: prev_phases.get(name, "pending") for name in PROGRESS_PHASES}
-    phases_map[args.phase] = args.status
+    # Only the phase this report moves is named: the app inherits the
+    # others from the last report it kept, so a snapshot it cannot read
+    # here cannot reset them all to pending.
+    phases_map = {args.phase: args.status}
     blocker = (
         ""
         if args.clear_blocker

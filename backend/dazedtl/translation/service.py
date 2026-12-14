@@ -1985,12 +1985,38 @@ class Translation:
             # change: its snapshot stands, and the evidence checked next says
             # whether its image counts are still current.
             pass
+        qa_record = None
+        if manifest is not None:
+            try:
+                delivery.require_patch(project.root, manifest)
+            except ValueError as error:
+                qa_record = str(error)
         progress = self.engine.progress(project.root, selected, verify=True)
         if progress.get("warnings") or progress["phases"].get("qa") != "complete":
+            # Name the record that disagrees: progress, its warnings, or
+            # QA's own runtime evidence, which may already be complete and
+            # current while progress still lists QA otherwise.
+            waits = [
+                *[
+                    f"progress needs rechecking: {warning}"
+                    for warning in progress.get("warnings") or []
+                ],
+                *(
+                    [f"progress lists QA as {progress['phases'].get('qa')}"]
+                    if progress["phases"].get("qa") != "complete"
+                    else []
+                ),
+                *(
+                    ["QA's own record is complete and current"]
+                    if manifest is not None and qa_record is None
+                    else []
+                ),
+            ]
             unmet.append(
                 PackageRefusal(
-                    "Complete and record current QA evidence before packaging the translation. "
-                    "Until then only the user can build the patch, from Release, whose review lists what it is built without.",
+                    "Complete and record current QA evidence before packaging the translation"
+                    + (f": {'; '.join(waits)}." if waits else ".")
+                    + " Until then only the user can build the patch, from Release, whose review lists what it is built without.",
                     "The patch waits for your assistant's QA.",
                 )
             )
@@ -2033,16 +2059,11 @@ class Translation:
             unmet.append(refusal)
         if mismatch := self.engine.setup_mismatch(project.root, selected):
             unmet.append(PackageRefusal(*mismatch))
-        if manifest is not None:
-            try:
-                delivery.require_patch(project.root, manifest)
-            except ValueError as error:
-                # Missing, older or stale QA evidence: QA is to record again.
-                unmet.append(
-                    PackageRefusal(
-                        str(error), "The patch waits for your assistant's QA."
-                    )
-                )
+        if qa_record is not None:
+            # Missing, older or stale QA evidence: QA is to record again.
+            unmet.append(
+                PackageRefusal(qa_record, "The patch waits for your assistant's QA.")
+            )
         from util.version_update.git_workflow import GitWorkflowError
 
         try:
@@ -3356,6 +3377,24 @@ If you won't translate a request, skip it and go on; it stays declined. Use the 
                         break
                 except ValueError, OSError:
                     continue
+        if isinstance(report, dict):
+            # A typed report naming only the phase it moves to keeps the
+            # states the last report gave the phases it leaves out, as the
+            # text export above is inherited; naming a phase still wins,
+            # so pending resets it.
+            last = progress_report._last(self.workspace, project_id, project.root)
+            if isinstance(last, dict) and isinstance(last.get("phases"), dict):
+                named = report.get("phases")
+                phases = {
+                    **last["phases"],
+                    **(named if isinstance(named, dict) else {}),
+                }
+                report = {**report, "phases": phases}
+                if "phase" not in report and phases.get(last.get("phase")) in {
+                    "active",
+                    "blocked",
+                }:
+                    report = {**report, "phase": last["phase"]}
         images = self.image_progress(project_id)
         if images and isinstance(report, dict):
             report = {**report, "images": images}

@@ -21,9 +21,12 @@ Python adapters can call `util.len_progress.update_progress(project, report)`.
 
 ## Report format
 
-Send a complete report each time. Missing metrics become unknown and missing phase
-states become pending; the command never guesses from the narrative log. Keep a
-report template in the pipeline if needed, updating phase states as work advances.
+Send a complete report each time. Through the project helper, a phase the
+report leaves out keeps the state the last report gave it and an omitted text
+export is inherited from it; naming a phase pending is how it resets. A report
+sent straight to the progress update starts every phase it omits at pending, and
+missing metrics become unknown. Keep a report template in the pipeline if
+needed, updating phase states as work advances.
 
 ```json
 {
