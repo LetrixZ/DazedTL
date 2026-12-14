@@ -3465,6 +3465,12 @@ class TranslationTests(unittest.TestCase):
                 [other for other in causes.values() if other in str(refused.exception)],
                 [cause],
             )
+        broken = self.root / "broken.json"
+        broken.write_bytes(b"[1,2")
+        with self.assertRaises(ValueError) as refused:
+            read_json(broken)
+        self.assertIn(str(broken), str(refused.exception))
+        self.assertIn("not valid JSON", str(refused.exception))
 
     def test_line_classification_requires_explicit_speakers_but_unknown_is_valid(self):
         batch = {
