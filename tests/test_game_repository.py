@@ -2,9 +2,12 @@
 one's work, carries a translation onto a patched or new release, and keeps
 each write as a checkpoint to undo."""
 
+import sys
+import time
 import unittest
+from pathlib import Path
 
-from tests.probe import Probe
+from tests.probe import Background, Probe
 
 # Real Git launches dominate these journeys, so they run alongside the other
 # tests and each other: on Windows each launch costs about 50 ms, so one long
@@ -42,6 +45,34 @@ class GameRepositoryTests(unittest.TestCase):
         # encrypted release was staged unprepared.
         returncode, output = ace.result()
         self.assertEqual(returncode, 0, output)
+
+    def test_a_probe_close_kills_the_tree_holding_its_log_and_folder(self):
+        # A probe's grandchild inherits its log handle and folder: on
+        # Windows the close that only killed the probe process raised
+        # PermissionError removing them, failing the tests at cleanup.
+        background = Background()
+        background.start(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import subprocess,sys,time;"
+                    "subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']);"
+                    "open('ready','w').close();"
+                    "time.sleep(30)"
+                ),
+            ],
+            cwd=background.folder,
+        )
+        folder = background.folder
+        logs = list(background.logs)
+        for _ in range(100):
+            if (folder / "ready").exists():
+                break
+            time.sleep(0.05)
+        background.close()
+        self.assertFalse(folder.exists())
+        self.assertTrue(all(not Path(log).exists() for log in logs))
 
     def test_a_version_label_is_corrected_in_every_commit_and_record_or_not_at_all(
         self,

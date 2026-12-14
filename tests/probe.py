@@ -55,6 +55,7 @@ class Background:
             output, *errors = [
                 stack.enter_context(open(log, "wb")) for log in self.logs
             ]
+            options.setdefault("group", True)
             self.process = system.popen(
                 command,
                 stdin=subprocess.DEVNULL,
@@ -83,11 +84,22 @@ class Background:
 
     def close(self):
         if self.process and self.process.poll() is None:
-            self.process.kill()
-            self.process.wait()
+            # The tree, not the process alone: what it started inherits
+            # the log handle and the folder, and on Windows removing
+            # either while a grandchild lives raised PermissionError.
+            system.stop_tree(self.process, force=True)
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
         for log in self.logs:
-            Path(log).unlink(missing_ok=True)
-        self.temporary.cleanup()
+            system.unlink(log, missing_ok=True, ignore_errors=True)
+        for _attempt in range(30):
+            try:
+                self.temporary.cleanup()
+                break
+            except PermissionError:
+                time.sleep(0.1)
 
 
 class Probe(Background):
