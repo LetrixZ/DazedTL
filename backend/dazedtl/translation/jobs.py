@@ -823,8 +823,7 @@ class RunStore:
             ],
             "qa_requests": job.get("qa_requests", []),
             "stop_requested": self.stopped(job["id"]),
-            "can_cancel_provider": (job.get("quote") or {}).get("provider")
-            != "openrouter",
+            "can_cancel_provider": True,
             "cancel_requested": self.cancel_requested(job["id"]),
             # States keep the plan's request order, so the position is the
             # index translation_request reads.

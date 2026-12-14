@@ -41,6 +41,11 @@
 
 ### Fixed
 
+- **Translate:** a provider failure now carries the provider's own reason, scrubbed, and leaves a diagnostics record.
+- **Translate:** OpenRouter Batches can now be cancelled, ending their billing sooner.
+- **Translate:** a launch check without `--text` now names the texts an earlier step named.
+- **Translate (Unity):** a label's bracket span, such as a save slot's, is no longer a protected token.
+- **Versions:** an update now says preparation is needed only if the first version was converted, with a copyable task.
 - **Translate:** an OpenRouter Batch on a Google model no longer fails every request with "Invalid response_json_schema".
 - **Translate:** a Batch run no longer stops with "status failed (HTTP 404)" over a batch OpenRouter had just accepted.
 - **Translate:** a Batch run no longer fails with its sent requests unread when the glossary or guidance is edited while it waits.
@@ -72,5 +77,6 @@
 - **Text QA:** correcting a reused line after raising its character limit and re-organizing now checks against the new limit instead of the old one.
 - **Assistant-led Progress:** reporting a phase change without naming the text export now inherits the saved export instead of failing over an unknown text total.
 - **Assistant-led patch:** packaging now lists every unmet check and the GameUpdate repository gate in one refusal instead of one at a time.
+- **Assistant-led Progress:** a progress report leaving a phase out keeps its last state instead of resetting it to pending.
 - **Visual QA:** a tour whose captures are all blank now reports a coverage gap instead of game faults, and names the missing IL2CPP probe.
 - **GameUpdate:** players without PowerShell 7 can update from GitGud again, including on Windows 10; recreate the game's GameUpdate files and push to pass it on.

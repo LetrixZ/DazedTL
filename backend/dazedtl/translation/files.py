@@ -106,7 +106,12 @@ def read_json(path, *, limit: int | None = None):
             f"DazedTL can't read {path}: it is {size(held)}, and this kind of "
             f"file is at most {size(limit)}."
         )
-    return decode_json(system.read_bytes(path))
+    try:
+        return decode_json(system.read_bytes(path))
+    except ValueError as error:
+        raise ValueError(
+            f"DazedTL can't read {path}: it is not valid JSON ({error})."
+        ) from error
 
 
 def read_work_json(path):

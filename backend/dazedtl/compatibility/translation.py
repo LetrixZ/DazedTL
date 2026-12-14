@@ -29,17 +29,53 @@ from dazedtl.translation.skill_users import for_batch
 
 from . import git_blobs, plamo, request_parameters
 from .git_blobs import git as _git
-from .openrouter_batch import ResultsUnavailable
+from .openrouter_batch import RequestError, ResultsUnavailable
 
 
 class ProviderFailure(RuntimeError):
+    """A provider call's failure, named for the run: its HTTP status, and
+    the provider's own reason where the error carries one scrubbed (an
+    OpenRouter RequestError's, built by error_reason, or an SDK error
+    body's message and code, read by error_evidence without the key or
+    the request). Never another error's message, which can echo either."""
+
     def __init__(self, operation, error):
         status = getattr(error, "status_code", None)
         self.status_code = status if type(status) is int else None
+        self.reason = None
+        if isinstance(error, RequestError):
+            text = str(error)
+            if "No automatic paid retry was made." not in text:
+                text = text.rstrip() + " No automatic paid retry was made."
+            super().__init__(f"{operation} failed: {text}")
+            self.reason = text
+            return
         detail = "HTTP " + str(status) if self.status_code else type(error).__name__
+        try:
+            from .provider_responses import error_evidence, provider_error
+
+            evidence = error_evidence(error)
+            body = evidence.get("body")
+            fields = body.get("error", body) if isinstance(body, dict) else None
+            if isinstance(fields, dict) and (
+                fields.get("message") or fields.get("code")
+            ):
+                self.reason = provider_error(evidence).rstrip(".")
+                detail = self.reason
+        except Exception:  # noqa: BLE001
+            # Reading the reason must never mask the failure itself.
+            self.reason = None
         super().__init__(
             operation + " failed (" + detail + "). No automatic paid retry was made."
         )
+
+
+def provider_fault(error):
+    """Whether *error* is the provider's fault: its message is explained
+    and reaches the user, but it is not the user's mistake, so a worker
+    still records it in the diagnostics log (explained alone would skip
+    that record)."""
+    return isinstance(error, ProviderFailure)
 
 
 def explained(error):
@@ -55,9 +91,10 @@ def explained(error):
 
 
 def provider_errors(function):
-    """Wraps a provider call so its error keeps only its HTTP status or class,
-    which cannot carry a key or a request body; DazedTL's own refusals, which
-    say what to fix and name neither, pass as written."""
+    """Wraps a provider call so its error keeps its HTTP status or class and
+    the provider's own scrubbed reason where it carries one, never a key or
+    a request body; DazedTL's own refusals, which say what to fix and name
+    neither, pass as written."""
 
     @wraps(function)
     def call(*args, **kwargs):

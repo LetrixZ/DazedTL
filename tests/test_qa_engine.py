@@ -1,6 +1,7 @@
 """Text QA's engine: its mechanical rules, and its pipeline on a generated game."""
 
 import json
+import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -1393,6 +1394,7 @@ class QAEngineTests(unittest.TestCase):
             # Standard status still computes pace normally.
             self.assertIn("one_at_a_time", pace.status(std_dir)["estimate"])
 
+    @unittest.skipUnless(sys.platform == "win32", "msvcrt is Windows-only.")
     def test_windows_task_lock_retries_deadlock_errors(self):
         import errno
         import msvcrt

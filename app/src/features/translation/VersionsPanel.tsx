@@ -21,6 +21,7 @@ import {
   finishedUpdateSummary,
   guidedUpdateTasks,
   interruptedUpdate,
+  preparationTask,
   releaseEffect,
   removedFiles,
   stagedLayout,
@@ -471,12 +472,30 @@ export function VersionsPanel({
           {stage?.result?.preparation_required === true && (
             <>
               <p className="banner">
-                This engine needs assistant preparation. Prepare the copied game
-                through the same engine-specific process used for the current
-                original, then preview the changes.
+                Preparation is needed only if this game's first version was
+                converted (extracted or repacked) before translation. If it was
+                used as it came, preview the changes directly. If it was
+                converted, copy this task for your assistant:
               </p>
               <p className="translation-path muted">
                 Copied release: {String(stage.result.official)}
+              </p>
+              <p>
+                <Button
+                  variant="quiet"
+                  disabled={disabled}
+                  onClick={() => {
+                    const official = stage?.result?.official;
+                    if (typeof official !== "string") return;
+                    void action.run(
+                      () => window.dazedtl.copyText(preparationTask(official)),
+                      "Copied. Give it to your assistant.",
+                      "preparation-task",
+                    );
+                  }}
+                >
+                  Copy preparation task
+                </Button>
               </p>
             </>
           )}

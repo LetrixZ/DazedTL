@@ -154,6 +154,8 @@ test("a conflicting merge of dev stays in progress with the release notes merged
   git(["init", "-q", "-b", "dev"]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
+  // The machine's global core.autocrlf would check the notes out with CRLF.
+  git(["config", "core.autocrlf", "false"]);
   write("release/.gitattributes", "/notes.md merge=dazedtl-notes\n");
   write("release/notes.md", notes("Base."));
   write("code.py", "value = 0\n");
@@ -205,6 +207,8 @@ test("merging dev stops on notes that reword a line dev has released, and says w
   git(["init", "-q", "-b", "dev"]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
+  // The machine's global core.autocrlf would check the notes out with CRLF.
+  git(["config", "core.autocrlf", "false"]);
   write("release/.gitattributes", "/notes.md merge=dazedtl-notes\n");
   write("release/notes.md", changed("Runs stop."));
   commit("base");
@@ -250,6 +254,8 @@ test("a landing commits what the formatter changed, and only that", async (t) =>
   git(["init", "-q", "-b", "work"]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
+  // The machine's global core.autocrlf would check the notes out with CRLF.
+  git(["config", "core.autocrlf", "false"]);
   fs.writeFileSync(path.join(dir, "code.mjs"), "let a=1\n");
   git(["add", "-A"]);
   git(["commit", "-qm", "work"]);
@@ -578,6 +584,8 @@ test("a landing's review covers every commit of the branch but merges of dev and
   git(["init", "-q", "-b", "dev"]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
+  // The machine's global core.autocrlf would check the notes out with CRLF.
+  git(["config", "core.autocrlf", "false"]);
   const commit = (file: string, text: string, message: string) => {
     fs.writeFileSync(path.join(dir, file), text);
     git(["add", "-A"]);
@@ -623,6 +631,8 @@ test("a landing refuses a fix of its own without the trailers saying where its b
   git(["init", "-q", "-b", "dev"]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
+  // The machine's global core.autocrlf would check the notes out with CRLF.
+  git(["config", "core.autocrlf", "false"]);
   const commit = (message: string) => {
     fs.writeFileSync(path.join(dir, "code.txt"), message);
     git(["commit", "-qam", message]);

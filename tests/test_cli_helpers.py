@@ -82,9 +82,10 @@ class TypedCliHelpersTests(unittest.TestCase):
         rel_path = calls[1][1]["input_path"]
         written = json.loads((self.game / rel_path).read_text(encoding="utf-8"))
         self.assertIsNone(written["phase"])
-        self.assertEqual(written["phases"]["preparation"], "complete")
-        self.assertEqual(written["phases"]["extraction"], "complete")
-        self.assertEqual(written["phases"]["images"], "out_of_scope")
+        # Only the phase moved is written; the app inherits the rest from
+        # the last report it kept, so an unreadable snapshot here cannot
+        # reset finished phases to pending.
+        self.assertEqual(written["phases"], {"extraction": "complete"})
         self.assertEqual(written["blocker"], "")
         self.assertEqual(written["next_action"], "Run organize --complete.")
         snapshot = check_progress(

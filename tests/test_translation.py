@@ -2023,6 +2023,49 @@ class TranslationTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.store.overlapping("project", plan["requests"][:1])
 
+    def test_provider_failure_keeps_the_providers_reason_without_the_secret(self):
+        # A provider failure kept only its HTTP status, so a run could say
+        # no more than "status failed (HTTP 404)" with nothing in the
+        # diagnostics log: the provider's own reason, scrubbed as
+        # error_reason scrubs it, reaches the run, and the fault still
+        # leaves a diagnostics record though its message is explained.
+        import httpx
+        import openai
+        from dazedtl.compatibility.openrouter_batch import RequestError
+        from dazedtl.compatibility.translation import (
+            ProviderFailure,
+            explained,
+            provider_fault,
+        )
+
+        body = {
+            "error": {
+                "message": "Model not found, key sk-fixture-secret-123",
+                "code": "model_not_found",
+            }
+        }
+        response = httpx.Response(
+            404,
+            json=body,
+            request=httpx.Request("POST", "https://provider.invalid/v1/chat"),
+        )
+        error = openai.APIStatusError("fixture", response=response, body=body)
+        failure = ProviderFailure("live", error)
+        self.assertEqual(failure.status_code, 404)
+        self.assertIn("Model not found", str(failure))
+        self.assertNotIn("sk-fixture-secret-123", str(failure))
+        self.assertTrue(explained(failure))
+        self.assertTrue(provider_fault(failure))
+
+        refused = ProviderFailure("send", RequestError(402, "insufficient credits"))
+        self.assertIn("insufficient credits", str(refused))
+        self.assertEqual(refused.status_code, 402)
+
+        plain = ProviderFailure("live", TimeoutError())
+        self.assertEqual(
+            str(plain), "live failed (TimeoutError). No automatic paid retry was made."
+        )
+
     def test_a_refused_thinking_effort_ends_the_run_with_one_message(self):
         # The user chose the effort, so a provider that refuses it stops the
         # run, Live or Batch, saying so once; nothing is retried without it.
@@ -3422,6 +3465,12 @@ class TranslationTests(unittest.TestCase):
                 [other for other in causes.values() if other in str(refused.exception)],
                 [cause],
             )
+        broken = self.root / "broken.json"
+        broken.write_bytes(b"[1,2")
+        with self.assertRaises(ValueError) as refused:
+            read_json(broken)
+        self.assertIn(str(broken), str(refused.exception))
+        self.assertIn("not valid JSON", str(refused.exception))
 
     def test_line_classification_requires_explicit_speakers_but_unknown_is_valid(self):
         batch = {

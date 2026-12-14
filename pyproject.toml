@@ -83,6 +83,10 @@ extraPaths = ["backend", "backend/dazedtl/engine"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.14"
+# The shipped code is checked against the Windows API surface, where CI runs:
+# guarded calls such as msvcrt and ctypes.windll are Windows-only, and Pyright
+# otherwise analyzes as the host, failing this check on Linux landings.
+pythonPlatform = "Windows"
 typeCheckingMode = "basic"
 
 # Tests use monkeypatching and lightweight fakes, and index results they have

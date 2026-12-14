@@ -57,6 +57,30 @@ class UnityExtractTest(unittest.TestCase):
         self.assertNotIn("guid", sources)
         organize.units_input({"version": 1, "units": units})
 
+    def test_bracket_spans_are_not_tokens_of_ui_labels(self):
+        # mesuushi-mimori (Unity, tool feedback): the token gate treated
+        # bracket spans in slot labels as protected codes and refused two
+        # legitimate translations. A ui label's brackets are its text;
+        # a dialogue line's bracket span stays protected, and markup
+        # stays protected on labels too.
+        units = unity_extract.units_from_tree(
+            "Game_Data/sharedassets0.assets",
+            42,
+            "MonoBehaviour",
+            {
+                "speakerName": "村長",
+                "label": {"m_text": "[セーブ] データ"},
+                "caption": {"m_text": "<b>話す</b>"},
+                "dialogue": {"lines": ["[村長] ようこそ。"]},
+            },
+        )
+        by_source = {unit["source"]: unit for unit in units}
+        self.assertEqual(by_source["[セーブ] データ"]["kind"], "ui")
+        self.assertNotIn("tokens", by_source["[セーブ] データ"])
+        self.assertEqual(by_source["<b>話す</b>"].get("tokens"), ["<b>", "</b>"])
+        self.assertEqual(by_source["[村長] ようこそ。"]["kind"], "dialogue")
+        self.assertIn("[村長]", by_source["[村長] ようこそ。"].get("tokens", []))
+
     def test_textasset_reads_whole(self):
         units = unity_extract.units_from_tree(
             "Game_Data/sharedassets0.assets",

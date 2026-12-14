@@ -25,7 +25,9 @@ PROVIDERS = {"openai", "anthropic", "gemini", "kimi", "mistral", "openrouter"}
 
 
 def can_cancel(provider):
-    return provider in PROVIDERS - {"openrouter"}
+    # OpenRouter exposes POST /batches/{id}/cancel per organization (403
+    # for the others, surfaced with its reason), so it cancels here too.
+    return provider in PROVIDERS
 
 
 # What an accepted run says of a request whose Batch it stopped waiting for.
@@ -149,7 +151,7 @@ def cancel(root, identity, expected, resolve):
     batch = receipt(root, identity)
     if not can_cancel(batch["provider"]):
         raise ValueError(
-            "OpenRouter does not expose Batch cancellation. Submitted work continues at the provider."
+            "This provider does not expose Batch cancellation. Submitted work continues at the provider."
         )
     if binding(batch) != expected:
         raise ValueError("This Batch changed. Review cancellation again.")

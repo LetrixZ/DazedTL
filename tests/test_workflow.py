@@ -2199,6 +2199,9 @@ class WorkflowTests(unittest.TestCase):
             (result["state"], result["unread"], result["window"]["caption"]),
             ("drew", ["Yes.", "New Game"], "Yes."),
         )
+        # The final look without --text names the texts the canary named.
+        with self.assertRaisesRegex(ValueError, "New Game"):
+            helper(step="final")
         looked = helper(step="canary", looked=[])["looked"]
         self.assertEqual(looked["status"], "Translation not shown")
         looked = helper(step="canary", looked=["New Game", "Continue"])["looked"]
@@ -3847,7 +3850,11 @@ class WorkflowTests(unittest.TestCase):
         # Guided setup gives the version in its own form and is not refused.
         self.projects.choose_method(self.identity, "guided")
         self.assertTrue(
-            self.service.operation(self.identity, "git_setup", {"version": "1.0"})
+            self.service.operation(
+                self.identity,
+                "git_setup",
+                {"version": "1.0", "original": "", "untranslated": True},
+            )
         )
         self.projects.choose_method(self.identity, "len")
         with self.assertRaisesRegex(ValueError, "Set the game version on Options"):
@@ -5684,6 +5691,19 @@ class WorkflowTests(unittest.TestCase):
                 },
                 service_module.LAUNCH_OPERATIONS[visual_qa.ACTION],
             )
+        with self.assertRaisesRegex(ValueError, "original"):
+            self.service._operation(
+                self.identity,
+                visual_qa.ACTION,
+                {
+                    "steps": [{"do": "shot", "id": "title"}],
+                    "original": "an/original/folder",
+                    "cdp": False,
+                    "save_paths": [],
+                    "save_registry": [],
+                },
+                service_module.LAUNCH_OPERATIONS[visual_qa.ACTION],
+            )
 
         manifest = WORK + "/work/patch-files.json"
         write_json(self.game / manifest, ["source.json"])
@@ -5813,3 +5833,92 @@ class WorkflowTests(unittest.TestCase):
         defaulted = self.service.progress(self.identity, no_export_report)
         self.assertEqual(defaulted["phases"]["patch"], "active")
         self.assertEqual(defaulted["metrics"]["text"]["total"], 1)
+
+    def test_progress_inherits_phases_a_typed_report_omits(self):
+        # futago-to-mei-club (Unity, tool feedback): a typed progress report
+        # naming only the phase it moves to reset injection and QA to
+        # pending, so packaging refused although QA was current. A report
+        # that omits a phase keeps the state the last report gave it; a
+        # phase it names still wins.
+        from util.len_progress import LenProject, check_progress, update_progress
+
+        self.engine.check_progress = lambda source, _opts, report: check_progress(
+            LenProject(game_root=Path(source), include_images=False), report
+        )
+        self.engine.progress = lambda source, _opts, report=None, **_kw: (
+            update_progress(
+                LenProject(game_root=Path(source), include_images=False), report
+            )
+            if report is not None
+            else {}
+        )
+        source_bytes = "はい。".encode()
+        custom_export = WORK + "/work/custom-units.json"
+        write_json(
+            self.game / custom_export,
+            {
+                "complete": True,
+                "units": [
+                    {
+                        "id": "line",
+                        "source": "はい。",
+                        "translation": "Yes.",
+                        "translated_from_sha256": digest(source_bytes),
+                    }
+                ],
+            },
+        )
+        first_report = WORK + "/work/progress-first.json"
+        write_json(
+            self.game / first_report,
+            {
+                "phase": "qa",
+                "phases": {
+                    "preparation": "complete",
+                    "extraction": "complete",
+                    "translation": "complete",
+                    "images": "out_of_scope",
+                    "injection": "complete",
+                    "qa": "active",
+                    "patch": "pending",
+                },
+                "text": custom_export,
+            },
+        )
+        self.service.progress(self.identity, first_report)
+        typed_report = WORK + "/work/progress-typed.json"
+        write_json(
+            self.game / typed_report,
+            {"phase": "patch", "phases": {"patch": "active"}},
+        )
+        followup = self.service.progress(self.identity, typed_report)
+        self.assertEqual(followup["phases"]["injection"], "complete")
+        self.assertEqual(followup["phases"]["qa"], "active")
+        self.assertEqual(followup["phases"]["patch"], "active")
+
+    def test_the_qa_refusal_names_the_progress_report_when_qas_record_is_current(self):
+        # mesuushi-mimori (Unity, tool feedback): packaging refused although
+        # QA was complete, current and finding-free in its own record,
+        # because progress still listed QA active; the refusal never named
+        # that record.
+        self.engine.progress = lambda *_args, **_kwargs: {
+            "warnings": ["Saved records or source inputs need rechecking."],
+            "phases": {"qa": "active"},
+            "metrics": {"text": {"total": 1, "translated": 1}},
+        }
+        self.engine.setup_mismatch = lambda *_args: None
+        self.engine.runtime_paths = lambda _manifest: []
+        write_json(self.game / "manifest.json", [])
+        delivery.record(self.game, "manifest.json", [])
+        self.enterContext(patch.object(self.service, "require_inventory"))
+        self.enterContext(
+            patch.object(self.service, "patch_manifest", return_value="manifest.json")
+        )
+        (refusal,) = [
+            str(refusal)
+            for refusal in self.service.unfinished(self.identity)
+            if "QA evidence" in str(refusal)
+        ]
+        self.assertIn("lists QA as active", refusal)
+        self.assertIn("Saved records or source inputs need rechecking.", refusal)
+        self.assertIn("QA's own record is complete and current", refusal)

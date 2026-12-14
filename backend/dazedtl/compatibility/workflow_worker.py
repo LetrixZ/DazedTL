@@ -29,7 +29,7 @@ from desktop.backend import worker_failures, workflow_actions
 
 from dazedtl import actions
 from dazedtl.compatibility.text import install_locations
-from dazedtl.compatibility.translation import explained
+from dazedtl.compatibility.translation import explained, provider_fault
 from dazedtl.projects import location
 
 
@@ -53,7 +53,7 @@ def reported(native, error):
     # only the errors that say what to fix. Recording must not stop the
     # worker from reporting it.
     with suppress(Exception):
-        if not explained(error):
+        if not explained(error) or provider_fault(error):
             worker_failure(error, action)
     native(error)
 

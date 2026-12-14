@@ -200,6 +200,70 @@ class OpenRouterBatchTests(unittest.TestCase):
         self.modules.start()
         self.addCleanup(self.modules.stop)
 
+    def test_cancel_posts_to_the_batches_cancel_endpoint_and_surfaces_a_403(self):
+        # OpenRouter's API lists POST /batches/{id}/cancel: enabled per
+        # organization, 403 for the others, the batch staying in_progress
+        # until the provider confirms, and repeating the call safe.
+        calls = []
+
+        def respond(req):
+            calls.append(req)
+            return httpx.Response(
+                200,
+                json={
+                    "id": "paid",
+                    "status": "cancelling",
+                    "request_counts": {"total": 1, "completed": 0, "failed": 0},
+                },
+            )
+
+        def refused(req):
+            return httpx.Response(
+                403,
+                json={"error": {"message": "Batch cancellation is not enabled"}},
+            )
+
+        with batch.Client(
+            "fixture-key",
+            policy=POLICY,
+            transport=httpx.MockTransport(respond),
+        ) as client:
+            status = client.cancel("paid")
+            self.assertEqual(status["api_status"], "cancelling")
+            self.assertFalse(status["can_cancel"])
+            self.assertEqual(calls[0].method, "POST")
+            self.assertEqual(str(calls[0].url), batch.BASE_URL + "/batches/paid/cancel")
+            self.assertFalse(calls[0].content)
+        with batch.Client(
+            "fixture-key",
+            policy=POLICY,
+            transport=httpx.MockTransport(refused),
+        ) as client:
+            with self.assertRaises(batch.RequestError) as raised:
+                client.cancel("paid")
+            self.assertEqual(raised.exception.status_code, 403)
+            self.assertIn("not enabled", str(raised.exception))
+        # A terminal batch reads as not cancellable.
+        done = batch.normalize(
+            {
+                "id": "paid",
+                "status": "completed",
+                "request_counts": {"total": 1, "completed": 1, "failed": 0},
+                "results": [],
+            },
+            "paid",
+        )
+        self.assertFalse(done["can_cancel"])
+        running = batch.normalize(
+            {
+                "id": "paid",
+                "status": "in_progress",
+                "request_counts": {"total": 1, "completed": 0, "failed": 0},
+            },
+            "paid",
+        )
+        self.assertTrue(running["can_cancel"])
+
     def test_inline_submission_preserves_payload_and_pinned_host_without_upload_or_retry(
         self,
     ):

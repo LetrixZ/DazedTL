@@ -1,2 +1,11 @@
 # Hooks run under sh, which a CRLF checkout on Windows breaks.
 scripts/hooks/* text eol=lf
+
+# A CRLF blob makes every upstream merge conflict the whole file:
+# normalize code files to LF on commit (checkouts keep the reader's setting).
+*.py text
+*.js text
+*.ts text
+*.tsx text
+*.mjs text
+*.cjs text
