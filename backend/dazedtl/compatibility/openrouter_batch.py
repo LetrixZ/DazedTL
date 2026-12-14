@@ -174,7 +174,7 @@ def normalize(batch, identity):
         "output_file_id": None,
         "error_file_id": None,
         "raw": batch,
-        "can_cancel": False,
+        "can_cancel": status in {"validating", "in_progress", "finalizing"},
         "results_available": isinstance(batch.get("results"), list),
     }
 
@@ -228,10 +228,10 @@ class Client:
     def __exit__(self, *_args):
         self.close()
 
-    def request(self, method, path, *, body=None):
+    def request(self, method, path, *, body=None, accepted=None):
         for attempt in range(RATE_ATTEMPTS):
             try:
-                return self._send(method, path, body)
+                return self._send(method, path, body, accepted=accepted)
             except RequestError as error:
                 if error.status_code != 429 or attempt + 1 == RATE_ATTEMPTS:
                     raise
@@ -241,7 +241,7 @@ class Client:
                 time.sleep(min(wait, RATE_MAX_SECONDS))
         raise AssertionError("unreachable")
 
-    def _send(self, method, path, body):
+    def _send(self, method, path, body, *, accepted=None):
         content = (
             json.dumps(
                 body, ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -266,7 +266,11 @@ class Client:
                 raise ResultsUnavailable(
                     "OpenRouter's retained results have expired. Saved local responses remain available; this Batch will not be resubmitted."
                 )
-            if response.status_code not in ({202} if method == "POST" else {200}):
+            if response.status_code not in (
+                accepted
+                if accepted is not None
+                else ({202} if method == "POST" else {200})
+            ):
                 body = bytearray()
                 for part in response.iter_bytes(65536):
                     body.extend(part)
@@ -446,6 +450,22 @@ class Client:
         if batch.get("status") in TERMINAL and isinstance(batch.get("results"), list):
             self._terminal[identity] = batch
         return batch
+
+    def cancel(self, identity):
+        # POST /batches/{id}/cancel, enabled per organization: the batch
+        # stays in_progress until OpenRouter confirms, repeating the call
+        # is safe, and a 403 for an organization without it surfaces with
+        # OpenRouter's own reason (RequestError via _send).
+        if not isinstance(identity, str) or not identity or len(identity) > 200:
+            raise ValueError("Choose a retained OpenRouter Batch ID.")
+        batch = self.request(
+            "POST",
+            "batches/" + quote(identity, safe="") + "/cancel",
+            accepted={200},
+        )
+        status = normalize(batch, identity)
+        self.archive(identity, batch, "cancel")
+        return status
 
     def collect(self, identity, mapping):
         batch = self.retrieve(identity)
@@ -656,10 +676,6 @@ def operation(name):
     def call(native, provider, *args, client=None, **kwargs):
         if provider != "openrouter":
             return native(provider, *args, client=client, **kwargs)
-        if name == "cancel_batch":
-            raise ValueError(
-                "OpenRouter does not expose Batch cancellation. Submitted work continues at the provider."
-            )
         from util import batch_providers
 
         # The provider's get_client layer returns this module's Client.
@@ -671,6 +687,8 @@ def operation(name):
         with owner as connection:
             if name == "submit_batch":
                 return connection.submit(*args)
+            if name == "cancel_batch":
+                return connection.cancel(*args)
             if name == "retrieve_batch":
                 return normalize(connection.retrieve(*args), args[0])
             return connection.collect(*args)

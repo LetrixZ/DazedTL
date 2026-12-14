@@ -73,16 +73,19 @@ class BatchControlTests(unittest.TestCase):
             )
             provider.submit.assert_not_called()
             provider.live.assert_not_called()
+            # OpenRouter exposes Batch cancellation too (per organization;
+            # a 403 for the others surfaces with its own reason).
             batch["provider"] = "openrouter"
             write_json(root / "log/batch_history.json", {"batches": [batch]})
-            with patch.object(batch_control, "TranslationProvider") as create:
-                with self.assertRaisesRegex(
-                    ValueError, "does not expose Batch cancellation"
-                ):
-                    batch_control.cancel(
-                        root, "paid", batch_control.binding(batch), resolve
-                    )
-                create.assert_not_called()
+            provider.status.return_value = {"api_status": "in_progress"}
+            with patch.object(
+                batch_control, "TranslationProvider", return_value=provider
+            ):
+                result = batch_control.cancel(
+                    root, "paid", batch_control.binding(batch), resolve
+                )
+                self.assertTrue(result["requested"])
+                self.assertEqual(provider.cancel.call_count, 2)
 
     def test_terminal_collection_keeps_paid_successes_and_releases_only_proven_unsuccessful_requests(
         self,
@@ -382,8 +385,9 @@ class BatchControlTests(unittest.TestCase):
                     lambda _: {"secret": "", "endpoint": "", "organization": ""},
                     accept=True,
                 )
-            # OpenRouter cannot cancel, and nothing is saved.
-            provider.cancel.assert_not_called()
+            # Accepting cancels the busy Batch where its provider allows
+            # it (OpenRouter included), and nothing is saved.
+            provider.cancel.assert_called_once_with("busy")
             self.assertEqual(
                 frozen,
                 {path: path.read_bytes() for path in root.rglob("*") if path.is_file()},

@@ -466,7 +466,7 @@ class RunInspection:
         batch = receipt(self.guided.backend.manual.folder(run_id), batch_id)
         if not can_cancel(batch["provider"]):
             raise ValueError(
-                "OpenRouter does not expose Batch cancellation. Submitted work continues at the provider."
+                "This provider does not expose Batch cancellation. Submitted work continues at the provider."
             )
         job = self.guided.backend.manual.jobs[run_id]
         token = uuid.uuid4().hex

@@ -2706,10 +2706,6 @@ class Translation:
                 return self.jobs.store.view(job)
             if plan["configuration"]["mode"] != "batch":
                 raise ValueError("Provider cancellation applies to Batch runs.")
-            if plan["configuration"].get("provider") == "openrouter":
-                raise ValueError(
-                    "OpenRouter does not expose Batch cancellation. Pause locally to stop future submissions; submitted work continues at the provider."
-                )
             write_json(
                 self.jobs.store.folder(run_id) / "cancel.json", {"requested": True}
             )

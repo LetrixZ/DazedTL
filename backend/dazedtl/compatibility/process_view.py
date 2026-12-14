@@ -1398,7 +1398,7 @@ def summary(root, job, view=None):
                 "id": batch["id"],
                 "status": status,
                 "provider": batch.get("provider"),
-                "canCancel": batch.get("provider") != "openrouter",
+                "canCancel": True,
                 "total": len(batch["custom_ids"])
                 if isinstance(batch.get("custom_ids"), dict)
                 else None,
@@ -1415,7 +1415,7 @@ def summary(root, job, view=None):
                     {
                         "id": batch["id"],
                         "status": batch.get("api_status", "validating"),
-                        "canCancel": original.get("provider") != "openrouter",
+                        "canCancel": True,
                         "provider": original.get("provider"),
                         "total": len(batch["items"]),
                         "counts": batch.get("counts", {}),

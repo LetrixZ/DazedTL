@@ -69,7 +69,7 @@ export function AcceptBatchResultsDialog({
           <p>
             {value.cancels
               ? "The unfinished Batches are cancelled. Requests already running may finish and be billed."
-              : "OpenRouter can’t cancel Batches, so the unfinished ones keep running and may be billed, but their results are not used."}
+              : "The unfinished Batches could not be cancelled, so they keep running and may be billed, but their results are not used."}
           </p>
         )}
       </DialogBody>
