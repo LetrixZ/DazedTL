@@ -30,6 +30,7 @@ namespace DazedTL.VisualQa
             go.hideFlags = HideFlags.HideAndDontSave;
             UnityEngine.Object.DontDestroyOnLoad(go);
             go.AddComponent(typeof(VisualQaProbeBehaviour));
+            go.AddComponent(typeof(ProbeActionBehaviour));
         }
     }
 
@@ -267,4 +268,124 @@ namespace DazedTL.VisualQa
         private static string Escape(string s)
             => (s ?? "").Replace("\\", "\\\\").Replace("\t", "\\t").Replace("\r", "").Replace("\n", "\\n");
     }
-}
+
+    public class ProbeActionBehaviour : MonoBehaviour
+    {
+        private string _outputDir;
+        private string _doneId = "";
+        private float _nextPoll;
+        private string _pendingRaw = "";
+        private int _pendingTries;
+
+        private void Awake()
+        {
+            string baseDir = Path.GetDirectoryName(Application.dataPath);
+            if (string.IsNullOrEmpty(baseDir)) baseDir = Directory.GetCurrentDirectory();
+            _outputDir = Path.Combine(baseDir, "screen-proof");
+            Directory.CreateDirectory(_outputDir);
+        }
+
+        private void Update()
+        {
+            if (Time.unscaledTime < _nextPoll) return;
+            _nextPoll = Time.unscaledTime + 0.1f;
+            string raw = "";
+            try
+            {
+                string p = Path.Combine(_outputDir, "action.txt");
+                if (File.Exists(p)) raw = File.ReadAllText(p, Encoding.UTF8).Trim();
+            }
+            catch (IOException) { return; }
+            if (string.IsNullOrEmpty(raw)) { _pendingRaw = ""; _pendingTries = 0; return; }
+            string[] parts = raw.Split('\t');
+            if (parts.Length < 2) return;
+            string id = parts[0].Trim();
+            if (id == _doneId) return;
+            if (raw != _pendingRaw) { _pendingRaw = raw; _pendingTries = 0; }
+            string verb = parts[1].Trim();
+            string arg = parts.Length > 2 ? parts[2].Trim() : "";
+            string detail;
+            bool ok = TryExecute(verb, arg, out detail);
+            _pendingTries++;
+            if (ok)
+            {
+                _doneId = id; _pendingRaw = ""; _pendingTries = 0;
+                WriteAck(id + "\tok\t" + detail);
+            }
+            else if (_pendingTries > 600)
+            {
+                _doneId = id; _pendingRaw = ""; _pendingTries = 0;
+                WriteAck(id + "\terr\tnot-found\t" + verb + "\t" + arg);
+            }
+        }
+
+        private void WriteAck(string line)
+        {
+            try { File.WriteAllText(Path.Combine(_outputDir, "action-ack.txt"), line, new UTF8Encoding(false)); }
+            catch (IOException) { }
+        }
+
+        private bool TryExecute(string verb, string arg, out string detail)
+        {
+            detail = "";
+#if HAS_UGUI
+            Button[] buttons = FindObjectsOfType<Button>();
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                Button b = buttons[i];
+                if (b == null || !b.gameObject.activeInHierarchy || !b.interactable) continue;
+                bool match = false;
+                if (verb == "click_path") match = BuildPath(b.transform).IndexOf(arg, StringComparison.OrdinalIgnoreCase) >= 0;
+                else if (verb == "click_text") match = ChildText(b.transform).IndexOf(arg, StringComparison.OrdinalIgnoreCase) >= 0;
+                else if (verb == "advance") match = true;
+                else return false;
+                if (!match) continue;
+                ClickButton(b);
+                detail = BuildPath(b.transform);
+                return true;
+            }
+#endif
+            return false;
+        }
+
+        private static void ClickButton(Button b)
+        {
+            bool clicked = false;
+            try
+            {
+                if (UnityEngine.EventSystems.EventSystem.current != null)
+                {
+                    UnityEngine.EventSystems.ExecuteEvents.Execute(b.gameObject,
+                        new UnityEngine.EventSystems.PointerEventData(UnityEngine.EventSystems.EventSystem.current),
+                        UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
+                    clicked = true;
+                }
+            }
+            catch (Exception) { clicked = false; }
+            if (!clicked) { try { b.onClick.Invoke(); } catch (Exception) { } }
+        }
+
+        private static string ChildText(Transform t)
+        {
+            var sb = new StringBuilder();
+#if HAS_TMPRO
+            TMP_Text[] tmps = t.GetComponentsInChildren<TMP_Text>(true);
+            for (int i = 0; i < tmps.Length; i++) { sb.Append(tmps[i].text); sb.Append('\n'); }
+#endif
+#if HAS_UGUI
+            Text[] texts = t.GetComponentsInChildren<Text>(true);
+            for (int i = 0; i < texts.Length; i++) { sb.Append(texts[i].text); sb.Append('\n'); }
+#endif
+            return sb.ToString();
+        }
+
+        private static string BuildPath(Transform t)
+        {
+            var parts = new List<string>();
+            Transform cur = t;
+            while (cur != null) { parts.Add(cur.name); cur = cur.parent; }
+            parts.Reverse();
+            return string.Join("/", parts.ToArray());
+        }
+    }}
+

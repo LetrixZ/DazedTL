@@ -135,7 +135,21 @@ def install_copy_driver(
             info = mod.install(copy_path, exe_rel=program_rel or None)
         else:
             mod = _load_tool("_dtl_sp_unity_proof", _UNITY_PROOF)
-            info = mod.install(copy_path, hook=hook_method)
+            try:
+                info = mod.bepinex_install(copy_path)
+            except (OSError, ValueError, RuntimeError, ImportError) as bex:
+                try:
+                    info = mod.install(copy_path, hook=hook_method)
+                except (OSError, ValueError, RuntimeError, ImportError) as exc:
+                    return {
+                        "engine": detected,
+                        "installed": False,
+                        "why": (
+                            f"BepInEx probe failed: {bex}. "
+                            f"Merged probe also failed: {exc}."
+                        ),
+                    }
+                info = {**info, "bepinex_failed": str(bex)}
         return {"engine": detected, "installed": True, "why": "", "info": info}
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         return {"engine": detected, "installed": False, "why": str(exc)}

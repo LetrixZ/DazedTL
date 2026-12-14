@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +12,7 @@ from unittest import mock
 from dazedtl import game_launch
 from dazedtl.compatibility import original_files
 from dazedtl.game_launch._input import run_tour as input_run_tour
+from dazedtl.game_launch._input import validate_steps
 from dazedtl.translation import phases, screen_proof, screen_proof_drivers, visual_qa
 from PIL import Image, ImageDraw
 
@@ -413,6 +415,129 @@ class VisualQaTourIntegrationTests(unittest.TestCase):
             )
             self.assertFalse(inst_il2["installed"])
             self.assertIn("IL2CPP", inst_il2["why"])
+
+    def test_probe_action_steps_ack_timeout_and_validation(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_steps([{"do": "probe_click", "path": "A", "text": "B"}])
+        with self.assertRaises(ValueError):
+            validate_steps([{"do": "probe_click"}])
+        validate_steps([{"do": "probe_advance"}])
+        validate_steps([{"do": "probe_click", "path": "Title/Start"}])
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(os.path.realpath(tmp_str))
+            out_dir = tmp / "tour_out"
+            stop = threading.Event()
+
+            def responder() -> None:
+                ack = out_dir / "action-ack.txt"
+                while not stop.wait(0.02):
+                    action = out_dir / "action.txt"
+                    if not action.is_file():
+                        continue
+                    action_id = action.read_text(encoding="utf-8").split("\t")[0]
+                    if ack.is_file() and ack.read_text(encoding="utf-8").startswith(
+                        action_id
+                    ):
+                        continue
+                    ack.write_text(f"{action_id}\tok\tFake/Path", encoding="utf-8")
+
+            worker = threading.Thread(target=responder, daemon=True)
+            worker.start()
+            try:
+                res = input_run_tour(
+                    FakeDesktop(),
+                    FakeWindow(),
+                    [
+                        {
+                            "do": "probe_click",
+                            "path": "Title/StartGame",
+                            "settle_ms": 0,
+                        },
+                        {"do": "shot", "id": "after"},
+                    ],
+                    out_dir,
+                    probe_dir=out_dir,
+                    probe_timeout=0.05,
+                )
+            finally:
+                stop.set()
+                worker.join(timeout=5)
+            self.assertEqual(res["probe_actions"]["acked"], 1)
+            self.assertEqual(res["steps"][0]["probe_action"]["status"], "ok")
+            self.assertEqual(res["steps"][0]["probe_action"]["detail"], "Fake/Path")
+            self.assertNotIn("error", res["steps"][0])
+
+            res_fail = input_run_tour(
+                FakeDesktop(),
+                FakeWindow(),
+                [
+                    {
+                        "do": "probe_click",
+                        "path": "Missing",
+                        "timeout_ms": 200,
+                        "settle_ms": 0,
+                    }
+                ],
+                tmp / "tour_fail",
+                probe_dir=tmp / "tour_fail",
+                probe_timeout=0.05,
+            )
+            self.assertEqual(res_fail["probe_actions"]["acked"], 0)
+            self.assertEqual(len(res_fail["probe_actions"]["failed"]), 1)
+            self.assertTrue(
+                res_fail["steps"][0]["error"].startswith("probe action click_path")
+            )
+
+    def test_probe_action_failure_becomes_named_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(os.path.realpath(tmp_str))
+            ws, game, pid = self._make_project(tmp)
+
+            def failing_tour(exe, root, steps, tour_out, *, probe_dir=None, **_kw):
+                out_path = Path(tour_out)
+                (out_path / "captures").mkdir(parents=True, exist_ok=True)
+                shot_png = out_path / "captures" / "title.png"
+                FakeDesktop().capture_client(FakeWindow()).save(shot_png, "PNG")
+                return {
+                    "outcome": "seen",
+                    "summary": "Captured 1 screen(s).",
+                    "shots": [
+                        {
+                            "id": "title",
+                            "label": "Title",
+                            "file": "title.png",
+                            "path": str(shot_png),
+                            "width": 320,
+                            "height": 240,
+                        }
+                    ],
+                    "steps": [
+                        {
+                            "index": 1,
+                            "do": "probe_click",
+                            "error": "probe action click_path timeout",
+                        }
+                    ],
+                    "probe": {"requested": 1, "acked": 1, "timed_out": []},
+                }
+
+            with (
+                mock.patch.object(game_launch, "running", lambda _r: False),
+                mock.patch.object(game_launch, "own_home", lambda _p: True),
+                mock.patch.object(game_launch, "tour", failing_tour),
+            ):
+                st = visual_qa.run_tour(
+                    ws,
+                    pid,
+                    game,
+                    [{"do": "shot", "id": "title"}],
+                    executable="Game.exe",
+                    paths=["game.dat"],
+                )
+            self.assertTrue(
+                any("Probe action step 1 failed" in g for g in st["gaps"]), st["gaps"]
+            )
 
 
 class VisualQaTests(unittest.TestCase):

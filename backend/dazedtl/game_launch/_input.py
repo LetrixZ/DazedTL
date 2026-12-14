@@ -9,9 +9,27 @@ from typing import Any
 
 from dazedtl import system
 
-STEP_ACTIONS = ("wait", "shot", "click", "key", "wheel", "cdp")
+STEP_ACTIONS = (
+    "wait",
+    "shot",
+    "click",
+    "key",
+    "wheel",
+    "cdp",
+    "probe_click",
+    "probe_advance",
+)
 DEFAULT_TIMEOUT_SECONDS = 180.0
 POLL_STEP = 0.1
+
+
+def _validate_probe_timeout(step: dict[str, Any], idx: int) -> None:
+    try:
+        timeout_ms = int(step.get("timeout_ms", 30000))
+    except TypeError, ValueError:
+        raise ValueError(f"Tour step #{idx} timeout_ms must be an integer.") from None
+    if not 100 <= timeout_ms <= 120000:
+        raise ValueError(f"Tour step #{idx} timeout_ms out of range: {timeout_ms}")
 
 
 def validate_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -54,6 +72,16 @@ def validate_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"Tour step #{idx} wheel requires 'x', 'y', and 'notches'."
                 )
+        elif do == "probe_click":
+            has_path = isinstance(step.get("path"), str) and bool(step["path"].strip())
+            has_text = isinstance(step.get("text"), str) and bool(step["text"].strip())
+            if has_path == has_text:
+                raise ValueError(
+                    f"Tour step #{idx} probe_click requires exactly one of 'path' or 'text'."
+                )
+            _validate_probe_timeout(step, idx)
+        elif do == "probe_advance":
+            _validate_probe_timeout(step, idx)
         elif do == "cdp":
             if not isinstance(step.get("expr"), str) or not step["expr"].strip():
                 raise ValueError(f"Tour step #{idx} cdp requires a non-empty 'expr'.")
@@ -115,6 +143,39 @@ def _trigger_probe(
     return False
 
 
+def _probe_action(
+    probe_dir: Path,
+    action_id: str,
+    verb: str,
+    arg: str,
+    timeout_s: float,
+    stopped,
+    deadline: float,
+) -> tuple[str, str]:
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    ack = probe_dir / "action-ack.txt"
+    system.unlink(ack, missing_ok=True)
+    system.write_text(probe_dir / "action.txt", f"{action_id}\t{verb}\t{arg}")
+    end = min(time.monotonic() + timeout_s, deadline)
+    while time.monotonic() < end:
+        if stopped():
+            raise InterruptedError("Visual QA tour stopped at your request.")
+        if ack.is_file():
+            try:
+                parts = (
+                    ack.read_text(encoding="utf-8", errors="replace")
+                    .strip()
+                    .split("\t")
+                )
+            except OSError:
+                parts = []
+            if parts and parts[0] == action_id:
+                status = parts[1] if len(parts) > 1 else "err"
+                return status, "\t".join(parts[2:])
+        time.sleep(0.05)
+    return "timeout", ""
+
+
 def run_tour(
     desktop: Any,
     window: Any,
@@ -142,6 +203,7 @@ def run_tour(
     probe_requested = 0
     probe_acked = 0
     probe_timed_out: list[str] = []
+    probe_actions: dict[str, Any] = {"requested": 0, "acked": 0, "failed": []}
 
     for idx, step in enumerate(validated):
         if stopped():
@@ -179,6 +241,38 @@ def run_tour(
                 entry["xy"] = [px, py]
                 _sleep_checked(
                     int(step.get("settle_ms", 500)) / 1000.0, stopped, deadline
+                )
+            elif do in ("probe_click", "probe_advance"):
+                if do == "probe_click":
+                    verb = "click_path" if step.get("path") else "click_text"
+                    arg = str(step.get("path") or step.get("text") or "")
+                else:
+                    verb, arg = "advance", ""
+                action_id = f"step{idx}-{int(time.monotonic() * 1000) % 100000000}"
+                timeout_s = int(step.get("timeout_ms", 30000)) / 1000.0
+                probe_actions["requested"] += 1
+                if probe_path is None:
+                    status, detail = "no-probe", ""
+                else:
+                    status, detail = _probe_action(
+                        probe_path, action_id, verb, arg, timeout_s, stopped, deadline
+                    )
+                entry["probe_action"] = {
+                    "id": action_id,
+                    "verb": verb,
+                    "arg": arg,
+                    "status": status,
+                    "detail": detail,
+                }
+                if status == "ok":
+                    probe_actions["acked"] += 1
+                else:
+                    probe_actions["failed"].append(action_id)
+                    entry["error"] = f"probe action {verb} {status}" + (
+                        f": {detail}" if detail else ""
+                    )
+                _sleep_checked(
+                    int(step.get("settle_ms", 450)) / 1000.0, stopped, deadline
                 )
             elif do == "cdp":
                 if cdp is not None:
@@ -245,6 +339,8 @@ def run_tour(
             "acked": probe_acked,
             "timed_out": probe_timed_out,
         }
+    if probe_actions["requested"]:
+        log_payload["probe_actions"] = probe_actions
     system.write_text(
         out / "tour-log.json", json.dumps(log_payload, indent=2, ensure_ascii=False)
     )

@@ -6,12 +6,16 @@
 
 Compiles ``VisualQaProbe.cs`` against the copy's own ``Managed/*.dll`` files and
 merges the probe type + entry call into the copy's ``Assembly-CSharp.dll`` via
-``managed_patch.py inject-probe`` (no BepInEx). IL2CPP builds are refused.
+``managed_patch.py inject-probe``. The BepInEx plugin install
+(``bepinex-install``, the default) loads the same probe without touching the
+game's assemblies; the merged install remains the fallback. IL2CPP builds
+are refused by both.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,12 +23,22 @@ import secrets
 import shutil
 import subprocess
 import sys
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 HERE = Path(__file__).resolve().parent
 PROBE_CS = HERE / "VisualQaProbe.cs"
+BEPINEX_ENTRY_CS = HERE / "BepInExProbe.cs"
+BEPINEX_VERSION = "5.4.23.4"
+BEPINEX_ZIP_NAME = f"BepInEx_win_x64_{BEPINEX_VERSION}.zip"
+BEPINEX_URL = (
+    "https://github.com/BepInEx/BepInEx/releases/download/"
+    f"v{BEPINEX_VERSION}/{BEPINEX_ZIP_NAME}"
+)
+BEPINEX_ZIP_SHA256 = "F881201B79DA03E513BF97CDF39607FFA7F9E0D31A519B1AEECA8EB60F8309E7"
 UNITY_PATCHER_DIR = HERE.parents[1] / "Unity Asset Patcher"
 DAZEDTL_BACKEND_PARENT = HERE.parents[5]
 
@@ -59,11 +73,19 @@ def _ensure_mono(root: Path) -> Path:
     return managed[0].parent.parent
 
 
-def render_probe_cs() -> str:
+
     """Render ``VisualQaProbe.cs`` with column headers from ``screen_proof.FILES``."""
     sp = _screen_proof()
     labels_hdr = "\\t".join(sp.label_columns(metrics=True))
     boxes_hdr = "\\t".join(sp.FILES["boxes.tsv"])
+    text = PROBE_CS.read_text(encoding="utf-8")
+    return text.replace("__LABELS_HEADER__", labels_hdr).replace("__BOXES_HEADER__", boxes_hdr)
+
+
+def render_probe_cs() -> str:
+    sp = _screen_proof()
+    labels_hdr = "\t".join(sp.label_columns(metrics=True))
+    boxes_hdr = "\t".join(sp.FILES["boxes.tsv"])
     text = PROBE_CS.read_text(encoding="utf-8")
     return text.replace("__LABELS_HEADER__", labels_hdr).replace("__BOXES_HEADER__", boxes_hdr)
 
@@ -117,6 +139,173 @@ def _write_probe_csproj(build_dir: Path, managed_dir: Path, target_dll_name: str
     (build_dir / "VisualQaProbe.csproj").write_text(csproj, encoding="utf-8")
     return defines
 
+def ensure_bepinex(cache_root: Path) -> Path:
+    """Return the extracted pinned BepInEx runtime, downloading it once.
+
+    Hash-verified and cached under the managed-patcher cache so later
+    installs reuse it offline. Raises on any failure; callers fall back to
+    the merged probe.
+    """
+    version_dir = cache_root / f"bepinex-{BEPINEX_VERSION}"
+    winhttp = version_dir / "winhttp.dll"
+    core = version_dir / "BepInEx" / "core" / "BepInEx.dll"
+    if winhttp.is_file() and core.is_file():
+        return version_dir
+    cache_root.mkdir(parents=True, exist_ok=True)
+    zip_path = cache_root / BEPINEX_ZIP_NAME
+    if not zip_path.is_file() or (
+        hashlib.sha256(zip_path.read_bytes()).hexdigest().upper() != BEPINEX_ZIP_SHA256
+    ):
+        with urllib.request.urlopen(BEPINEX_URL, timeout=60) as resp, zip_path.open(
+            "wb"
+        ) as handle:
+            shutil.copyfileobj(resp, handle)
+        digest = hashlib.sha256(zip_path.read_bytes()).hexdigest().upper()
+        if digest != BEPINEX_ZIP_SHA256:
+            zip_path.unlink(missing_ok=True)
+            raise RuntimeError("Downloaded BepInEx zip failed its pinned SHA256 check.")
+    staging = cache_root / f".bepinex-extract-{secrets.token_hex(4)}"
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            archive.extractall(staging)
+        if version_dir.exists():
+            shutil.rmtree(version_dir)
+        staging.rename(version_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if not winhttp.is_file() or not core.is_file():
+        raise RuntimeError("Extracted BepInEx runtime is incomplete.")
+    return version_dir
+
+
+def _write_bepinex_csproj(
+    build_dir: Path, managed_dir: Path, bepinex_core_dll: Path
+) -> list[str]:
+    defines: list[str] = []
+    if (managed_dir / "Unity.TextMeshPro.dll").is_file():
+        defines.append("HAS_TMPRO")
+    if (managed_dir / "UnityEngine.UI.dll").is_file():
+        defines.append("HAS_UGUI")
+    excluded = {
+        "assembly-csharp.dll",
+        "assembly-csharp-firstpass.dll",
+        "visualqaprobe.dll",
+        "visualqabepinex.dll",
+        "bepinex.dll",
+    }
+    refs: list[str] = []
+    for dll in sorted(managed_dir.glob("*.dll")):
+        if dll.name.casefold() in excluded:
+            continue
+        refs.append(
+            f'    <Reference Include="{xml_escape(dll.stem)}">\n'
+            f'      <HintPath>{xml_escape(str(dll))}</HintPath>\n'
+            "      <Private>false</Private>\n"
+            "    </Reference>"
+        )
+    refs.append(
+        '    <Reference Include="BepInEx">\n'
+        f'      <HintPath>{xml_escape(str(bepinex_core_dll))}</HintPath>\n'
+        "      <Private>false</Private>\n"
+        "    </Reference>"
+    )
+    if (managed_dir / "mscorlib.dll").is_file():
+        props = (
+            "    <TargetFramework>net472</TargetFramework>\n"
+            "    <NoStdLib>true</NoStdLib>\n"
+            "    <NoConfig>true</NoConfig>\n"
+            "    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>\n"
+            "    <AddAdditionalExplicitAssemblyReferences>false</AddAdditionalExplicitAssemblyReferences>\n"
+        )
+    else:
+        props = "    <TargetFramework>net8.0</TargetFramework>\n"
+    csproj = (
+        '<Project Sdk="Microsoft.NET.Sdk">\n'
+        "  <PropertyGroup>\n"
+        f"{props}"
+        "    <AssemblyName>VisualQaBepInEx</AssemblyName>\n"
+        "    <ImplicitUsings>disable</ImplicitUsings>\n"
+        "    <Nullable>disable</Nullable>\n"
+        "    <LangVersion>7.3</LangVersion>\n"
+        f'    <DefineConstants>{";".join(defines)}</DefineConstants>\n'
+        "  </PropertyGroup>\n"
+        "  <ItemGroup>\n"
+        + "\n".join(refs)
+        + "\n  </ItemGroup>\n"
+        "</Project>\n"
+    )
+    (build_dir / "VisualQaBepInEx.csproj").write_text(csproj, encoding="utf-8")
+    return defines
+
+
+def bepinex_install(copy_root: Path) -> dict[str, Any]:
+    """Install the BepInEx Visual QA probe into an isolated Unity Mono copy.
+
+    Compiles ``VisualQaProbe.cs`` + ``BepInExProbe.cs`` against the copy's own
+    Managed assemblies plus the pinned BepInEx core, copies the loader
+    runtime into the copy, and places the plugin under ``BepInEx/plugins``.
+    The game's own assemblies are never modified. Windows only for now.
+    """
+    if os.name != "nt":
+        raise RuntimeError(
+            "BepInEx probe install is Windows-only for now; use the merged probe."
+        )
+    data_dir = _ensure_mono(copy_root)
+    managed_dir = data_dir / "Managed"
+    managed_patch = _load_managed_patch()
+    cache_root = managed_patch.default_cache_dir()
+    runtime = ensure_bepinex(cache_root)
+    build_dir = cache_root / f"bepinex-probe-build-{secrets.token_hex(4)}"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        (build_dir / "VisualQaProbe.cs").write_text(render_probe_cs(), encoding="utf-8")
+        (build_dir / "BepInExProbe.cs").write_text(
+            BEPINEX_ENTRY_CS.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        defines = _write_bepinex_csproj(
+            build_dir, managed_dir, runtime / "BepInEx" / "core" / "BepInEx.dll"
+        )
+        out_dir = build_dir / "out"
+        res = subprocess.run(
+            [
+                "dotnet",
+                "build",
+                str(build_dir / "VisualQaBepInEx.csproj"),
+                "-c",
+                "Release",
+                "-o",
+                str(out_dir),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        plugin_dll = out_dir / "VisualQaBepInEx.dll"
+        if res.returncode != 0 or not plugin_dll.is_file():
+            raise RuntimeError(
+                f"Compiling the BepInEx probe failed:\n{res.stdout}\n{res.stderr}"
+            )
+        for name in ("winhttp.dll", "doorstop_config.ini", ".doorstop_version"):
+            src = runtime / name
+            if src.is_file():
+                shutil.copy2(src, copy_root / name)
+        shutil.copytree(runtime / "BepInEx", copy_root / "BepInEx", dirs_exist_ok=True)
+        plugins = copy_root / "BepInEx" / "plugins"
+        plugins.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(plugin_dll, plugins / "VisualQaBepInEx.dll")
+        return {
+            "engine": "unity-mono",
+            "mechanism": "bepinex",
+            "version": BEPINEX_VERSION,
+            "defines": defines,
+            "dll": "BepInEx/plugins/VisualQaBepInEx.dll",
+        }
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
 
 def install(
     copy_root: Path,
@@ -160,6 +349,7 @@ def install(
         report = json.loads(report_path.read_text(encoding="utf-8"))
         return {
             "engine": "unity-mono",
+            "mechanism": "merged",
             "dll": rel_path.as_posix(),
             "defines": defines,
             **report,
@@ -216,12 +406,17 @@ def main(argv: list[str] | None = None) -> int:
     p_inst.add_argument("--dll", default="Assembly-CSharp.dll", help="Target managed DLL name or relative path.")
     p_inst.add_argument("--hook", default=None, help="Optional Type::Method hook target (defaults to early Awake/Start).")
 
+    p_bep = sub.add_parser("bepinex-install", help="Install the BepInEx Visual QA probe into a Unity Mono copy.")
+    p_bep.add_argument("copy", type=Path, help="Isolated copy directory.")
+
     p_saves = sub.add_parser("saves", help="Inspect Unity Mono *_Data/app.info external save targets.")
     p_saves.add_argument("target", type=Path, help="Game or copy directory.")
 
     args = parser.parse_args(argv)
     if args.command == "install":
         res = install(args.copy.resolve(), dll_key=args.dll, hook=args.hook)
+    elif args.command == "bepinex-install":
+        res = bepinex_install(args.copy.resolve())
     else:
         res = detect_saves(args.target.resolve())
     print(json.dumps(res, indent=2, ensure_ascii=False))

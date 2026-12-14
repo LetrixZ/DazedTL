@@ -626,6 +626,16 @@ def run_tour(
                     "degraded to pixel/OCR checks."
                 )
 
+        for step in tour_res.get("steps") or []:
+            if (
+                isinstance(step, dict)
+                and step.get("do") in ("probe_click", "probe_advance")
+                and step.get("error")
+            ):
+                gaps.append(
+                    f"Probe action step {step.get('index')} failed: {step.get('error')}"
+                )
+
         if hook == "none" and labels_rows:
             hook = _read_probe_hook_name(build_out, build_engine)
 
