@@ -921,7 +921,7 @@ class PatchPs1Tests(unittest.TestCase):
             # No answer settles nothing: Git is asked, and its error is
             # final when it cannot reach the forge either.
             (
-                "offline",
+                "noanswer",
                 "function Invoke-PatchHttpGet { @{ Status = 0 } }; ",
                 "Git was asked for",
             ),
@@ -939,7 +939,7 @@ class PatchPs1Tests(unittest.TestCase):
                 )
                 output = self.update(game, no_git + stand_ins, {})
                 self.assertIn(said, output)
-                if said != "Git was asked for":
+                if name != "noanswer":
                     self.assertNotIn("Git was asked for", output)
 
     def test_patch_ps1_refuses_a_patch_kept_in_git_lfs(self):
